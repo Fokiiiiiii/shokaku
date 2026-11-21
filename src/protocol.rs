@@ -1,9 +1,47 @@
-/// Encodes a game frame with a two-byte length and a five-byte header.
+use std::io::{self, ErrorKind, Read};
+
+const HEADER_BODY_LEN: usize = 5;
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Frame {
+    pub marker: u8,
+    pub packet_id: u16,
+    pub packet_index: u16,
+    pub payload: Vec<u8>,
+}
+
+pub fn read_frame(reader: &mut impl Read) -> io::Result<Option<Frame>> {
+    let mut length = [0; 2];
+    match reader.read_exact(&mut length[..1]) {
+        Ok(()) => {}
+        Err(err) if err.kind() == ErrorKind::UnexpectedEof => return Ok(None),
+        Err(err) => return Err(err),
+    }
+    reader.read_exact(&mut length[1..])?;
+    let body_len = usize::from(u16::from_be_bytes(length));
+    let payload_len = body_len.checked_sub(HEADER_BODY_LEN).ok_or_else(|| {
+        io::Error::new(
+            ErrorKind::InvalidData,
+            format!("invalid packet size {body_len}"),
+        )
+    })?;
+
+    let mut header = [0; HEADER_BODY_LEN];
+    reader.read_exact(&mut header)?;
+    let mut payload = vec![0; payload_len];
+    reader.read_exact(&mut payload)?;
+    Ok(Some(Frame {
+        marker: header[0],
+        packet_id: u16::from_be_bytes([header[1], header[2]]),
+        packet_index: u16::from_be_bytes([header[3], header[4]]),
+        payload,
+    }))
+}
+
 pub fn encode_frame(packet_id: u16, packet_index: u16, payload: &[u8]) -> Option<Vec<u8>> {
-    const HEADER_BODY_LEN: u16 = 5;
     let body_len = u16::try_from(payload.len())
         .ok()?
-        .checked_add(HEADER_BODY_LEN)?;
+        .checked_add(HEADER_BODY_LEN as u16)?;
     let mut frame = Vec::with_capacity(2 + usize::from(body_len));
     frame.extend_from_slice(&body_len.to_be_bytes());
     frame.push(0);
