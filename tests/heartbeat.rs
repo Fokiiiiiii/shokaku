@@ -7,7 +7,7 @@ fn matches_go_heartbeat_and_keeps_request_index() {
         marker: 0,
         packet_id: 10_100,
         packet_index: 0xabcd,
-        payload: Vec::new(),
+        payload: vec![0x08, 0x01],
     };
     assert_eq!(
         dispatch(&request),
