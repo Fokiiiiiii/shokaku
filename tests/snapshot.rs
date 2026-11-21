@@ -87,6 +87,17 @@ fn send(stream: &mut TcpStream, id: u16, index: u16, data: &[u8]) {
 }
 
 #[test]
+fn unsupported_regions_reject_snapshot() {
+    for region in [Region::Kr, Region::Tw] {
+        let error = match Snapshot::load("unused", region, 190001) {
+            Ok(_) => panic!("unsupported region accepted"),
+            Err(error) => error,
+        };
+        assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+    }
+}
+
+#[test]
 fn real_snapshot_over_tcp() {
     let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
         return;

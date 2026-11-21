@@ -94,6 +94,17 @@ fn put_varint(mut value: u64, out: &mut Vec<u8>) {
 
 impl Snapshot {
     pub fn load(path: impl AsRef<Path>, region: Region, id: u32) -> io::Result<Self> {
+        let monday = match region {
+            Region::Jp => 1606057200,
+            Region::En => 1606114800,
+            Region::Cn => 1606060800,
+            Region::Kr | Region::Tw => {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "snapshot replay is unavailable for KR and TW",
+                ));
+            }
+        };
         let mut bytes = Vec::new();
         File::open(path)?.take(LIMIT + 1).read_to_end(&mut bytes)?;
         if bytes.len() as u64 > LIMIT {
@@ -135,11 +146,6 @@ impl Snapshot {
                     .ok_or_else(invalid)?;
             }
             if frame.packet_id == 11002 {
-                let monday = match region {
-                    Region::Jp => 1606057200,
-                    Region::En => 1606114800,
-                    Region::Cn => 1606060800,
-                };
                 if value(&frame.payload, 2) != Some(monday) || value(&frame.payload, 1).is_none() {
                     return Err(invalid());
                 }

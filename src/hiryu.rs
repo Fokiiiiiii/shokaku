@@ -23,6 +23,8 @@ pub enum Region {
     Jp,
     En,
     Cn,
+    Kr,
+    Tw,
 }
 
 impl Region {
@@ -31,6 +33,8 @@ impl Region {
             "JP" => Some(Self::Jp),
             "EN" => Some(Self::En),
             "CN" => Some(Self::Cn),
+            "KR" => Some(Self::Kr),
+            "TW" => Some(Self::Tw),
             _ => None,
         }
     }
@@ -40,6 +44,8 @@ impl Region {
             Self::Jp => "JP",
             Self::En => "EN",
             Self::Cn => "CN",
+            Self::Kr => "KR",
+            Self::Tw => "TW",
         }
     }
 }

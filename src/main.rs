@@ -18,7 +18,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let usage = || {
         io::Error::new(
             ErrorKind::InvalidInput,
-            "usage: shokaku <IP:PORT> [JP|EN|CN]",
+            "usage: shokaku <IP:PORT> [JP|EN|CN|KR|TW]",
         )
     };
     let address: SocketAddr = args
