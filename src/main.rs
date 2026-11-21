@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use shokaku::transport::serve;
+use shokaku::{kaga::serve, zuikaku};
 use std::error::Error;
 use std::io::{ErrorKind, Write, stderr};
 use std::net::{SocketAddr, TcpListener};
@@ -20,6 +20,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     })?;
     let listener = TcpListener::bind(address)?;
     writeln!(stderr().lock(), "listening on {}", listener.local_addr()?)?;
-    serve(listener, stop_rx, |_, _| None)?;
+    serve(listener, stop_rx, |_, frame| zuikaku::dispatch(&frame))?;
     Ok(())
 }
