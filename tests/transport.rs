@@ -54,8 +54,8 @@ fn serves_split_frames_and_stops_with_active_connections() {
     let address = listener.local_addr().unwrap();
     let (stop_tx, stop_rx) = mpsc::sync_channel(1);
     let server = thread::spawn(move || {
-        serve(listener, stop_rx, |_, frame| {
-            encode_frame(frame.packet_id + 1, frame.packet_index, &frame.payload)
+        serve(listener, stop_rx, |_| {
+            |frame| encode_frame(frame.packet_id + 1, frame.packet_index, &frame.payload)
         })
     });
 

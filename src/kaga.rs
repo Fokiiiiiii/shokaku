@@ -14,10 +14,10 @@ struct Connection {
     worker: JoinHandle<()>,
 }
 
-pub fn serve(
+pub fn serve<H: FnMut(Frame) -> Option<Vec<u8>> + Send + 'static>(
     listener: TcpListener,
     stop: Receiver<()>,
-    handle: impl Fn(SocketAddr, Frame) -> Option<Vec<u8>> + Send + Sync + 'static,
+    handle: impl Fn(SocketAddr) -> H + Send + Sync + 'static,
 ) -> io::Result<()> {
     listener.set_nonblocking(true)?;
     let handle = Arc::new(handle);
@@ -32,7 +32,7 @@ pub fn serve(
                     let socket = stream.try_clone()?;
                     let handle = Arc::clone(&handle);
                     let worker = thread::Builder::new().spawn(move || {
-                        let _ = receive(stream, |frame| handle(peer, frame));
+                        let _ = receive(stream, handle(peer));
                     })?;
                     connections.push(Connection { socket, worker });
                 }
@@ -62,7 +62,7 @@ pub fn serve(
     result
 }
 
-fn receive(stream: TcpStream, handle: impl Fn(Frame) -> Option<Vec<u8>>) -> io::Result<()> {
+fn receive(stream: TcpStream, mut handle: impl FnMut(Frame) -> Option<Vec<u8>>) -> io::Result<()> {
     let mut stream = BufReader::new(stream);
     while let Some(frame) = read_frame(&mut stream)? {
         if let Some(reply) = handle(frame) {

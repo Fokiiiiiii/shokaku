@@ -12,7 +12,7 @@ fn frame<M: Message>(id: u16, message: M) -> Frame {
 }
 
 fn response(lobby: &Lobby, peer: SocketAddr, request: &Frame, id: u16) -> Option<Frame> {
-    let bytes = lobby.dispatch(peer, request)?;
+    let bytes = lobby.dispatch(peer, request, &mut None)?;
     let output = read_frame(&mut bytes.as_slice()).unwrap().unwrap();
     assert_eq!(
         (output.packet_id, output.packet_index),

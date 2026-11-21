@@ -3,13 +3,14 @@
 use shokaku::{
     hiryu::{Lobby, LocalAccount, Region},
     kaga::serve,
+    soryu::Snapshot,
     zuikaku,
 };
 use std::env;
 use std::error::Error;
 use std::io::{self, ErrorKind, Write, stderr};
 use std::net::{SocketAddr, TcpListener};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = env::args_os().skip(1);
@@ -32,6 +33,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Err(usage().into());
     }
     let account = local_account()?;
+    let snapshot = env::var_os("SHOKAKU_LOGIN_SNAPSHOT")
+        .map(|path| {
+            let account = account.as_ref().ok_or_else(|| {
+                io::Error::new(ErrorKind::InvalidInput, "snapshot requires a local account")
+            })?;
+            Snapshot::load(path, region, account.id())
+        })
+        .transpose()?;
     let (stop_tx, stop_rx) = mpsc::sync_channel(1);
     ctrlc::set_handler(move || {
         let _ = stop_tx.try_send(());
@@ -44,11 +53,21 @@ fn main() -> Result<(), Box<dyn Error>> {
             "local authentication requires a loopback listener",
         )
     })?;
+    let lobby = Arc::new(lobby);
+    let snapshot = Arc::new(snapshot);
     writeln!(stderr().lock(), "listening on {address}")?;
-    serve(listener, stop_rx, move |peer, frame| {
-        lobby
-            .dispatch(peer, &frame)
-            .or_else(|| zuikaku::dispatch(&frame))
+    serve(listener, stop_rx, move |peer| {
+        let lobby = Arc::clone(&lobby);
+        let snapshot = Arc::clone(&snapshot);
+        let mut authenticated = None;
+        move |frame| {
+            if frame.packet_id == 11_001 {
+                return snapshot.as_ref().as_ref()?.respond(authenticated?, &frame);
+            }
+            lobby
+                .dispatch(peer, &frame, &mut authenticated)
+                .or_else(|| zuikaku::dispatch(&frame))
+        }
     })?;
     Ok(())
 }

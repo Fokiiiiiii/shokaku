@@ -1,0 +1,230 @@
+use argon2::{Argon2, PasswordHasher, password_hash::SaltString};
+use prost::Message;
+use shokaku::{
+    akagi::{encode_frame, read_frame},
+    hiryu::Region,
+    soryu::Snapshot,
+};
+use std::{
+    fs,
+    io::{Read, Write},
+    net::{TcpListener, TcpStream},
+    process::{Child, Command, Stdio},
+    thread,
+    time::Duration,
+};
+
+#[derive(Message)]
+struct TimeField {
+    #[prost(uint64, optional, tag = "1")]
+    value: Option<u64>,
+}
+#[derive(Message)]
+struct Login {
+    #[prost(uint32, optional, tag = "1")]
+    kind: Option<u32>,
+    #[prost(string, optional, tag = "2")]
+    name: Option<String>,
+    #[prost(string, optional, tag = "3")]
+    password: Option<String>,
+    #[prost(string, optional, tag = "6")]
+    key: Option<String>,
+}
+#[derive(Message)]
+struct LoginReply {
+    #[prost(uint32, tag = "1")]
+    result: u32,
+    #[prost(uint32, tag = "3")]
+    id: u32,
+    #[prost(string, tag = "4")]
+    ticket: String,
+}
+#[derive(Message)]
+struct Join {
+    #[prost(uint32, optional, tag = "1")]
+    id: Option<u32>,
+    #[prost(string, optional, tag = "2")]
+    ticket: Option<String>,
+    #[prost(string, optional, tag = "3")]
+    platform: Option<String>,
+    #[prost(uint32, optional, tag = "4")]
+    server: Option<u32>,
+    #[prost(string, optional, tag = "5")]
+    key: Option<String>,
+    #[prost(string, optional, tag = "6")]
+    device: Option<String>,
+}
+struct Server(Child);
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+fn send(stream: &mut TcpStream, id: u16, index: u16, data: &[u8]) {
+    stream
+        .write_all(&encode_frame(id, index, data).unwrap())
+        .unwrap();
+}
+
+#[test]
+fn real_snapshot_over_tcp() {
+    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
+        return;
+    };
+    let path = std::path::PathBuf::from(path);
+    let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
+    let request = shokaku::akagi::Frame {
+        marker: 0,
+        packet_id: 11001,
+        packet_index: 42,
+        payload: vec![8, 1],
+    };
+    assert!(snapshot.respond(190002, &request).is_none());
+    assert!(
+        snapshot
+            .respond(
+                190001,
+                &shokaku::akagi::Frame {
+                    marker: 1,
+                    ..request
+                }
+            )
+            .is_none()
+    );
+    let request = shokaku::akagi::Frame {
+        marker: 0,
+        packet_id: 11001,
+        packet_index: 42,
+        payload: Vec::new(),
+    };
+    assert!(snapshot.respond(190001, &request).is_none());
+    let en = path.with_file_name("go-loginsync-648bcfcc-EN-secretary.frames");
+    let cn = path.with_file_name("go-loginsync-648bcfcc-CN-secretary.frames");
+    assert!(Snapshot::load(&en, Region::En, 190001).is_ok());
+    assert!(Snapshot::load(&cn, Region::Cn, 190001).is_ok());
+    assert!(Snapshot::load(&en, Region::Jp, 190001).is_err());
+    assert!(Snapshot::load(&cn, Region::Jp, 190001).is_err());
+    assert!(Snapshot::load(&path, Region::En, 190001).is_err());
+    assert!(Snapshot::load(&path, Region::Jp, 190002).is_err());
+    let mut bytes = fs::read(&path).unwrap();
+    let mut original = bytes.as_slice();
+    let request = shokaku::akagi::Frame {
+        marker: 0,
+        packet_id: 11001,
+        packet_index: 42,
+        payload: vec![8, 1],
+    };
+    let response = snapshot.respond(190001, &request).unwrap();
+    let mut response = response.as_slice();
+    while let Some(expected) = read_frame(&mut original).unwrap() {
+        let actual = read_frame(&mut response).unwrap().unwrap();
+        if expected.packet_id == 11000 || expected.packet_id == 11002 {
+            let timestamp = TimeField::decode(actual.payload.as_slice())
+                .unwrap()
+                .value
+                .unwrap();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs();
+            assert!(now.abs_diff(timestamp) < 10);
+        } else {
+            assert_eq!(actual.payload, expected.payload);
+        }
+    }
+    assert!(read_frame(&mut response).unwrap().is_none());
+    bytes.pop();
+    let truncated = std::env::temp_dir().join(format!("shokaku-snapshot-{}", std::process::id()));
+    fs::write(&truncated, &bytes).unwrap();
+    assert!(Snapshot::load(&truncated, Region::Jp, 190001).is_err());
+    let mut source = fs::read(&path).unwrap().as_slice().to_vec();
+    source[3] ^= 1;
+    fs::write(&truncated, &source).unwrap();
+    assert!(Snapshot::load(&truncated, Region::Jp, 190001).is_err());
+    let source = fs::read(&path).unwrap();
+    let mut input = source.as_slice();
+    let mut frames = Vec::new();
+    while let Some(frame) = read_frame(&mut input).unwrap() {
+        frames.push(encode_frame(frame.packet_id, frame.packet_index, &frame.payload).unwrap());
+    }
+    fs::write(&truncated, frames[..frames.len() - 1].concat()).unwrap();
+    assert!(Snapshot::load(&truncated, Region::Jp, 190001).is_err());
+    frames.insert(13, frames[12].clone());
+    fs::write(&truncated, frames.concat()).unwrap();
+    assert!(Snapshot::load(&truncated, Region::Jp, 190001).is_ok());
+    fs::remove_file(truncated).unwrap();
+
+    let address = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let salt = SaltString::encode_b64(b"shokaku-test-salt").unwrap();
+    let hash = Argon2::default()
+        .hash_password(b"test-account-password", &salt)
+        .unwrap()
+        .to_string();
+    let _server = Server(
+        Command::new(env!("CARGO_BIN_EXE_shokaku"))
+            .arg(address.to_string())
+            .arg("JP")
+            .env("SHOKAKU_LOCAL_ACCOUNT", "player")
+            .env("SHOKAKU_LOCAL_PASSWORD_HASH", hash)
+            .env("SHOKAKU_LOCAL_ACCOUNT_ID", "190001")
+            .env("SHOKAKU_LOGIN_SNAPSHOT", path)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let mut client = (0..100)
+        .find_map(|_| match TcpStream::connect(address) {
+            Ok(s) => Some(s),
+            Err(_) => {
+                thread::sleep(Duration::from_millis(20));
+                None
+            }
+        })
+        .unwrap();
+    let mut other = TcpStream::connect(address).unwrap();
+    for stream in [&client, &other] {
+        stream
+            .set_read_timeout(Some(Duration::from_millis(500)))
+            .unwrap();
+    }
+    send(&mut other, 11001, 3, &[8, 1]);
+    assert!(other.read(&mut [0]).is_err());
+    let login = Login {
+        kind: Some(2),
+        name: Some("player".into()),
+        password: Some("test-account-password".into()),
+        key: Some(String::new()),
+    };
+    send(&mut client, 10020, 1, &login.encode_to_vec());
+    let reply = read_frame(&mut client).unwrap().unwrap();
+    let reply = LoginReply::decode(reply.payload.as_slice()).unwrap();
+    assert_eq!((reply.result, reply.id), (0, 190001));
+    let join = Join {
+        id: Some(reply.id),
+        ticket: Some(reply.ticket),
+        platform: Some("0".into()),
+        server: Some(1),
+        key: Some(String::new()),
+        device: Some("test".into()),
+    };
+    send(&mut client, 10022, 2, &join.encode_to_vec());
+    assert_eq!(read_frame(&mut client).unwrap().unwrap().packet_id, 10023);
+    send(&mut other, 11001, 4, &[8, 1]);
+    assert!(other.read(&mut [0]).is_err());
+    send(&mut client, 11001, 0xabcd, &[8, 1]);
+    let ids = [
+        11000, 11003, 22300, 11015, 63315, 11752, 22001, 26120, 25001, 17001, 12024, 12001, 12010,
+        12101, 12201, 63000, 63100, 64000, 13001, 13002, 13201, 16200, 33114, 13000, 14001, 14101,
+        15001, 20001, 20101, 11200, 20201, 20202, 20203, 20204, 19001, 28000, 12031, 30001, 30101,
+        50000, 11210, 11300, 11002,
+    ];
+    for id in ids {
+        let frame = read_frame(&mut client).unwrap().unwrap();
+        assert_eq!((frame.packet_id, frame.packet_index), (id, 0xabcd));
+    }
+}

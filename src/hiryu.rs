@@ -51,6 +51,10 @@ pub struct LocalAccount {
 }
 
 impl LocalAccount {
+    pub fn id(&self) -> u32 {
+        self.id.get()
+    }
+
     pub fn new(name: String, password_hash: String, id: NonZeroU32) -> Option<Self> {
         let hash = PasswordHash::new(&password_hash).ok()?;
         (hash.algorithm.as_str() == "argon2id"
@@ -96,7 +100,12 @@ impl Lobby {
         })
     }
 
-    pub fn dispatch(&self, peer: SocketAddr, frame: &Frame) -> Option<Vec<u8>> {
+    pub fn dispatch(
+        &self,
+        peer: SocketAddr,
+        frame: &Frame,
+        authenticated: &mut Option<u32>,
+    ) -> Option<Vec<u8>> {
         if frame.marker != 0 {
             return None;
         }
@@ -135,6 +144,7 @@ impl Lobby {
             10_022 if frame.payload.len() <= 2048 => {
                 let request = JoinRequest::decode(frame.payload.as_slice()).ok()?;
                 let id = self.join(peer.ip(), request)?;
+                *authenticated = Some(id);
                 (
                     10_023,
                     JoinResponse {
