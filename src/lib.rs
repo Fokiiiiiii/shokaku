@@ -2,6 +2,7 @@
 
 pub mod akagi;
 pub mod hiryu;
+pub mod junyo;
 pub mod kaga;
 pub mod soryu;
 pub mod zuikaku;

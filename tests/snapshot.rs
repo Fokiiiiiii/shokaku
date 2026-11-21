@@ -20,6 +20,25 @@ struct TimeField {
     value: Option<u64>,
 }
 #[derive(Message)]
+struct CommanderSearchRequest {
+    #[prost(uint32, optional, tag = "1")]
+    account_id: Option<u32>,
+}
+#[derive(Message)]
+struct CommanderSearchResponse {
+    #[prost(uint32, optional, tag = "1")]
+    commander_id: Option<u32>,
+    #[prost(uint32, optional, tag = "2")]
+    level: Option<u32>,
+}
+#[derive(Message)]
+struct SnapshotCommander {
+    #[prost(uint32, optional, tag = "1")]
+    commander_id: Option<u32>,
+    #[prost(uint32, optional, tag = "3")]
+    level: Option<u32>,
+}
+#[derive(Message)]
 struct Login {
     #[prost(uint32, optional, tag = "1")]
     kind: Option<u32>,
@@ -74,6 +93,16 @@ fn real_snapshot_over_tcp() {
     };
     let path = std::path::PathBuf::from(path);
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
+    let commander_bytes = fs::read(&path).unwrap();
+    let mut commander_frames = commander_bytes.as_slice();
+    let commander = loop {
+        let frame = read_frame(&mut commander_frames).unwrap().unwrap();
+        if frame.packet_id == 11003 {
+            break SnapshotCommander::decode(frame.payload.as_slice()).unwrap();
+        }
+    };
+    let expected_commander_id = commander.commander_id.unwrap();
+    let expected_level = commander.level.unwrap();
     let request = shokaku::akagi::Frame {
         marker: 0,
         packet_id: 11001,
@@ -214,6 +243,35 @@ fn real_snapshot_over_tcp() {
     };
     send(&mut client, 10022, 2, &join.encode_to_vec());
     assert_eq!(read_frame(&mut client).unwrap().unwrap().packet_id, 10023);
+    send(
+        &mut other,
+        10026,
+        7,
+        &CommanderSearchRequest {
+            account_id: Some(190001),
+        }
+        .encode_to_vec(),
+    );
+    let response = read_frame(&mut other).unwrap().unwrap();
+    assert_eq!((response.packet_id, response.packet_index), (10027, 7));
+    let response = CommanderSearchResponse::decode(response.payload.as_slice()).unwrap();
+    assert_eq!((response.commander_id, response.level), (Some(0), Some(0)));
+    send(
+        &mut client,
+        10026,
+        8,
+        &CommanderSearchRequest {
+            account_id: Some(190001),
+        }
+        .encode_to_vec(),
+    );
+    let response = read_frame(&mut client).unwrap().unwrap();
+    assert_eq!((response.packet_id, response.packet_index), (10027, 8));
+    let response = CommanderSearchResponse::decode(response.payload.as_slice()).unwrap();
+    assert_eq!(
+        (response.commander_id, response.level),
+        (Some(expected_commander_id), Some(expected_level))
+    );
     send(&mut other, 11001, 4, &[8, 1]);
     assert!(other.read(&mut [0]).is_err());
     send(&mut client, 11001, 0xabcd, &[8, 1]);

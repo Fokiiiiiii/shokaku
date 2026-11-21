@@ -115,7 +115,12 @@ impl Snapshot {
                 }
                 next += 1;
             }
-            if frame.packet_id == 11003 && value(&frame.payload, 1) != Some(u64::from(id)) {
+            if frame.packet_id == 11003
+                && (value(&frame.payload, 1) != Some(u64::from(id))
+                    || value(&frame.payload, 3)
+                        .and_then(|level| u32::try_from(level).ok())
+                        .is_none())
+            {
                 return Err(invalid());
             }
             if frame.packet_id == 12001 || frame.packet_id == 12010 {
@@ -182,5 +187,20 @@ impl Snapshot {
             )?);
         }
         Some(output)
+    }
+
+    pub fn authenticated_profile(
+        &self,
+        account_id: u32,
+    ) -> Option<crate::junyo::AuthenticatedProfile> {
+        if self.id != account_id {
+            return None;
+        }
+        let commander = self.frames.iter().find(|frame| frame.packet_id == 11003)?;
+        Some(crate::junyo::AuthenticatedProfile {
+            account_id,
+            commander_id: u32::try_from(value(&commander.payload, 1)?).ok()?,
+            level: u32::try_from(value(&commander.payload, 3)?).ok()?,
+        })
     }
 }

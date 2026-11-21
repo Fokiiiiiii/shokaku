@@ -2,6 +2,7 @@
 
 use shokaku::{
     hiryu::{Lobby, LocalAccount, Region},
+    junyo,
     kaga::serve,
     soryu::Snapshot,
     zuikaku,
@@ -63,6 +64,18 @@ fn main() -> Result<(), Box<dyn Error>> {
         move |frame| {
             if frame.packet_id == 11_001 {
                 return snapshot.as_ref().as_ref()?.respond(authenticated?, &frame);
+            }
+            if frame.packet_id == 10_026 {
+                let profile = authenticated
+                    .as_ref()
+                    .and_then(|id| snapshot.as_ref().as_ref()?.authenticated_profile(*id));
+                return junyo::handle(&frame, profile).and_then(|response| {
+                    shokaku::akagi::encode_frame(
+                        response.packet_id,
+                        response.packet_index,
+                        &response.payload,
+                    )
+                });
             }
             lobby
                 .dispatch(peer, &frame, &mut authenticated)
