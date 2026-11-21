@@ -6,3 +6,7 @@ publish = false
 
 [dependencies]
 ctrlc = { version = "3.5.2", features = ["termination"] }
+argon2 = "0.5.3"
+getrandom = "0.3"
+prost = "0.14"
+subtle = "2.6"
