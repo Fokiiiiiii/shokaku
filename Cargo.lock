@@ -329,7 +329,24 @@ dependencies = [
  "prost",
  "serde",
  "serde_json",
+ "shokaku-core",
  "subtle",
+]
+
+[[package]]
+name = "shokaku-core"
+version = "0.1.0"
+dependencies = [
+ "prost",
+]
+
+[[package]]
+name = "shokaku-tools"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "shokaku-core",
 ]
 
 [[package]]

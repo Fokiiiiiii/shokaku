@@ -1,0 +1,14 @@
+[package]
+name = "shokaku-tools"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "shokaku-trace"
+path = "src/main.rs"
+
+[dependencies]
+shokaku-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true

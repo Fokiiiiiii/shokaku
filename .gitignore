@@ -1,2 +1,4 @@
 /target/
 /.serena/
+/gamedata/
+__pycache__/
