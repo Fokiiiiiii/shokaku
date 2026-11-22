@@ -37,6 +37,23 @@ impl Handlers {
 
     fn respond(&self, session: &mut Session, frame: &Frame) -> Option<Vec<u8>> {
         match frame.packet_id {
+            18_003 => self
+                .player_state
+                .as_ref()
+                .as_ref()?
+                .replace_rivals(frame, session.authenticated)
+                .and_then(|frames| {
+                    frames
+                        .into_iter()
+                        .try_fold(Vec::new(), |mut encoded, frame| {
+                            encoded.extend(encode_frame(
+                                frame.packet_id,
+                                frame.packet_index,
+                                &frame.payload,
+                            )?);
+                            Some(encoded)
+                        })
+                }),
             18_001 | 18_008 | 60_037 => {
                 let response = self
                     .player_state

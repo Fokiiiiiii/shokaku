@@ -1,5 +1,6 @@
 use super::{commander_lookup::AuthenticatedProfile, exercise, guild};
 use crate::{login::Region, protocol::Frame};
+use prost::Message;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
@@ -23,6 +24,7 @@ pub struct PlayerState {
     state_path: PathBuf,
     state_permissions: fs::Permissions,
     owned_ship_ids: BTreeSet<u32>,
+    exercise_rivals: Option<Vec<exercise::RivalData>>,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -41,6 +43,8 @@ struct PlayerStateDocument {
     commander_id: u32,
     exercise: exercise::ExerciseData,
     guild_membership: Membership,
+    #[serde(default)]
+    exercise_rivals: Option<Vec<exercise::RivalData>>,
 }
 
 #[derive(Serialize)]
@@ -50,6 +54,8 @@ struct PersistedPlayerState<'a> {
     commander_id: u32,
     exercise: &'a exercise::ExerciseData,
     guild_membership: &'a Membership,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exercise_rivals: &'a Option<Vec<exercise::RivalData>>,
 }
 
 impl PlayerState {
@@ -84,6 +90,17 @@ impl PlayerState {
         {
             return Err(invalid());
         }
+        let mut exercise_rivals = document.exercise_rivals;
+        if let Some(rivals) = exercise_rivals.as_mut() {
+            let mut rival_ids = BTreeSet::new();
+            rivals.retain(|rival| {
+                rival.id != 0
+                    && rival.id != document.commander_id
+                    && rival_ids.insert(rival.id)
+                    && !rival.name.is_empty()
+                    && rival.name.len() <= 256
+            });
+        }
         Ok(Self {
             region: document.region,
             account_id: document.account_id,
@@ -93,6 +110,7 @@ impl PlayerState {
             state_path: path.to_path_buf(),
             state_permissions,
             owned_ship_ids: owned_ship_ids.clone(),
+            exercise_rivals,
         })
     }
 
@@ -104,6 +122,7 @@ impl PlayerState {
             commander_id: self.commander_id,
             exercise,
             guild_membership: &self.guild_membership,
+            exercise_rivals: &self.exercise_rivals,
         };
         let bytes = serde_json::to_vec(&document)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
@@ -160,6 +179,29 @@ impl PlayerState {
                 "could not create player state file",
             )
         }))
+    }
+
+    pub fn replace_rivals(&self, frame: &Frame, authenticated: Option<u32>) -> Option<Vec<Frame>> {
+        if authenticated != Some(self.account_id) {
+            return None;
+        }
+        let mut exercise = self.exercise.lock().ok()?;
+        let candidates = self.exercise_rivals.as_deref().unwrap_or_default();
+        let mut pending = None;
+        let responses = exercise::replace_rivals(frame, &exercise, candidates, |selected| {
+            let mut updated = exercise.clone();
+            updated.flash_target_count = updated.flash_target_count.saturating_sub(1);
+            updated.target_list = selected.iter().map(Message::encode_to_vec).collect();
+            if self.persist_exercise(&updated).is_err() {
+                return false;
+            }
+            pending = Some(updated);
+            true
+        });
+        if let Some(updated) = pending {
+            *exercise = updated;
+        }
+        responses
     }
 
     pub fn respond(&self, frame: &Frame, authenticated: Option<u32>) -> Option<Frame> {
@@ -287,7 +329,7 @@ mod tests {
         for (id, expected) in [
             (
                 18001,
-                &[0, 15, 0, 70, 82, 171, 205, 8, 0, 16, 0, 24, 5, 32, 0, 40, 3][..],
+                &[0, 15, 0, 70, 82, 171, 205, 8, 0, 16, 0, 24, 5, 32, 0, 40, 2][..],
             ),
             (
                 60037,
@@ -367,6 +409,135 @@ mod tests {
         let exercise = exercise::ExerciseData::decode(status.payload.as_slice()).unwrap();
         assert_eq!(exercise.vanguard_ship_id_list, [1, 2]);
         assert_eq!(exercise.main_ship_id_list, [3]);
+        drop(reloaded);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn rival_replacement_persists_consumption_targets_and_candidate_pool() {
+        #[derive(Clone, PartialEq, Message)]
+        struct Response {
+            #[prost(uint32, required, tag = "1")]
+            result: u32,
+            #[prost(bytes = "vec", repeated, tag = "2")]
+            target_list: Vec<Vec<u8>>,
+        }
+
+        fn replace_frame(index: u16) -> Frame {
+            Frame {
+                marker: 0,
+                packet_id: 18_003,
+                packet_index: index,
+                payload: vec![8, 0],
+            }
+        }
+
+        fn status(state: &PlayerState) -> exercise::ExerciseData {
+            let response = state
+                .respond(
+                    &Frame {
+                        marker: 0,
+                        packet_id: 18_001,
+                        packet_index: 9,
+                        payload: vec![8, 0],
+                    },
+                    Some(190001),
+                )
+                .unwrap();
+            exercise::ExerciseData::decode(response.payload.as_slice()).unwrap()
+        }
+
+        let path = path();
+        let mut config: serde_json::Value = serde_json::from_str(STATE).unwrap();
+        config["exercise"]["target_list"] = serde_json::to_value(vec![
+            exercise::RivalData {
+                id: 200002,
+                level: 110,
+                name: "Next".into(),
+                score: 20,
+                rank: 2,
+            }
+            .encode_to_vec(),
+        ])
+        .unwrap();
+        config["exercise_rivals"] = serde_json::json!([
+            {"id": 200001, "level": 120, "name": "Closest", "score": 10, "rank": 1},
+            {"id": 200002, "level": 110, "name": "Next", "score": 20, "rank": 2},
+            {"id": 0, "level": 1, "name": "Invalid", "score": 0, "rank": 1},
+            {"id": 190001, "level": 1, "name": "Self", "score": 0, "rank": 1},
+            {"id": 200001, "level": 1, "name": "Duplicate", "score": 0, "rank": 1}
+        ]);
+        std::fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
+        let owned = owned();
+        let state = PlayerState::load(&path, Region::Jp, profile(), &owned).unwrap();
+        let success = state
+            .replace_rivals(&replace_frame(7), Some(190001))
+            .unwrap();
+        assert_eq!(
+            success
+                .iter()
+                .map(|frame| frame.packet_id)
+                .collect::<Vec<_>>(),
+            [18_004, 18_005]
+        );
+        assert_eq!(success[0].packet_index, 7);
+        assert_eq!(success[1].packet_index, 7);
+        let response = Response::decode(success[0].payload.as_slice()).unwrap();
+        assert_eq!(response.result, 0);
+        let chosen = exercise::RivalData::decode(response.target_list[0].as_slice()).unwrap();
+        assert_eq!(chosen.id, 200001);
+        let current = status(&state);
+        assert_eq!(current.flash_target_count, 3);
+        assert_eq!(
+            exercise::RivalData::decode(current.target_list[0].as_slice())
+                .unwrap()
+                .id,
+            200001
+        );
+        let stored: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(stored["exercise"]["flash_target_count"], 2);
+        assert_eq!(
+            stored["exercise"]["target_list"].as_array().unwrap().len(),
+            1
+        );
+        assert_eq!(stored["exercise_rivals"].as_array().unwrap().len(), 2);
+
+        let moved = path.with_extension("saved");
+        std::fs::rename(&path, &moved).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let failed = state
+            .replace_rivals(&replace_frame(8), Some(190001))
+            .unwrap();
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0].packet_id, 18_004);
+        assert_eq!(
+            Response::decode(failed[0].payload.as_slice())
+                .unwrap()
+                .result,
+            1
+        );
+        let unchanged = status(&state);
+        assert_eq!(unchanged.flash_target_count, 3);
+        assert_eq!(
+            exercise::RivalData::decode(unchanged.target_list[0].as_slice())
+                .unwrap()
+                .id,
+            200001
+        );
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::rename(&moved, &path).unwrap();
+
+        drop(state);
+        let reloaded = PlayerState::load(&path, Region::Jp, profile(), &owned).unwrap();
+        let after_restart = status(&reloaded);
+        assert_eq!(after_restart.flash_target_count, 3);
+        assert_eq!(
+            exercise::RivalData::decode(after_restart.target_list[0].as_slice())
+                .unwrap()
+                .id,
+            200001
+        );
         drop(reloaded);
         std::fs::remove_file(path).unwrap();
     }
