@@ -19,6 +19,7 @@ const MAX_STATE_BYTES: usize = 1_048_576;
 struct PlayerProgress {
     exercise: exercise::ExerciseData,
     ship_locks: BTreeMap<u32, bool>,
+    fleet_groups: Option<Vec<Vec<u8>>>,
 }
 
 pub struct PlayerState {
@@ -53,6 +54,8 @@ struct PlayerStateDocument {
     exercise_rivals: Option<Vec<exercise::RivalData>>,
     #[serde(default)]
     ship_locks: BTreeMap<u32, bool>,
+    #[serde(default)]
+    fleet_groups: Option<Vec<Vec<u8>>>,
 }
 
 #[derive(Serialize)]
@@ -66,6 +69,8 @@ struct PersistedPlayerState<'a> {
     exercise_rivals: &'a Option<Vec<exercise::RivalData>>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     ship_locks: &'a BTreeMap<u32, bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fleet_groups: &'a Option<Vec<Vec<u8>>>,
 }
 
 impl PlayerState {
@@ -74,6 +79,16 @@ impl PlayerState {
         region: Region,
         profile: AuthenticatedProfile,
         owned_ship_ids: &BTreeSet<u32>,
+    ) -> io::Result<Self> {
+        Self::load_with_fleets(path, region, profile, owned_ship_ids, None)
+    }
+
+    pub fn load_with_fleets(
+        path: impl AsRef<Path>,
+        region: Region,
+        profile: AuthenticatedProfile,
+        owned_ship_ids: &BTreeSet<u32>,
+        snapshot_fleet_groups: Option<&[Vec<u8>]>,
     ) -> io::Result<Self> {
         let path = path.as_ref();
         let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid player state");
@@ -120,6 +135,9 @@ impl PlayerState {
             progress: Mutex::new(PlayerProgress {
                 exercise: document.exercise,
                 ship_locks,
+                fleet_groups: document
+                    .fleet_groups
+                    .or_else(|| snapshot_fleet_groups.map(|groups| groups.to_vec())),
             }),
             guild_membership: document.guild_membership,
             state_path: path.to_path_buf(),
@@ -139,6 +157,7 @@ impl PlayerState {
             guild_membership: &self.guild_membership,
             exercise_rivals: &self.exercise_rivals,
             ship_locks: &progress.ship_locks,
+            fleet_groups: &progress.fleet_groups,
         };
         let bytes = serde_json::to_vec(&document)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
@@ -230,6 +249,13 @@ impl PlayerState {
         Some(self.progress.lock().ok()?.ship_locks.clone())
     }
 
+    pub fn fleet_groups(&self, authenticated: Option<u32>) -> Option<Vec<Vec<u8>>> {
+        if authenticated != Some(self.account_id) {
+            return None;
+        }
+        self.progress.lock().ok()?.fleet_groups.clone()
+    }
+
     pub fn respond(&self, frame: &Frame, authenticated: Option<u32>) -> Option<Frame> {
         if authenticated != Some(self.account_id) {
             return None;
@@ -289,6 +315,28 @@ impl PlayerState {
                     membership,
                 )
             }
+            _ => None,
+        }
+    }
+
+    pub fn respond_fleet(&self, frame: &Frame, authenticated: Option<u32>) -> Option<Vec<u8>> {
+        if authenticated != Some(self.account_id) {
+            return None;
+        }
+        let mut progress = self.progress.lock().ok()?;
+        let groups = progress.fleet_groups.clone().unwrap_or_default();
+        let persist = |groups| {
+            let mut updated = progress.clone();
+            updated.fleet_groups = Some(groups);
+            if self.persist_progress(&updated).is_err() {
+                return false;
+            }
+            *progress = updated;
+            true
+        };
+        match frame.packet_id {
+            12102 => crate::fleet::update(frame, &groups, &self.owned_ship_ids, persist),
+            12104 => crate::fleet::rename(frame, &groups, persist),
             _ => None,
         }
     }

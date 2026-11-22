@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod bootstrap;
+pub mod fleet;
 pub mod heartbeat;
 pub mod login;
 pub mod player;

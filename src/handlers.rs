@@ -63,6 +63,11 @@ impl Handlers {
                     .respond(frame, session.authenticated)?;
                 encode_frame(response.packet_id, response.packet_index, &response.payload)
             }
+            12102 | 12104 => self
+                .player_state
+                .as_ref()
+                .as_ref()?
+                .respond_fleet(frame, session.authenticated),
             10_996 => {
                 let response = self.version_check.as_ref().as_ref()?.respond(frame)?;
                 encode_frame(response.packet_id, response.packet_index, &response.payload)
@@ -75,16 +80,12 @@ impl Handlers {
             11_001 => {
                 let id = session.authenticated?;
                 let snapshot = self.snapshot.as_ref().as_ref()?;
-                if let Some(locks) = self
-                    .player_state
-                    .as_ref()
-                    .as_ref()
-                    .and_then(|state| state.ship_locks(Some(id)))
-                {
-                    snapshot.respond_with_ship_locks(id, frame, &locks)
-                } else {
-                    snapshot.respond(id, frame)
-                }
+                let Some(state) = self.player_state.as_ref().as_ref() else {
+                    return snapshot.respond(id, frame);
+                };
+                let locks = state.ship_locks(Some(id)).unwrap_or_default();
+                let groups = state.fleet_groups(Some(id));
+                snapshot.respond_with_fleet_state(id, frame, &locks, groups.as_deref())
             }
             10_026 => {
                 let profile = session

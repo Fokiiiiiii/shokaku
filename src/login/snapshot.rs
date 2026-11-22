@@ -240,6 +240,16 @@ impl Snapshot {
         request: &Frame,
         locks: &BTreeMap<u32, bool>,
     ) -> Option<Vec<u8>> {
+        self.respond_with_fleet_state(id, request, locks, None)
+    }
+
+    pub fn respond_with_fleet_state(
+        &self,
+        id: u32,
+        request: &Frame,
+        locks: &BTreeMap<u32, bool>,
+        fleet_groups: Option<&[Vec<u8>]>,
+    ) -> Option<Vec<u8>> {
         if self.id != id
             || request.packet_id != 11001
             || request.marker != 0
@@ -265,6 +275,11 @@ impl Snapshot {
             }
             if matches!(frame.packet_id, 12001 | 12010) && !locks.is_empty() {
                 payload = update_ship_locks(&payload, locks)?;
+            }
+            if frame.packet_id == 12101
+                && let Some(groups) = fleet_groups
+            {
+                payload = crate::fleet::snapshot_payload(&payload, groups)?;
             }
             output.extend(encode_frame(
                 frame.packet_id,
@@ -292,6 +307,11 @@ impl Snapshot {
 
     pub fn owned_ship_ids(&self) -> &BTreeSet<u32> {
         &self.owned_ship_ids
+    }
+
+    pub fn fleet_groups(&self) -> Option<Vec<Vec<u8>>> {
+        let frame = self.frames.iter().find(|frame| frame.packet_id == 12101)?;
+        crate::fleet::groups_from_snapshot(&frame.payload)
     }
 }
 

@@ -96,11 +96,12 @@ fn main() -> Result<(), Box<dyn Error>> {
                         "player state requires a login snapshot",
                     )
                 })?;
-            shokaku::player::state::PlayerState::load(
+            shokaku::player::state::PlayerState::load_with_fleets(
                 path,
                 region,
                 profile,
                 snapshot.owned_ship_ids(),
+                snapshot.fleet_groups().as_deref(),
             )
         })
         .transpose()?;
