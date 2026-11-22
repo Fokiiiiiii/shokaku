@@ -1,23 +1,31 @@
 use super::{commander_lookup::AuthenticatedProfile, exercise, guild};
 use crate::{login::Region, protocol::Frame};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
-    fs::File,
-    io::{self, Read},
-    path::Path,
+    collections::BTreeSet,
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+const MAX_STATE_BYTES: usize = 1_048_576;
+
 pub struct PlayerState {
     region: String,
     account_id: u32,
     commander_id: u32,
-    exercise: exercise::ExerciseData,
+    exercise: Mutex<exercise::ExerciseData>,
     guild_membership: Membership,
+    state_path: PathBuf,
+    state_permissions: fs::Permissions,
+    owned_ship_ids: BTreeSet<u32>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Membership {
     NotJoined,
@@ -25,21 +33,45 @@ enum Membership {
     Unknown,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlayerStateDocument {
+    region: String,
+    account_id: u32,
+    commander_id: u32,
+    exercise: exercise::ExerciseData,
+    guild_membership: Membership,
+}
+
+#[derive(Serialize)]
+struct PersistedPlayerState<'a> {
+    region: &'a str,
+    account_id: u32,
+    commander_id: u32,
+    exercise: &'a exercise::ExerciseData,
+    guild_membership: &'a Membership,
+}
+
 impl PlayerState {
     pub fn load(
         path: impl AsRef<Path>,
         region: Region,
         profile: AuthenticatedProfile,
+        owned_ship_ids: &BTreeSet<u32>,
     ) -> io::Result<Self> {
+        let path = path.as_ref();
         let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid player state");
+        let state_permissions = fs::metadata(path)?.permissions();
         let mut data = Vec::new();
-        File::open(path)?.take(1_048_577).read_to_end(&mut data)?;
-        if data.len() > 1_048_576 {
+        File::open(path)?
+            .take((MAX_STATE_BYTES + 1) as u64)
+            .read_to_end(&mut data)?;
+        if data.len() > MAX_STATE_BYTES {
             return Err(invalid());
         }
-        let state: Self = serde_json::from_slice(&data).map_err(|_| invalid())?;
+        let document: PlayerStateDocument = serde_json::from_slice(&data).map_err(|_| invalid())?;
         let matches_region = matches!(
-            (Region::parse(&state.region), region),
+            (Region::parse(&document.region), region),
             (Some(Region::Jp), Region::Jp)
                 | (Some(Region::En), Region::En)
                 | (Some(Region::Cn), Region::Cn)
@@ -47,12 +79,87 @@ impl PlayerState {
                 | (Some(Region::Tw), Region::Tw)
         );
         if !matches_region
-            || state.account_id != profile.account_id
-            || state.commander_id != profile.commander_id
+            || document.account_id != profile.account_id
+            || document.commander_id != profile.commander_id
         {
             return Err(invalid());
         }
-        Ok(state)
+        Ok(Self {
+            region: document.region,
+            account_id: document.account_id,
+            commander_id: document.commander_id,
+            exercise: Mutex::new(document.exercise),
+            guild_membership: document.guild_membership,
+            state_path: path.to_path_buf(),
+            state_permissions,
+            owned_ship_ids: owned_ship_ids.clone(),
+        })
+    }
+
+    fn persist_exercise(&self, exercise: &exercise::ExerciseData) -> io::Result<()> {
+        static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
+        let document = PersistedPlayerState {
+            region: &self.region,
+            account_id: self.account_id,
+            commander_id: self.commander_id,
+            exercise,
+            guild_membership: &self.guild_membership,
+        };
+        let bytes = serde_json::to_vec(&document)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        if bytes.len() > MAX_STATE_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "player state exceeds size limit",
+            ));
+        }
+        let parent = self
+            .state_path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let name = self.state_path.file_name().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "invalid player state path")
+        })?;
+        let mut last_error = None;
+        for _ in 0..32 {
+            let id = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
+            let mut temp_name = name.to_os_string();
+            temp_name.push(format!(".{}.{}.tmp", std::process::id(), id));
+            let temp_path = parent.join(temp_name);
+            let mut file = match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temp_path)
+            {
+                Ok(file) => file,
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    last_error = Some(error);
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            let result = file
+                .set_permissions(self.state_permissions.clone())
+                .and_then(|()| file.write_all(&bytes))
+                .and_then(|()| file.sync_all());
+            drop(file);
+            if let Err(error) = result {
+                let _ = fs::remove_file(&temp_path);
+                return Err(error);
+            }
+            if let Err(error) = fs::rename(&temp_path, &self.state_path) {
+                let _ = fs::remove_file(&temp_path);
+                return Err(error);
+            }
+            return Ok(());
+        }
+        Err(last_error.unwrap_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "could not create player state file",
+            )
+        }))
     }
 
     pub fn respond(&self, frame: &Frame, authenticated: Option<u32>) -> Option<Frame> {
@@ -60,7 +167,23 @@ impl PlayerState {
             return None;
         }
         match frame.packet_id {
-            18001 => exercise::handle(frame, Some(&self.exercise)),
+            18001 => {
+                let exercise = self.exercise.lock().ok()?;
+                exercise::handle(frame, Some(&exercise))
+            }
+            18008 => {
+                let mut exercise = self.exercise.lock().ok()?;
+                exercise::update(frame, &self.owned_ship_ids, |vanguard, main| {
+                    let mut updated = exercise.clone();
+                    updated.vanguard_ship_id_list = vanguard.to_vec();
+                    updated.main_ship_id_list = main.to_vec();
+                    if self.persist_exercise(&updated).is_err() {
+                        return false;
+                    }
+                    *exercise = updated;
+                    true
+                })
+            }
             60037 => {
                 let membership = match self.guild_membership {
                     Membership::NotJoined => guild::GuildMembership::NotJoined,
@@ -82,30 +205,70 @@ impl PlayerState {
 mod tests {
     use super::*;
     use crate::protocol::encode_frame;
+    use prost::Message;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
-    #[test]
-    fn identity_and_go_wire() {
-        let json = r#"{"region":"JP","account_id":190001,"commander_id":190001,"exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]},"guild_membership":"not_joined"}"#;
-        let mut missing: serde_json::Value = serde_json::from_str(json).unwrap();
-        missing.as_object_mut().unwrap().remove("guild_membership");
-        assert!(serde_json::from_value::<PlayerState>(missing).is_err());
-        let path = std::env::temp_dir().join(format!("shokaku-player-test-{}", std::process::id()));
-        std::fs::write(&path, json).unwrap();
-        let profile = AuthenticatedProfile {
+    const STATE: &str = r#"{"region":"JP","account_id":190001,"commander_id":190001,"exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]},"guild_membership":"not_joined"}"#;
+
+    fn path() -> PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        std::env::temp_dir().join(format!(
+            "shokaku-player-test-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ))
+    }
+
+    fn profile() -> AuthenticatedProfile {
+        AuthenticatedProfile {
             account_id: 190001,
             commander_id: 190001,
             level: 1,
-        };
-        let state = PlayerState::load(&path, Region::Jp, profile).unwrap();
-        assert!(PlayerState::load(&path, Region::En, profile).is_err());
+        }
+    }
+
+    fn owned() -> BTreeSet<u32> {
+        (1..=6).collect()
+    }
+
+    fn request(vanguard: Vec<u32>, main: Vec<u32>) -> Frame {
+        Frame {
+            marker: 0,
+            packet_id: 18_008,
+            packet_index: 0xabcd,
+            payload: exercise::UpdateRequest {
+                vanguard_ship_id_list: vanguard,
+                main_ship_id_list: main,
+            }
+            .encode_to_vec(),
+        }
+    }
+
+    fn update(state: &PlayerState, vanguard: Vec<u32>, main: Vec<u32>) -> Frame {
+        state
+            .respond(&request(vanguard, main), Some(190001))
+            .unwrap()
+    }
+
+    #[test]
+    fn identity_and_go_wire() {
+        let mut missing: serde_json::Value = serde_json::from_str(STATE).unwrap();
+        missing.as_object_mut().unwrap().remove("guild_membership");
+        assert!(serde_json::from_value::<PlayerStateDocument>(missing).is_err());
+        let path = path();
+        std::fs::write(&path, STATE).unwrap();
+        let owned = owned();
+        let state = PlayerState::load(&path, Region::Jp, profile(), &owned).unwrap();
+        assert!(PlayerState::load(&path, Region::En, profile(), &owned).is_err());
         assert!(
             PlayerState::load(
                 &path,
                 Region::Jp,
                 AuthenticatedProfile {
                     account_id: 190002,
-                    ..profile
-                }
+                    ..profile()
+                },
+                &owned
             )
             .is_err()
         );
@@ -115,12 +278,12 @@ mod tests {
                 Region::Jp,
                 AuthenticatedProfile {
                     commander_id: 190002,
-                    ..profile
-                }
+                    ..profile()
+                },
+                &owned
             )
             .is_err()
         );
-        std::fs::remove_file(path).unwrap();
         for (id, expected) in [
             (
                 18001,
@@ -151,5 +314,108 @@ mod tests {
             let compressed = Frame { marker: 1, ..frame };
             assert!(state.respond(&compressed, Some(190001)).is_none());
         }
+        drop(state);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn exercise_update_persists_and_reloads() {
+        let path = path();
+        std::fs::write(&path, STATE).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let owned = owned();
+        let state = PlayerState::load(&path, Region::Jp, profile(), &owned).unwrap();
+        let success = update(&state, vec![1, 2], vec![3]);
+        assert_eq!(success.packet_id, 18_009);
+        assert_eq!(success.packet_index, 0xabcd);
+        assert_eq!(success.payload, [8, 0]);
+        let stored = std::fs::read_to_string(&path).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&stored).unwrap();
+        assert_eq!(
+            value["exercise"]["vanguard_ship_id_list"],
+            serde_json::json!([1, 2])
+        );
+        assert_eq!(
+            value["exercise"]["main_ship_id_list"],
+            serde_json::json!([3])
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        drop(state);
+        let reloaded = PlayerState::load(&path, Region::Jp, profile(), &owned).unwrap();
+        let status = reloaded
+            .respond(
+                &Frame {
+                    marker: 0,
+                    packet_id: 18_001,
+                    packet_index: 4,
+                    payload: vec![8, 0],
+                },
+                Some(190001),
+            )
+            .unwrap();
+        let exercise = exercise::ExerciseData::decode(status.payload.as_slice()).unwrap();
+        assert_eq!(exercise.vanguard_ship_id_list, [1, 2]);
+        assert_eq!(exercise.main_ship_id_list, [3]);
+        drop(reloaded);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn invalid_fleet_and_failed_persistence_preserve_state() {
+        let path = path();
+        std::fs::write(&path, STATE).unwrap();
+        let owned = owned();
+        let state = PlayerState::load(&path, Region::Jp, profile(), &owned).unwrap();
+        let original = std::fs::read(&path).unwrap();
+        assert_eq!(update(&state, vec![], vec![1]).payload, [8, 1]);
+        assert_eq!(update(&state, vec![1, 2, 3, 4], vec![5]).payload, [8, 1]);
+        assert_eq!(update(&state, vec![999], vec![1]).payload, [8, 1]);
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert!(
+            state
+                .respond(
+                    &Frame {
+                        marker: 0,
+                        packet_id: 18_008,
+                        packet_index: 8,
+                        payload: vec![0x80],
+                    },
+                    Some(190001),
+                )
+                .is_none()
+        );
+        let moved = path.with_extension("saved");
+        std::fs::rename(&path, &moved).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert_eq!(update(&state, vec![1], vec![2]).payload, [8, 1]);
+        let status = state
+            .respond(
+                &Frame {
+                    marker: 0,
+                    packet_id: 18_001,
+                    packet_index: 4,
+                    payload: vec![8, 0],
+                },
+                Some(190001),
+            )
+            .unwrap();
+        let exercise = exercise::ExerciseData::decode(status.payload.as_slice()).unwrap();
+        assert!(exercise.vanguard_ship_id_list.is_empty());
+        assert!(exercise.main_ship_id_list.is_empty());
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::rename(moved, &path).unwrap();
+        drop(state);
+        std::fs::remove_file(path).unwrap();
     }
 }

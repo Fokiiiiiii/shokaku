@@ -37,7 +37,7 @@ impl Handlers {
 
     fn respond(&self, session: &mut Session, frame: &Frame) -> Option<Vec<u8>> {
         match frame.packet_id {
-            18_001 | 60_037 => {
+            18_001 | 18_008 | 60_037 => {
                 let response = self
                     .player_state
                     .as_ref()

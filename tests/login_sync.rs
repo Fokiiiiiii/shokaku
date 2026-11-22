@@ -174,6 +174,7 @@ fn real_snapshot_over_tcp() {
     };
     let path = std::path::PathBuf::from(path);
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
+    assert!(snapshot.owned_ship_ids().contains(&1));
     let commander_bytes = fs::read(&path).unwrap();
     let mut commander_frames = commander_bytes.as_slice();
     let commander = loop {

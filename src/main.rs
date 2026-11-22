@@ -54,16 +54,26 @@ fn main() -> Result<(), Box<dyn Error>> {
                     "player state requires a local account",
                 )
             })?;
+            let snapshot = snapshot.as_ref().ok_or_else(|| {
+                io::Error::new(
+                    ErrorKind::InvalidInput,
+                    "player state requires a login snapshot",
+                )
+            })?;
             let profile = snapshot
-                .as_ref()
-                .and_then(|snapshot| snapshot.authenticated_profile(account.id()))
+                .authenticated_profile(account.id())
                 .ok_or_else(|| {
                     io::Error::new(
                         ErrorKind::InvalidInput,
                         "player state requires a login snapshot",
                     )
                 })?;
-            shokaku::player::state::PlayerState::load(path, region, profile)
+            shokaku::player::state::PlayerState::load(
+                path,
+                region,
+                profile,
+                snapshot.owned_ship_ids(),
+            )
         })
         .transpose()?;
     let player_state = Arc::new(player_state);

@@ -1,5 +1,6 @@
 use crate::login::Region;
 use crate::protocol::{Frame, encode_frame, read_frame};
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{self, Cursor, ErrorKind, Read};
 use std::path::Path;
@@ -16,6 +17,7 @@ const IDS: &[u16] = &[
 pub struct Snapshot {
     id: u32,
     frames: Vec<Frame>,
+    owned_ship_ids: BTreeSet<u32>,
 }
 
 fn invalid() -> io::Error {
@@ -110,6 +112,7 @@ impl Snapshot {
         let mut next = 0;
         let mut ships = 0usize;
         let mut ship_count = None;
+        let mut owned_ship_ids = BTreeSet::new();
         while let Some(frame) = read_frame(&mut reader)? {
             if frame.marker != 0 {
                 return Err(invalid());
@@ -130,15 +133,27 @@ impl Snapshot {
                 return Err(invalid());
             }
             if frame.packet_id == 12001 || frame.packet_id == 12010 {
+                let ship_fields = fields(&frame.payload).ok_or_else(invalid)?;
                 ships = ships
-                    .checked_add(
-                        fields(&frame.payload)
-                            .ok_or_else(invalid)?
-                            .iter()
-                            .filter(|f| f.0 == 1 && f.1 == 2)
-                            .count(),
-                    )
+                    .checked_add(ship_fields.iter().filter(|f| f.0 == 1 && f.1 == 2).count())
                     .ok_or_else(invalid)?;
+                for (_, wire, _, start, end) in
+                    ship_fields.into_iter().filter(|f| f.0 == 1 && f.1 == 2)
+                {
+                    let mut pos = start;
+                    let key = varint(&frame.payload, &mut pos).ok_or_else(invalid)?;
+                    let len =
+                        usize::try_from(varint(&frame.payload, &mut pos).ok_or_else(invalid)?)
+                            .map_err(|_| invalid())?;
+                    if key >> 3 != 1 || wire != 2 || pos.checked_add(len) != Some(end) {
+                        return Err(invalid());
+                    }
+                    let ship_id = value(&frame.payload[pos..end], 1)
+                        .and_then(|value| u32::try_from(value).ok())
+                        .filter(|value| *value != 0)
+                        .ok_or_else(invalid)?;
+                    owned_ship_ids.insert(ship_id);
+                }
             }
             if frame.packet_id == 11002 {
                 let timestamp = value(&frame.payload, 1)
@@ -161,7 +176,11 @@ impl Snapshot {
         if next != IDS.len() || ship_count != Some(ships as u64) {
             return Err(invalid());
         }
-        Ok(Self { id, frames })
+        Ok(Self {
+            id,
+            frames,
+            owned_ship_ids,
+        })
     }
 
     pub fn respond(&self, id: u32, request: &Frame) -> Option<Vec<u8>> {
@@ -210,5 +229,9 @@ impl Snapshot {
             commander_id: u32::try_from(value(&commander.payload, 1)?).ok()?,
             level: u32::try_from(value(&commander.payload, 3)?).ok()?,
         })
+    }
+
+    pub fn owned_ship_ids(&self) -> &BTreeSet<u32> {
+        &self.owned_ship_ids
     }
 }
