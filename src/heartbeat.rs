@@ -1,4 +1,4 @@
-use crate::akagi::{Frame, encode_frame};
+use crate::protocol::{Frame, encode_frame};
 
 const HEARTBEAT_REQUEST: u16 = 10_100;
 const HEARTBEAT_RESPONSE: u16 = 10_101;

@@ -39,9 +39,9 @@ struct Sc10997 {
 }
 
 pub fn handle(
-    frame: &crate::akagi::Frame,
+    frame: &crate::protocol::Frame,
     config: &VersionCheckConfig<'_>,
-) -> Option<crate::akagi::Frame> {
+) -> Option<crate::protocol::Frame> {
     if frame.marker != 0
         || frame.packet_id != REQUEST_PACKET_ID
         || config.region.is_empty()
@@ -75,7 +75,7 @@ pub fn handle(
     }
     .encode_to_vec();
 
-    Some(crate::akagi::Frame {
+    Some(crate::protocol::Frame {
         marker: 0,
         packet_id: RESPONSE_PACKET_ID,
         packet_index: frame.packet_index,
@@ -101,7 +101,7 @@ pub(crate) fn valid_store_url(url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{Cs10996, Sc10997, VersionCheckConfig, handle};
-    use crate::akagi::Frame;
+    use crate::protocol::Frame;
     use prost::Message;
     use std::{collections::HashMap, net::SocketAddr};
 

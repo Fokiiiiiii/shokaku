@@ -1,5 +1,5 @@
-use crate::akagi::{Frame, encode_frame, read_frame};
-use crate::hiryu::Region;
+use crate::login::Region;
+use crate::protocol::{Frame, encode_frame, read_frame};
 use std::fs::File;
 use std::io::{self, Cursor, ErrorKind, Read};
 use std::path::Path;
@@ -200,12 +200,12 @@ impl Snapshot {
     pub fn authenticated_profile(
         &self,
         account_id: u32,
-    ) -> Option<crate::junyo::AuthenticatedProfile> {
+    ) -> Option<crate::player::commander_lookup::AuthenticatedProfile> {
         if self.id != account_id {
             return None;
         }
         let commander = self.frames.iter().find(|frame| frame.packet_id == 11003)?;
-        Some(crate::junyo::AuthenticatedProfile {
+        Some(crate::player::commander_lookup::AuthenticatedProfile {
             account_id,
             commander_id: u32::try_from(value(&commander.payload, 1)?).ok()?,
             level: u32::try_from(value(&commander.payload, 3)?).ok()?,

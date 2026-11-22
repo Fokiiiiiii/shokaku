@@ -1,12 +1,12 @@
 #![forbid(unsafe_code)]
 
 use shokaku::{
-    hiryu::{Lobby, LocalAccount, Region},
-    junyo,
-    kaga::serve,
-    soryu::Snapshot,
-    taiho::Gateway,
-    zuikaku,
+    bootstrap::update_check::Gateway,
+    heartbeat,
+    login::snapshot::Snapshot,
+    login::{Lobby, LocalAccount, Region},
+    player::commander_lookup,
+    transport::serve,
 };
 use std::env;
 use std::error::Error;
@@ -87,8 +87,8 @@ fn main() -> Result<(), Box<dyn Error>> {
                     let profile = authenticated
                         .as_ref()
                         .and_then(|id| snapshot.as_ref().as_ref()?.authenticated_profile(*id));
-                    return junyo::handle(&frame, profile).and_then(|response| {
-                        shokaku::akagi::encode_frame(
+                    return commander_lookup::handle(&frame, profile).and_then(|response| {
+                        shokaku::protocol::encode_frame(
                             response.packet_id,
                             response.packet_index,
                             &response.payload,
@@ -97,11 +97,11 @@ fn main() -> Result<(), Box<dyn Error>> {
                 }
                 lobby
                     .dispatch(peer, &frame, &mut authenticated)
-                    .or_else(|| zuikaku::dispatch(&frame))
+                    .or_else(|| heartbeat::dispatch(&frame))
             })();
             if observe_packets && let Some(bytes) = response.as_ref() {
                 let mut input = bytes.as_slice();
-                while let Ok(Some(packet)) = shokaku::akagi::read_frame(&mut input) {
+                while let Ok(Some(packet)) = shokaku::protocol::read_frame(&mut input) {
                     eprintln!("packet out {} {}", packet.packet_id, packet.packet_index);
                 }
             }

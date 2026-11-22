@@ -1,5 +1,5 @@
 use super::*;
-use crate::akagi::read_frame;
+use crate::protocol::read_frame;
 use argon2::{PasswordHasher, password_hash::SaltString};
 
 fn frame<M: Message>(id: u16, message: M) -> Frame {

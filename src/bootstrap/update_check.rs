@@ -1,5 +1,5 @@
-use crate::akagi::{Frame, encode_frame};
-use crate::hiryu::Region;
+use crate::login::Region;
+use crate::protocol::{Frame, encode_frame};
 use prost::Message;
 use serde::Deserialize;
 use std::{
@@ -97,7 +97,7 @@ impl Gateway {
             || p.gateway_ip.trim().is_empty()
             || p.gateway_port == 0
             || p.gateway_port > 65535
-            || (!p.url.is_empty() && !crate::ryujo::valid_store_url(&p.url))
+            || (!p.url.is_empty() && !crate::bootstrap::version_check::valid_store_url(&p.url))
             || p.versions.is_empty()
             || p.versions != config.response_versions
             || p.versions.iter().any(|v| v.trim().is_empty())
@@ -161,7 +161,7 @@ fn invalid(error: impl std::fmt::Display) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::akagi::read_frame;
+    use crate::protocol::read_frame;
     use serde_json::{Value, json};
 
     fn fixture() -> Value {

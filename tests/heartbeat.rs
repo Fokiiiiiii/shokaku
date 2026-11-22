@@ -1,5 +1,5 @@
-use shokaku::akagi::Frame;
-use shokaku::zuikaku::dispatch;
+use shokaku::heartbeat::dispatch;
+use shokaku::protocol::Frame;
 
 #[test]
 fn matches_go_heartbeat_and_keeps_request_index() {

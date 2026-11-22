@@ -1,9 +1,9 @@
 use argon2::{Argon2, PasswordHasher, password_hash::SaltString};
 use prost::Message;
 use shokaku::{
-    akagi::{encode_frame, read_frame},
-    hiryu::Region,
-    soryu::Snapshot,
+    login::Region,
+    login::snapshot::Snapshot,
+    protocol::{encode_frame, read_frame},
 };
 use std::{
     fs,
@@ -139,7 +139,7 @@ fn kr_tw_load_snapshot_anchor_from_fixture() {
     for (region, anchor) in [(Region::Kr, 1606057200), (Region::Tw, 1606060800)] {
         synthetic(Some(anchor));
         let snapshot = Snapshot::load(&file, region, 190001).unwrap();
-        let request = shokaku::akagi::Frame {
+        let request = shokaku::protocol::Frame {
             marker: 0,
             packet_id: 11001,
             packet_index: 17,
@@ -184,7 +184,7 @@ fn real_snapshot_over_tcp() {
     };
     let expected_commander_id = commander.commander_id.unwrap();
     let expected_level = commander.level.unwrap();
-    let request = shokaku::akagi::Frame {
+    let request = shokaku::protocol::Frame {
         marker: 0,
         packet_id: 11001,
         packet_index: 42,
@@ -195,14 +195,14 @@ fn real_snapshot_over_tcp() {
         snapshot
             .respond(
                 190001,
-                &shokaku::akagi::Frame {
+                &shokaku::protocol::Frame {
                     marker: 1,
                     ..request
                 }
             )
             .is_none()
     );
-    let request = shokaku::akagi::Frame {
+    let request = shokaku::protocol::Frame {
         marker: 0,
         packet_id: 11001,
         packet_index: 42,
@@ -219,7 +219,7 @@ fn real_snapshot_over_tcp() {
     assert!(Snapshot::load(&path, Region::Jp, 190002).is_err());
     let mut bytes = fs::read(&path).unwrap();
     let mut original = bytes.as_slice();
-    let request = shokaku::akagi::Frame {
+    let request = shokaku::protocol::Frame {
         marker: 0,
         packet_id: 11001,
         packet_index: 42,

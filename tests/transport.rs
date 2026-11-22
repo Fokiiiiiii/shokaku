@@ -1,5 +1,5 @@
-use shokaku::akagi::{encode_frame, read_frame};
-use shokaku::kaga::serve;
+use shokaku::protocol::{encode_frame, read_frame};
+use shokaku::transport::serve;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc;

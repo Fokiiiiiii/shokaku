@@ -1,6 +1,7 @@
+pub mod snapshot;
 mod wire;
 
-use crate::akagi::{Frame, encode_frame};
+use crate::protocol::{Frame, encode_frame};
 use argon2::{Argon2, PasswordHash, PasswordVerifier};
 use prost::Message;
 use std::net::{IpAddr, SocketAddr};

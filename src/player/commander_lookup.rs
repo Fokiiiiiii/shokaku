@@ -25,9 +25,9 @@ struct Sc10027 {
 }
 
 pub fn handle(
-    frame: &crate::akagi::Frame,
+    frame: &crate::protocol::Frame,
     profile: Option<AuthenticatedProfile>,
-) -> Option<crate::akagi::Frame> {
+) -> Option<crate::protocol::Frame> {
     if frame.marker != 0 || frame.packet_id != REQUEST_PACKET_ID {
         return None;
     }
@@ -39,7 +39,7 @@ pub fn handle(
         .map_or((0, 0), |profile| (profile.commander_id, profile.level));
     let payload = Sc10027 { user_id, level }.encode_to_vec();
 
-    Some(crate::akagi::Frame {
+    Some(crate::protocol::Frame {
         marker: 0,
         packet_id: RESPONSE_PACKET_ID,
         packet_index: frame.packet_index,
@@ -50,7 +50,7 @@ pub fn handle(
 #[cfg(test)]
 mod tests {
     use super::{AuthenticatedProfile, Sc10027, handle};
-    use crate::akagi::Frame;
+    use crate::protocol::Frame;
     use prost::Message;
 
     fn request(marker: u8, packet_id: u16, packet_index: u16, account_id: u32) -> Frame {
