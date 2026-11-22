@@ -1,11 +1,14 @@
 #![forbid(unsafe_code)]
 
+mod handlers;
+mod session;
+
+use handlers::Handlers;
+use session::Session;
 use shokaku::{
     bootstrap::update_check::Gateway,
-    heartbeat,
     login::snapshot::Snapshot,
     login::{Lobby, LocalAccount, Region},
-    player::commander_lookup,
     transport::serve,
 };
 use std::env;
@@ -85,61 +88,18 @@ fn main() -> Result<(), Box<dyn Error>> {
     let lobby = Arc::new(lobby);
     let snapshot = Arc::new(snapshot);
     writeln!(stderr().lock(), "listening on {address}")?;
+    let handlers = Handlers {
+        lobby,
+        snapshot,
+        gateway,
+        player_state,
+        live_clock,
+        observe_packets,
+    };
     serve(listener, stop_rx, move |peer| {
-        let lobby = Arc::clone(&lobby);
-        let snapshot = Arc::clone(&snapshot);
-        let gateway = Arc::clone(&gateway);
-        let player_state = Arc::clone(&player_state);
-        let mut authenticated = None;
-        move |frame| {
-            if observe_packets {
-                eprintln!("packet in {} {}", frame.packet_id, frame.packet_index);
-            }
-            let response = (|| {
-                if matches!(frame.packet_id, 18_001 | 60_037) {
-                    let response = player_state
-                        .as_ref()
-                        .as_ref()?
-                        .respond(&frame, authenticated)?;
-                    return shokaku::protocol::encode_frame(
-                        response.packet_id,
-                        response.packet_index,
-                        &response.payload,
-                    );
-                }
-                if frame.packet_id == 10_800 {
-                    return gateway
-                        .as_ref()
-                        .as_ref()?
-                        .respond_with_clock(&frame, live_clock);
-                }
-                if frame.packet_id == 11_001 {
-                    return snapshot.as_ref().as_ref()?.respond(authenticated?, &frame);
-                }
-                if frame.packet_id == 10_026 {
-                    let profile = authenticated
-                        .as_ref()
-                        .and_then(|id| snapshot.as_ref().as_ref()?.authenticated_profile(*id));
-                    return commander_lookup::handle(&frame, profile).and_then(|response| {
-                        shokaku::protocol::encode_frame(
-                            response.packet_id,
-                            response.packet_index,
-                            &response.payload,
-                        )
-                    });
-                }
-                lobby
-                    .dispatch(peer, &frame, &mut authenticated)
-                    .or_else(|| heartbeat::dispatch(&frame))
-            })();
-            if observe_packets && let Some(bytes) = response.as_ref() {
-                let mut input = bytes.as_slice();
-                while let Ok(Some(packet)) = shokaku::protocol::read_frame(&mut input) {
-                    eprintln!("packet out {} {}", packet.packet_id, packet.packet_index);
-                }
-            }
-            response
-        }
+        let handlers = handlers.clone();
+        let mut session = Session::new(peer);
+        move |frame| handlers.dispatch(&mut session, frame)
     })?;
     Ok(())
 }

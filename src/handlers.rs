@@ -1,0 +1,73 @@
+use crate::session::Session;
+use shokaku::{
+    bootstrap::update_check::Gateway,
+    heartbeat,
+    login::{Lobby, snapshot::Snapshot},
+    player::{commander_lookup, state::PlayerState},
+    protocol::{Frame, encode_frame, read_frame},
+};
+use std::sync::Arc;
+
+#[derive(Clone)]
+pub(crate) struct Handlers {
+    pub(crate) lobby: Arc<Lobby>,
+    pub(crate) snapshot: Arc<Option<Snapshot>>,
+    pub(crate) gateway: Arc<Option<Gateway>>,
+    pub(crate) player_state: Arc<Option<PlayerState>>,
+    pub(crate) live_clock: bool,
+    pub(crate) observe_packets: bool,
+}
+
+impl Handlers {
+    pub(crate) fn dispatch(&self, session: &mut Session, frame: Frame) -> Option<Vec<u8>> {
+        if self.observe_packets {
+            eprintln!("packet in {} {}", frame.packet_id, frame.packet_index);
+        }
+        let response = self.respond(session, &frame);
+        if self.observe_packets
+            && let Some(bytes) = response.as_ref()
+        {
+            let mut input = bytes.as_slice();
+            while let Ok(Some(packet)) = read_frame(&mut input) {
+                eprintln!("packet out {} {}", packet.packet_id, packet.packet_index);
+            }
+        }
+        response
+    }
+
+    fn respond(&self, session: &mut Session, frame: &Frame) -> Option<Vec<u8>> {
+        match frame.packet_id {
+            18_001 | 60_037 => {
+                let response = self
+                    .player_state
+                    .as_ref()
+                    .as_ref()?
+                    .respond(frame, session.authenticated)?;
+                encode_frame(response.packet_id, response.packet_index, &response.payload)
+            }
+            10_800 => self
+                .gateway
+                .as_ref()
+                .as_ref()?
+                .respond_with_clock(frame, self.live_clock),
+            11_001 => self
+                .snapshot
+                .as_ref()
+                .as_ref()?
+                .respond(session.authenticated?, frame),
+            10_026 => {
+                let profile = session
+                    .authenticated
+                    .as_ref()
+                    .and_then(|id| self.snapshot.as_ref().as_ref()?.authenticated_profile(*id));
+                commander_lookup::handle(frame, profile).and_then(|response| {
+                    encode_frame(response.packet_id, response.packet_index, &response.payload)
+                })
+            }
+            _ => self
+                .lobby
+                .dispatch(session.peer, frame, &mut session.authenticated)
+                .or_else(|| heartbeat::dispatch(frame)),
+        }
+    }
+}
