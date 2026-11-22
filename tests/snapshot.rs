@@ -15,6 +15,15 @@ use std::{
 };
 
 #[derive(Message)]
+struct SnapshotTime {
+    #[prost(uint64, optional, tag = "1")]
+    timestamp: Option<u64>,
+    #[prost(uint64, optional, tag = "2")]
+    anchor: Option<u64>,
+    #[prost(uint64, optional, tag = "3")]
+    ships: Option<u64>,
+}
+#[derive(Message)]
 struct TimeField {
     #[prost(uint64, optional, tag = "1")]
     value: Option<u64>,
@@ -87,14 +96,75 @@ fn send(stream: &mut TcpStream, id: u16, index: u16, data: &[u8]) {
 }
 
 #[test]
-fn unsupported_regions_reject_snapshot() {
-    for region in [Region::Kr, Region::Tw] {
-        let error = match Snapshot::load("unused", region, 190001) {
-            Ok(_) => panic!("unsupported region accepted"),
-            Err(error) => error,
-        };
-        assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+fn kr_tw_load_snapshot_anchor_from_fixture() {
+    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
+        return;
+    };
+    let path = std::path::PathBuf::from(path);
+    let input = fs::read(&path).unwrap();
+    let mut source = input.as_slice();
+    let mut frames = Vec::new();
+    let mut timestamp = None;
+    let mut ships = None;
+    while let Some(frame) = read_frame(&mut source).unwrap() {
+        if frame.packet_id == 11000 {
+            timestamp = TimeField::decode(frame.payload.as_slice()).unwrap().value;
+        }
+        if frame.packet_id == 11002 {
+            let time = SnapshotTime::decode(frame.payload.as_slice()).unwrap();
+            ships = time.ships;
+        }
+        frames.push(frame);
     }
+    let timestamp = timestamp.unwrap();
+    let ships = ships.unwrap();
+    let file = std::env::temp_dir().join(format!("shokaku-anchor-{}", std::process::id()));
+    let synthetic = |anchor: Option<u64>| {
+        let mut encoded = Vec::new();
+        for frame in &frames {
+            let payload = if frame.packet_id == 11002 {
+                SnapshotTime {
+                    timestamp: Some(timestamp),
+                    anchor,
+                    ships: Some(ships),
+                }
+                .encode_to_vec()
+            } else {
+                frame.payload.clone()
+            };
+            encoded.extend(encode_frame(frame.packet_id, frame.packet_index, &payload).unwrap());
+        }
+        fs::write(&file, encoded).unwrap();
+    };
+    for (region, anchor) in [(Region::Kr, 1606057200), (Region::Tw, 1606060800)] {
+        synthetic(Some(anchor));
+        let snapshot = Snapshot::load(&file, region, 190001).unwrap();
+        let request = shokaku::akagi::Frame {
+            marker: 0,
+            packet_id: 11001,
+            packet_index: 17,
+            payload: vec![8, 1],
+        };
+        let response = snapshot.respond(190001, &request).unwrap();
+        let mut response = response.as_slice();
+        while let Some(frame) = read_frame(&mut response).unwrap() {
+            if frame.packet_id == 11002 {
+                assert_eq!(
+                    SnapshotTime::decode(frame.payload.as_slice())
+                        .unwrap()
+                        .anchor,
+                    Some(anchor)
+                );
+            }
+        }
+    }
+    for anchor in [None, Some(0), Some(u64::from(u32::MAX) + 1)] {
+        synthetic(anchor);
+        for region in [Region::Kr, Region::Tw] {
+            assert!(Snapshot::load(&file, region, 190001).is_err());
+        }
+    }
+    fs::remove_file(file).unwrap();
 }
 
 #[test]

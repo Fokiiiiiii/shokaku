@@ -94,16 +94,11 @@ fn put_varint(mut value: u64, out: &mut Vec<u8>) {
 
 impl Snapshot {
     pub fn load(path: impl AsRef<Path>, region: Region, id: u32) -> io::Result<Self> {
-        let monday = match region {
-            Region::Jp => 1606057200,
-            Region::En => 1606114800,
-            Region::Cn => 1606060800,
-            Region::Kr | Region::Tw => {
-                return Err(io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    "snapshot replay is unavailable for KR and TW",
-                ));
-            }
+        let expected_monday = match region {
+            Region::Jp => Some(1606057200u64),
+            Region::En => Some(1606114800u64),
+            Region::Cn => Some(1606060800u64),
+            Region::Kr | Region::Tw => None,
         };
         let mut bytes = Vec::new();
         File::open(path)?.take(LIMIT + 1).read_to_end(&mut bytes)?;
@@ -146,7 +141,14 @@ impl Snapshot {
                     .ok_or_else(invalid)?;
             }
             if frame.packet_id == 11002 {
-                if value(&frame.payload, 2) != Some(monday) || value(&frame.payload, 1).is_none() {
+                let timestamp = value(&frame.payload, 1)
+                    .filter(|v| *v != 0 && *v <= u64::from(u32::MAX))
+                    .ok_or_else(invalid)?;
+                let monday = value(&frame.payload, 2)
+                    .filter(|v| *v != 0 && *v <= u64::from(u32::MAX))
+                    .ok_or_else(invalid)?;
+                if expected_monday.is_some_and(|expected| expected != monday) || monday > timestamp
+                {
                     return Err(invalid());
                 }
                 ship_count = value(&frame.payload, 3);
