@@ -47,6 +47,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         .map(|path| Gateway::load(path, region))
         .transpose()?;
     let gateway = Arc::new(gateway);
+    let live_clock = env::var_os("SHOKAKU_GATEWAY_LIVE_CLOCK").is_some_and(|v| v == "1");
+    let observe_packets = env::var_os("SHOKAKU_PACKET_TRACE").is_some_and(|v| v == "1");
     let (stop_tx, stop_rx) = mpsc::sync_channel(1);
     ctrlc::set_handler(move || {
         let _ = stop_tx.try_send(());
@@ -68,27 +70,42 @@ fn main() -> Result<(), Box<dyn Error>> {
         let gateway = Arc::clone(&gateway);
         let mut authenticated = None;
         move |frame| {
-            if frame.packet_id == 10_800 {
-                return gateway.as_ref().as_ref()?.respond(&frame);
+            if observe_packets {
+                eprintln!("packet in {} {}", frame.packet_id, frame.packet_index);
             }
-            if frame.packet_id == 11_001 {
-                return snapshot.as_ref().as_ref()?.respond(authenticated?, &frame);
+            let response = (|| {
+                if frame.packet_id == 10_800 {
+                    return gateway
+                        .as_ref()
+                        .as_ref()?
+                        .respond_with_clock(&frame, live_clock);
+                }
+                if frame.packet_id == 11_001 {
+                    return snapshot.as_ref().as_ref()?.respond(authenticated?, &frame);
+                }
+                if frame.packet_id == 10_026 {
+                    let profile = authenticated
+                        .as_ref()
+                        .and_then(|id| snapshot.as_ref().as_ref()?.authenticated_profile(*id));
+                    return junyo::handle(&frame, profile).and_then(|response| {
+                        shokaku::akagi::encode_frame(
+                            response.packet_id,
+                            response.packet_index,
+                            &response.payload,
+                        )
+                    });
+                }
+                lobby
+                    .dispatch(peer, &frame, &mut authenticated)
+                    .or_else(|| zuikaku::dispatch(&frame))
+            })();
+            if observe_packets && let Some(bytes) = response.as_ref() {
+                let mut input = bytes.as_slice();
+                while let Ok(Some(packet)) = shokaku::akagi::read_frame(&mut input) {
+                    eprintln!("packet out {} {}", packet.packet_id, packet.packet_index);
+                }
             }
-            if frame.packet_id == 10_026 {
-                let profile = authenticated
-                    .as_ref()
-                    .and_then(|id| snapshot.as_ref().as_ref()?.authenticated_profile(*id));
-                return junyo::handle(&frame, profile).and_then(|response| {
-                    shokaku::akagi::encode_frame(
-                        response.packet_id,
-                        response.packet_index,
-                        &response.payload,
-                    )
-                });
-            }
-            lobby
-                .dispatch(peer, &frame, &mut authenticated)
-                .or_else(|| zuikaku::dispatch(&frame))
+            response
         }
     })?;
     Ok(())

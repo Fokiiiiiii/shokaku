@@ -130,6 +130,9 @@ impl Gateway {
         })
     }
     pub fn respond(&self, frame: &Frame) -> Option<Vec<u8>> {
+        self.respond_with_clock(frame, false)
+    }
+    pub fn respond_with_clock(&self, frame: &Frame, live_clock: bool) -> Option<Vec<u8>> {
         if frame.packet_id != 10800 || frame.marker != 0 {
             return None;
         }
@@ -138,7 +141,17 @@ impl Gateway {
         {
             return None;
         }
-        encode_frame(10801, frame.packet_index, &self.response.encode_to_vec())
+        let mut response = self.response.clone();
+        if live_clock {
+            response.timestamp = u32::try_from(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .ok()?
+                    .as_secs(),
+            )
+            .ok()?;
+        }
+        encode_frame(10801, frame.packet_index, &response.encode_to_vec())
     }
 }
 fn invalid(error: impl std::fmt::Display) -> io::Error {
@@ -200,6 +213,28 @@ mod tests {
             );
             assert_eq!(p.proxy_ip, None);
         }
+    }
+    #[test]
+    fn live_clock_changes_only_timestamp_and_preserves_sequence() {
+        let mut value = fixture();
+        value["decoded_packet"]["proxy_ip"] = json!("");
+        value["decoded_packet"]["proxy_port"] = json!(0);
+        let gateway = load(&value, Region::Jp).unwrap();
+        let before = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let bytes = gateway.respond_with_clock(&request(321), true).unwrap();
+        let after = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let frame = read_frame(&mut bytes.as_slice()).unwrap().unwrap();
+        assert_eq!((frame.packet_id, frame.packet_index), (10801, 321));
+        let mut response = Response::decode(frame.payload.as_slice()).unwrap();
+        assert!((before..=after).contains(&u64::from(response.timestamp)));
+        response.timestamp = gateway.response.timestamp;
+        assert_eq!(response, gateway.response);
     }
     #[test]
     fn preserves_explicit_empty_proxy_fields() {
