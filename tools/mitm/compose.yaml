@@ -1,0 +1,32 @@
+services:
+  shokaku:
+    image: shokaku-dev:rust-1.100.0
+    working_dir: /workspace
+    command: [cargo, run, --offline, --locked, --, '127.0.0.1:18081', '${SHOKAKU_REGION:-JP}']
+    env_file:
+      - ${SHOKAKU_ENV_FILE:?Set SHOKAKU_ENV_FILE to a runtime environment file}
+    environment:
+      CARGO_TARGET_DIR: /build
+    volumes:
+      - ../..:/workspace:ro
+      - ${SHOKAKU_CONFIG_DIR:?Set SHOKAKU_CONFIG_DIR to a configuration directory}:/config:ro
+      - shokaku-cargo-cache:/usr/local/cargo
+      - build:/build
+    ports:
+      - '127.0.0.1:18081:18080'
+    networks: [local]
+  proxy:
+    image: shokaku-netprobe:mitm12.2.1
+    network_mode: service:shokaku
+    depends_on: [shokaku]
+    command: [mitmdump, --mode, 'reverse:tcp://127.0.0.1:18081@18080', --set, confdir=/tmp/mitmproxy, --set, flow_detail=0, --set, termlog_verbosity=error, --quiet]
+    tmpfs: [/tmp]
+    logging:
+      driver: none
+networks:
+  local:
+    driver: bridge
+volumes:
+  shokaku-cargo-cache:
+    external: true
+  build:
