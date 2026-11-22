@@ -43,6 +43,27 @@ fn main() -> Result<(), Box<dyn Error>> {
             Snapshot::load(path, region, account.id())
         })
         .transpose()?;
+    let player_state = env::var_os("SHOKAKU_PLAYER_STATE")
+        .map(|path| {
+            let account = account.as_ref().ok_or_else(|| {
+                io::Error::new(
+                    ErrorKind::InvalidInput,
+                    "player state requires a local account",
+                )
+            })?;
+            let profile = snapshot
+                .as_ref()
+                .and_then(|snapshot| snapshot.authenticated_profile(account.id()))
+                .ok_or_else(|| {
+                    io::Error::new(
+                        ErrorKind::InvalidInput,
+                        "player state requires a login snapshot",
+                    )
+                })?;
+            shokaku::player::state::PlayerState::load(path, region, profile)
+        })
+        .transpose()?;
+    let player_state = Arc::new(player_state);
     let gateway = env::var_os("SHOKAKU_GATEWAY_SNAPSHOT")
         .map(|path| Gateway::load(path, region))
         .transpose()?;
@@ -68,12 +89,24 @@ fn main() -> Result<(), Box<dyn Error>> {
         let lobby = Arc::clone(&lobby);
         let snapshot = Arc::clone(&snapshot);
         let gateway = Arc::clone(&gateway);
+        let player_state = Arc::clone(&player_state);
         let mut authenticated = None;
         move |frame| {
             if observe_packets {
                 eprintln!("packet in {} {}", frame.packet_id, frame.packet_index);
             }
             let response = (|| {
+                if matches!(frame.packet_id, 18_001 | 60_037) {
+                    let response = player_state
+                        .as_ref()
+                        .as_ref()?
+                        .respond(&frame, authenticated)?;
+                    return shokaku::protocol::encode_frame(
+                        response.packet_id,
+                        response.packet_index,
+                        &response.payload,
+                    );
+                }
                 if frame.packet_id == 10_800 {
                     return gateway
                         .as_ref()
