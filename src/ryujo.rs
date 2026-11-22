@@ -83,7 +83,7 @@ pub fn handle(
     })
 }
 
-fn valid_store_url(url: &str) -> bool {
+pub(crate) fn valid_store_url(url: &str) -> bool {
     if url.bytes().any(|byte| byte.is_ascii_whitespace()) {
         return false;
     }

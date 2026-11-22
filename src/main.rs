@@ -5,6 +5,7 @@ use shokaku::{
     junyo,
     kaga::serve,
     soryu::Snapshot,
+    taiho::Gateway,
     zuikaku,
 };
 use std::env;
@@ -42,6 +43,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             Snapshot::load(path, region, account.id())
         })
         .transpose()?;
+    let gateway = env::var_os("SHOKAKU_GATEWAY_SNAPSHOT")
+        .map(|path| Gateway::load(path, region))
+        .transpose()?;
+    let gateway = Arc::new(gateway);
     let (stop_tx, stop_rx) = mpsc::sync_channel(1);
     ctrlc::set_handler(move || {
         let _ = stop_tx.try_send(());
@@ -60,8 +65,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     serve(listener, stop_rx, move |peer| {
         let lobby = Arc::clone(&lobby);
         let snapshot = Arc::clone(&snapshot);
+        let gateway = Arc::clone(&gateway);
         let mut authenticated = None;
         move |frame| {
+            if frame.packet_id == 10_800 {
+                return gateway.as_ref().as_ref()?.respond(&frame);
+            }
             if frame.packet_id == 11_001 {
                 return snapshot.as_ref().as_ref()?.respond(authenticated?, &frame);
             }
