@@ -3,7 +3,7 @@ use crate::{login::Region, protocol::Frame};
 use prost::Message;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -15,11 +15,17 @@ use std::{
 
 const MAX_STATE_BYTES: usize = 1_048_576;
 
+#[derive(Clone)]
+struct PlayerProgress {
+    exercise: exercise::ExerciseData,
+    ship_locks: BTreeMap<u32, bool>,
+}
+
 pub struct PlayerState {
     region: String,
     account_id: u32,
     commander_id: u32,
-    exercise: Mutex<exercise::ExerciseData>,
+    progress: Mutex<PlayerProgress>,
     guild_membership: Membership,
     state_path: PathBuf,
     state_permissions: fs::Permissions,
@@ -45,6 +51,8 @@ struct PlayerStateDocument {
     guild_membership: Membership,
     #[serde(default)]
     exercise_rivals: Option<Vec<exercise::RivalData>>,
+    #[serde(default)]
+    ship_locks: BTreeMap<u32, bool>,
 }
 
 #[derive(Serialize)]
@@ -56,6 +64,8 @@ struct PersistedPlayerState<'a> {
     guild_membership: &'a Membership,
     #[serde(skip_serializing_if = "Option::is_none")]
     exercise_rivals: &'a Option<Vec<exercise::RivalData>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    ship_locks: &'a BTreeMap<u32, bool>,
 }
 
 impl PlayerState {
@@ -101,11 +111,16 @@ impl PlayerState {
                     && rival.name.len() <= 256
             });
         }
+        let mut ship_locks = document.ship_locks;
+        ship_locks.retain(|id, _| owned_ship_ids.contains(id));
         Ok(Self {
             region: document.region,
             account_id: document.account_id,
             commander_id: document.commander_id,
-            exercise: Mutex::new(document.exercise),
+            progress: Mutex::new(PlayerProgress {
+                exercise: document.exercise,
+                ship_locks,
+            }),
             guild_membership: document.guild_membership,
             state_path: path.to_path_buf(),
             state_permissions,
@@ -114,15 +129,16 @@ impl PlayerState {
         })
     }
 
-    fn persist_exercise(&self, exercise: &exercise::ExerciseData) -> io::Result<()> {
+    fn persist_progress(&self, progress: &PlayerProgress) -> io::Result<()> {
         static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
         let document = PersistedPlayerState {
             region: &self.region,
             account_id: self.account_id,
             commander_id: self.commander_id,
-            exercise,
+            exercise: &progress.exercise,
             guild_membership: &self.guild_membership,
             exercise_rivals: &self.exercise_rivals,
+            ship_locks: &progress.ship_locks,
         };
         let bytes = serde_json::to_vec(&document)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
@@ -135,7 +151,7 @@ impl PlayerState {
         let parent = self
             .state_path
             .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
+            .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
         let name = self.state_path.file_name().ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "invalid player state path")
@@ -185,23 +201,33 @@ impl PlayerState {
         if authenticated != Some(self.account_id) {
             return None;
         }
-        let mut exercise = self.exercise.lock().ok()?;
+        let mut progress = self.progress.lock().ok()?;
         let candidates = self.exercise_rivals.as_deref().unwrap_or_default();
         let mut pending = None;
-        let responses = exercise::replace_rivals(frame, &exercise, candidates, |selected| {
-            let mut updated = exercise.clone();
-            updated.flash_target_count = updated.flash_target_count.saturating_sub(1);
-            updated.target_list = selected.iter().map(Message::encode_to_vec).collect();
-            if self.persist_exercise(&updated).is_err() {
-                return false;
-            }
-            pending = Some(updated);
-            true
-        });
+        let responses =
+            exercise::replace_rivals(frame, &progress.exercise, candidates, |selected| {
+                let mut updated = progress.clone();
+                updated.exercise.flash_target_count =
+                    updated.exercise.flash_target_count.saturating_sub(1);
+                updated.exercise.target_list =
+                    selected.iter().map(Message::encode_to_vec).collect();
+                if self.persist_progress(&updated).is_err() {
+                    return false;
+                }
+                pending = Some(updated);
+                true
+            });
         if let Some(updated) = pending {
-            *exercise = updated;
+            *progress = updated;
         }
         responses
+    }
+
+    pub fn ship_locks(&self, authenticated: Option<u32>) -> Option<BTreeMap<u32, bool>> {
+        if authenticated != Some(self.account_id) {
+            return None;
+        }
+        Some(self.progress.lock().ok()?.ship_locks.clone())
     }
 
     pub fn respond(&self, frame: &Frame, authenticated: Option<u32>) -> Option<Frame> {
@@ -209,24 +235,49 @@ impl PlayerState {
             return None;
         }
         match frame.packet_id {
-            18001 => {
-                let exercise = self.exercise.lock().ok()?;
-                exercise::handle(frame, Some(&exercise))
+            18001 | 18_104 => {
+                let progress = self.progress.lock().ok()?;
+                if frame.packet_id == 18_104 {
+                    exercise::rival_info(
+                        frame,
+                        &progress.exercise,
+                        self.exercise_rivals.as_deref().unwrap_or_default(),
+                    )
+                } else {
+                    exercise::handle(frame, Some(&progress.exercise))
+                }
             }
-            18008 => {
-                let mut exercise = self.exercise.lock().ok()?;
+            18_006 => {
+                exercise::power_rank(frame, self.exercise_rivals.as_deref().unwrap_or_default())
+            }
+            18_008 => {
+                let mut progress = self.progress.lock().ok()?;
                 exercise::update(frame, &self.owned_ship_ids, |vanguard, main| {
-                    let mut updated = exercise.clone();
-                    updated.vanguard_ship_id_list = vanguard.to_vec();
-                    updated.main_ship_id_list = main.to_vec();
-                    if self.persist_exercise(&updated).is_err() {
+                    let mut updated = progress.clone();
+                    updated.exercise.vanguard_ship_id_list = vanguard.to_vec();
+                    updated.exercise.main_ship_id_list = main.to_vec();
+                    if self.persist_progress(&updated).is_err() {
                         return false;
                     }
-                    *exercise = updated;
+                    *progress = updated;
                     true
                 })
             }
-            60037 => {
+            12_022 => {
+                let mut progress = self.progress.lock().ok()?;
+                crate::ship_lock::handle(frame, &self.owned_ship_ids, |ship_ids, locked| {
+                    let mut updated = progress.clone();
+                    for ship_id in ship_ids {
+                        updated.ship_locks.insert(*ship_id, locked);
+                    }
+                    if self.persist_progress(&updated).is_err() {
+                        return false;
+                    }
+                    *progress = updated;
+                    true
+                })
+            }
+            60_037 => {
                 let membership = match self.guild_membership {
                     Membership::NotJoined => guild::GuildMembership::NotJoined,
                     Membership::Joined => guild::GuildMembership::Joined,
@@ -587,6 +638,72 @@ mod tests {
         std::fs::remove_dir(&path).unwrap();
         std::fs::rename(moved, &path).unwrap();
         drop(state);
+        std::fs::remove_file(path).unwrap();
+    }
+    #[test]
+    fn ship_lock_and_exercise_share_atomic_persisted_progress() {
+        let path = path();
+        let mut document: serde_json::Value = serde_json::from_str(STATE).unwrap();
+        document["ship_locks"] = serde_json::json!({"99": true});
+        std::fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+        let owned = owned();
+        let state = PlayerState::load(&path, Region::Jp, profile(), &owned).unwrap();
+        assert!(state.ship_locks(Some(190001)).unwrap().is_empty());
+        let lock = Frame {
+            marker: 0,
+            packet_id: 12_022,
+            packet_index: 19,
+            payload: vec![8, 1, 8, 2, 16, 1],
+        };
+        let response = state.respond(&lock, Some(190001)).unwrap();
+        assert_eq!(response.packet_id, 12_023);
+        assert_eq!(response.packet_index, 19);
+        assert_eq!(response.payload, [8, 0]);
+        assert_eq!(
+            state.ship_locks(Some(190001)).unwrap(),
+            BTreeMap::from([(1, true), (2, true)])
+        );
+        assert!(state.ship_locks(None).is_none());
+        let unlock = Frame {
+            payload: vec![8, 1, 8, 1, 16, 0],
+            packet_index: 20,
+            ..lock
+        };
+        assert_eq!(
+            state.respond(&unlock, Some(190001)).unwrap().payload,
+            [8, 0]
+        );
+        let fleet = update(&state, vec![1, 2], vec![3]);
+        assert_eq!(fleet.payload, [8, 0]);
+        let stored: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            stored["ship_locks"],
+            serde_json::json!({"1": false, "2": true})
+        );
+        assert_eq!(
+            stored["exercise"]["vanguard_ship_id_list"],
+            serde_json::json!([1, 2])
+        );
+        drop(state);
+        let reloaded = PlayerState::load(&path, Region::Jp, profile(), &owned).unwrap();
+        assert_eq!(
+            reloaded.ship_locks(Some(190001)).unwrap(),
+            BTreeMap::from([(1, false), (2, true)])
+        );
+        let invalid = Frame {
+            payload: vec![8, 1, 8, 99, 16, 0],
+            ..lock
+        };
+        assert_eq!(
+            reloaded.respond(&invalid, Some(190001)).unwrap().payload,
+            [8, 1]
+        );
+        assert_eq!(
+            reloaded.ship_locks(Some(190001)).unwrap(),
+            BTreeMap::from([(1, false), (2, true)])
+        );
+        drop(reloaded);
         std::fs::remove_file(path).unwrap();
     }
 }

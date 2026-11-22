@@ -38,6 +38,28 @@ struct Sc10997 {
     url: String,
 }
 
+#[derive(Clone, serde::Deserialize)]
+pub struct VersionCheckSettings {
+    pub region: String,
+    pub version: [u32; 4],
+    pub gateway_address: SocketAddr,
+    pub store_urls: HashMap<String, String>,
+}
+
+impl VersionCheckSettings {
+    pub fn respond(&self, frame: &crate::protocol::Frame) -> Option<crate::protocol::Frame> {
+        handle(
+            frame,
+            &VersionCheckConfig {
+                region: &self.region,
+                version: self.version,
+                bind_address: self.gateway_address,
+                store_urls: &self.store_urls,
+            },
+        )
+    }
+}
+
 pub fn handle(
     frame: &crate::protocol::Frame,
     config: &VersionCheckConfig<'_>,

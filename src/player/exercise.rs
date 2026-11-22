@@ -247,6 +247,232 @@ pub fn replace_rivals(
     }
 }
 
+#[derive(Clone, PartialEq, Message)]
+struct RivalInfoRequest {
+    #[prost(uint32, optional, tag = "1")]
+    id: Option<u32>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct RivalInfo {
+    #[prost(uint32, required, tag = "1")]
+    id: u32,
+    #[prost(uint32, required, tag = "2")]
+    level: u32,
+    #[prost(string, required, tag = "3")]
+    name: String,
+    #[prost(uint32, required, tag = "4")]
+    score: u32,
+    #[prost(uint32, required, tag = "5")]
+    rank: u32,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct RivalInfoResponse {
+    #[prost(bytes = "vec", optional, tag = "1")]
+    info: Option<Vec<u8>>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct ArenaRank {
+    #[prost(uint32, required, tag = "1")]
+    id: u32,
+    #[prost(uint32, required, tag = "2")]
+    level: u32,
+    #[prost(string, required, tag = "3")]
+    name: String,
+    #[prost(uint32, required, tag = "4")]
+    score: u32,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct ArenaRankResponse {
+    #[prost(message, repeated, tag = "1")]
+    arena_rank_lsit: Vec<ArenaRank>,
+}
+
+fn response_frame(
+    frame: &crate::protocol::Frame,
+    packet_id: u16,
+    payload: Vec<u8>,
+) -> Option<crate::protocol::Frame> {
+    crate::protocol::encode_frame(packet_id, frame.packet_index, &payload)?;
+    Some(crate::protocol::Frame {
+        marker: 0,
+        packet_id,
+        packet_index: frame.packet_index,
+        payload,
+    })
+}
+
+pub fn rival_info(
+    frame: &crate::protocol::Frame,
+    data: &ExerciseData,
+    candidates: &[RivalData],
+) -> Option<crate::protocol::Frame> {
+    if frame.marker != 0 || frame.packet_id != 18_104 {
+        return None;
+    }
+    let request = RivalInfoRequest::decode(frame.payload.as_slice()).ok()?;
+    let id = request.id?;
+    let info = data
+        .target_list
+        .iter()
+        .find_map(|bytes| {
+            let rival = RivalData::decode(bytes.as_slice()).ok()?;
+            (rival.id == id).then(|| bytes.clone())
+        })
+        .or_else(|| {
+            candidates
+                .iter()
+                .find(|rival| rival.id == id)
+                .map(Message::encode_to_vec)
+        });
+    let info = info.unwrap_or_else(|| {
+        RivalInfo {
+            id: 0,
+            level: 0,
+            name: String::new(),
+            score: 0,
+            rank: 0,
+        }
+        .encode_to_vec()
+    });
+    response_frame(
+        frame,
+        18_105,
+        RivalInfoResponse { info: Some(info) }.encode_to_vec(),
+    )
+}
+
+pub fn power_rank(
+    frame: &crate::protocol::Frame,
+    candidates: &[RivalData],
+) -> Option<crate::protocol::Frame> {
+    if frame.marker != 0 || frame.packet_id != 18_006 {
+        return None;
+    }
+    #[derive(Clone, PartialEq, Message)]
+    struct Request {
+        #[prost(uint32, optional, tag = "1")]
+        kind: Option<u32>,
+    }
+    if Request::decode(frame.payload.as_slice()).ok()?.kind != Some(0) {
+        return None;
+    }
+    let mut ranked: Vec<_> = candidates
+        .iter()
+        .filter(|r| r.id != 0 && !r.name.is_empty())
+        .cloned()
+        .collect();
+    ranked.sort_by(|a, b| {
+        b.score
+            .cmp(&a.score)
+            .then_with(|| a.rank.cmp(&b.rank))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    let arena_rank_lsit = ranked
+        .into_iter()
+        .take(20)
+        .map(|r| ArenaRank {
+            id: r.id,
+            level: r.level,
+            name: r.name,
+            score: r.score,
+        })
+        .collect();
+    response_frame(
+        frame,
+        18_007,
+        ArenaRankResponse { arena_rank_lsit }.encode_to_vec(),
+    )
+}
+
+#[cfg(test)]
+mod added_request_tests {
+    use super::*;
+
+    fn frame(packet_id: u16, payload: Vec<u8>) -> crate::protocol::Frame {
+        crate::protocol::Frame {
+            marker: 0,
+            packet_id,
+            packet_index: 77,
+            payload,
+        }
+    }
+
+    fn rival(id: u32, score: u32) -> RivalData {
+        RivalData {
+            id,
+            level: 10,
+            name: format!("R{id}"),
+            score,
+            rank: 1,
+        }
+    }
+
+    fn exercise(target_list: Vec<Vec<u8>>) -> ExerciseData {
+        ExerciseData {
+            score: 0,
+            rank: 0,
+            fight_count: 0,
+            fight_count_reset_time: 0,
+            flash_target_count: 0,
+            vanguard_ship_id_list: vec![],
+            main_ship_id_list: vec![],
+            target_list,
+        }
+    }
+
+    #[test]
+    fn rival_info_returns_exact_stored_target_and_unknown_sentinel() {
+        let mut raw = rival(7, 100).encode_to_vec();
+        raw.extend_from_slice(&[0x32, 0x01, 0x44]);
+        let response = rival_info(
+            &frame(18_104, RivalInfoRequest { id: Some(7) }.encode_to_vec()),
+            &exercise(vec![raw.clone()]),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(response.packet_id, 18_105);
+        assert_eq!(response.packet_index, 77);
+        let decoded = RivalInfoResponse::decode(response.payload.as_slice()).unwrap();
+        assert_eq!(decoded.info.unwrap(), raw);
+
+        let unknown = rival_info(
+            &frame(18_104, RivalInfoRequest { id: Some(99) }.encode_to_vec()),
+            &exercise(vec![]),
+            &[],
+        )
+        .unwrap();
+        let decoded = RivalInfoResponse::decode(unknown.payload.as_slice()).unwrap();
+        assert_eq!(
+            RivalInfo::decode(decoded.info.unwrap().as_slice())
+                .unwrap()
+                .id,
+            0
+        );
+    }
+
+    #[test]
+    fn power_rank_sorts_stably_caps_twenty_and_rejects_invalid_requests() {
+        let mut candidates: Vec<_> = (1..=22).map(|id| rival(id, 100)).collect();
+        candidates.reverse();
+        let response = power_rank(&frame(18_006, vec![8, 0]), &candidates).unwrap();
+        let decoded = ArenaRankResponse::decode(response.payload.as_slice()).unwrap();
+        assert_eq!(decoded.arena_rank_lsit.len(), 20);
+        assert_eq!(
+            decoded
+                .arena_rank_lsit
+                .iter()
+                .map(|r| r.id)
+                .collect::<Vec<_>>(),
+            (1..=20).collect::<Vec<_>>()
+        );
+        assert!(power_rank(&frame(18_006, vec![]), &candidates).is_none());
+        assert!(power_rank(&frame(18_006, vec![8, 1]), &candidates).is_none());
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

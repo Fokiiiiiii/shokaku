@@ -6,7 +6,7 @@ mod session;
 use handlers::Handlers;
 use session::Session;
 use shokaku::{
-    bootstrap::update_check::Gateway,
+    bootstrap::{update_check::Gateway, version_check::VersionCheckSettings},
     login::snapshot::Snapshot,
     login::{Lobby, LocalAccount, Region},
     transport::serve,
@@ -37,6 +37,34 @@ fn main() -> Result<(), Box<dyn Error>> {
     if args.next().is_some() {
         return Err(usage().into());
     }
+    let version_check = env::var_os("SHOKAKU_VERSION_CHECK")
+        .map(|value| {
+            let json = value.into_string().map_err(|_| {
+                io::Error::new(
+                    ErrorKind::InvalidInput,
+                    "version-check configuration must be UTF-8",
+                )
+            })?;
+            serde_json::from_str::<VersionCheckSettings>(&json)
+                .map_err(|error| io::Error::new(ErrorKind::InvalidInput, error))
+        })
+        .transpose()?;
+    if version_check.as_ref().is_some_and(|config| {
+        !config.region.eq_ignore_ascii_case(match region {
+            Region::Jp => "JP",
+            Region::En => "EN",
+            Region::Cn => "CN",
+            Region::Kr => "KR",
+            Region::Tw => "TW",
+        })
+    }) {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "version-check region must match the server region",
+        )
+        .into());
+    }
+    let version_check = Arc::new(version_check);
     let account = local_account()?;
     let snapshot = env::var_os("SHOKAKU_LOGIN_SNAPSHOT")
         .map(|path| {
@@ -103,6 +131,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         snapshot,
         gateway,
         player_state,
+        version_check,
         live_clock,
         observe_packets,
     };

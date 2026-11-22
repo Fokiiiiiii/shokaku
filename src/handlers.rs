@@ -1,6 +1,6 @@
 use crate::session::Session;
 use shokaku::{
-    bootstrap::update_check::Gateway,
+    bootstrap::{update_check::Gateway, version_check::VersionCheckSettings},
     heartbeat,
     login::{Lobby, snapshot::Snapshot},
     player::{commander_lookup, state::PlayerState},
@@ -14,6 +14,7 @@ pub(crate) struct Handlers {
     pub(crate) snapshot: Arc<Option<Snapshot>>,
     pub(crate) gateway: Arc<Option<Gateway>>,
     pub(crate) player_state: Arc<Option<PlayerState>>,
+    pub(crate) version_check: Arc<Option<VersionCheckSettings>>,
     pub(crate) live_clock: bool,
     pub(crate) observe_packets: bool,
 }
@@ -54,7 +55,7 @@ impl Handlers {
                             Some(encoded)
                         })
                 }),
-            18_001 | 18_008 | 60_037 => {
+            18_001 | 18_008 | 18_006 | 18_104 | 12_022 | 60_037 => {
                 let response = self
                     .player_state
                     .as_ref()
@@ -62,16 +63,29 @@ impl Handlers {
                     .respond(frame, session.authenticated)?;
                 encode_frame(response.packet_id, response.packet_index, &response.payload)
             }
+            10_996 => {
+                let response = self.version_check.as_ref().as_ref()?.respond(frame)?;
+                encode_frame(response.packet_id, response.packet_index, &response.payload)
+            }
             10_800 => self
                 .gateway
                 .as_ref()
                 .as_ref()?
                 .respond_with_clock(frame, self.live_clock),
-            11_001 => self
-                .snapshot
-                .as_ref()
-                .as_ref()?
-                .respond(session.authenticated?, frame),
+            11_001 => {
+                let id = session.authenticated?;
+                let snapshot = self.snapshot.as_ref().as_ref()?;
+                if let Some(locks) = self
+                    .player_state
+                    .as_ref()
+                    .as_ref()
+                    .and_then(|state| state.ship_locks(Some(id)))
+                {
+                    snapshot.respond_with_ship_locks(id, frame, &locks)
+                } else {
+                    snapshot.respond(id, frame)
+                }
+            }
             10_026 => {
                 let profile = session
                     .authenticated
