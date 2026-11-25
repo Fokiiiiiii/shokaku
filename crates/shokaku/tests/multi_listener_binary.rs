@@ -83,3 +83,35 @@ fn connect_retry(address: SocketAddr) -> TcpStream {
     }
     panic!("server did not accept connections at {address}");
 }
+
+#[test]
+fn wildcard_listener_requires_advertised_address() {
+    let output = Command::new(env!("CARGO_BIN_EXE_shokaku"))
+        .arg("0.0.0.0:0")
+        .env_remove("SHOKAKU_ADVERTISE")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("advertised address is required"));
+}
+
+#[test]
+fn configured_advertised_address_is_reported() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_shokaku"))
+        .arg("0.0.0.0:0")
+        .env("SHOKAKU_ADVERTISE", "127.0.0.1:18100")
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+    assert!(lines.next().unwrap().unwrap().starts_with("listening on "));
+    assert!(
+        lines
+            .next()
+            .unwrap()
+            .unwrap()
+            .contains("advertise=127.0.0.1:18100")
+    );
+    child.kill().unwrap();
+    child.wait().unwrap();
+}

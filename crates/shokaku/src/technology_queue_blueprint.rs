@@ -1,0 +1,278 @@
+use crate::{
+    inventory::{Drop, DropKind, Inventory},
+    packet::Packet,
+    proto::{
+        Cs63011, Cs63013, Cs63015, Cs63200, Dropinfo, Sc63012, Sc63014, Sc63016, Sc63201,
+        Technologydrop, Technologyinfo,
+    },
+    router::{Commander, Ctx},
+    technology_research::{next_offers, refresh_list},
+};
+use prost::Message;
+use serde::{Deserialize, Serialize};
+
+const INVALID: u32 = 1;
+const RESEARCH_POOL_ID: u32 = 2;
+const QUEUE_LIMIT: usize = 5;
+const BLUEPRINT_COLD_TIME_SECONDS: u32 = 86_400;
+const QUEUE_REWARD_ITEM_ID: u32 = 52_001;
+
+pub struct SelectCatchupTarget;
+impl Packet for SelectCatchupTarget {
+    const REQUEST: u16 = 63011;
+    const RESPONSE: u16 = 63012;
+    type Request = Cs63011;
+    type Response = Sc63012;
+}
+
+pub struct JoinResearchQueue;
+impl Packet for JoinResearchQueue {
+    const REQUEST: u16 = 63013;
+    const RESPONSE: u16 = 63014;
+    type Request = Cs63013;
+    type Response = Sc63014;
+}
+
+pub struct FinishResearchQueue;
+impl Packet for FinishResearchQueue {
+    const REQUEST: u16 = 63015;
+    const RESPONSE: u16 = 63016;
+    type Request = Cs63015;
+    type Response = Sc63016;
+}
+
+pub struct StartBlueprintDevelopment;
+impl Packet for StartBlueprintDevelopment {
+    const REQUEST: u16 = 63200;
+    const RESPONSE: u16 = 63201;
+    type Request = Cs63200;
+    type Response = Sc63201;
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResearchQueueEntry {
+    pub id: u32,
+    pub finish_time: u32,
+}
+
+pub fn select_catchup_target(ctx: &Ctx<'_>, commander: Commander, req: Cs63011) -> Option<Sc63012> {
+    let valid = req.target == 0
+        || (1..=7).contains(&req.version)
+            && ctx
+                .gamedata
+                .and_then(|data| data.ship_group(req.target))
+                .is_some_and(|_| {
+                    ctx.gamedata
+                        .is_some_and(|data| data.is_blueprint(req.target))
+                });
+    let result = ctx.player_state?.write(Some(commander.0), |doc| {
+        if !valid {
+            return Err(());
+        }
+        let state = doc.technology_research.get_or_insert_with(Default::default);
+        state.catchup_version = if req.target == 0 { 0 } else { req.version };
+        state.catchup_target = req.target;
+        Ok(())
+    })?;
+    Some(Sc63012 {
+        result: if result.is_ok() { 0 } else { INVALID },
+    })
+}
+
+pub fn join_research_queue(ctx: &Ctx<'_>, commander: Commander, req: Cs63013) -> Option<Sc63014> {
+    let now = ctx.clock.unix_seconds();
+    let result = ctx.player_state?.write(Some(commander.0), |doc| {
+        let state = doc.technology_research.get_or_insert_with(Default::default);
+        if req.refresh_id != RESEARCH_POOL_ID
+            || state.tech_id != req.tech_id
+            || state.refresh_id != req.refresh_id
+            || state.finish_time <= now
+            || state.queue.len() >= QUEUE_LIMIT
+        {
+            return Err(());
+        }
+        state.queue.push(ResearchQueueEntry {
+            id: req.tech_id,
+            finish_time: state.finish_time,
+        });
+        state.tech_id = 0;
+        state.refresh_id = 0;
+        state.finish_time = 0;
+        next_offers(state, now);
+        Ok(refresh_list(state))
+    })?;
+    Some(match result {
+        Ok(refresh_list) => Sc63014 {
+            result: 0,
+            refresh_list,
+        },
+        Err(_) => Sc63014 {
+            result: INVALID,
+            refresh_list: Vec::new(),
+        },
+    })
+}
+
+pub fn finish_research_queue(
+    ctx: &Ctx<'_>,
+    commander: Commander,
+    _req: Cs63015,
+) -> Option<Sc63016> {
+    let now = ctx.clock.unix_seconds();
+    let snapshot = ctx.snapshot?;
+    let resources = &snapshot.frame(11003)?.payload;
+    let items = &snapshot.frame(15001)?.payload;
+    let result = ctx.player_state?.write(Some(commander.0), |doc| {
+        let state = doc.technology_research.get_or_insert_with(Default::default);
+        let ready = state
+            .queue
+            .iter()
+            .take_while(|entry| entry.finish_time <= now)
+            .count();
+        if ready == 0 {
+            return Err(());
+        }
+        let inventory = Inventory::from_login(resources, items).ok_or(())?;
+        let ledger = doc.inventory.get_or_insert_with(Default::default);
+        *ledger = inventory
+            .grant(
+                ledger,
+                &[Drop {
+                    kind: DropKind::Item,
+                    id: QUEUE_REWARD_ITEM_ID,
+                    count: ready as u64,
+                }],
+            )
+            .map_err(|_| ())?;
+        let completed: Vec<_> = state.queue.drain(..ready).collect();
+        Ok(completed)
+    })?;
+    Some(match result {
+        Ok(completed) => Sc63016 {
+            result: 0,
+            drops: completed
+                .into_iter()
+                .map(|_| Technologydrop {
+                    common_list: Vec::new(),
+                    drop_list: vec![Dropinfo {
+                        r#type: 2,
+                        id: QUEUE_REWARD_ITEM_ID,
+                        number: 1,
+                    }],
+                    catchup_list: Vec::new(),
+                    catchupact_list: Vec::new(),
+                })
+                .collect(),
+        },
+        Err(_) => Sc63016 {
+            result: INVALID,
+            drops: Vec::new(),
+        },
+    })
+}
+
+pub fn start_blueprint_development(
+    ctx: &Ctx<'_>,
+    commander: Commander,
+    req: Cs63200,
+) -> Option<Sc63201> {
+    let now = ctx.clock.unix_seconds();
+    let valid_blueprint = ctx.gamedata.is_some_and(|data| {
+        data.ship_group(req.blueprint_id).is_some() && data.is_blueprint(req.blueprint_id)
+    });
+    let result = ctx.player_state?.write(Some(commander.0), |doc| {
+        if !valid_blueprint {
+            return Err(());
+        }
+        let state = doc.technology_research.get_or_insert_with(Default::default);
+        if state.blueprint_id != 0
+            || state.blueprint_cold_time > now
+            || state.queue.iter().any(|entry| entry.finish_time > now)
+        {
+            return Err(());
+        }
+        state.blueprint_id = req.blueprint_id;
+        state.blueprint_started_at = now;
+        state.blueprint_cold_time = now.saturating_add(BLUEPRINT_COLD_TIME_SECONDS);
+        Ok(())
+    })?;
+    Some(Sc63201 {
+        result: if result.is_ok() { 0 } else { INVALID },
+        time: if result.is_ok() { now } else { 0 },
+    })
+}
+
+pub fn queue_projection(
+    state: &crate::technology_start::TechnologyResearchState,
+) -> Vec<Technologyinfo> {
+    let mut queue: Vec<_> = state
+        .queue
+        .iter()
+        .map(|entry| Technologyinfo {
+            id: entry.id,
+            time: entry.finish_time,
+        })
+        .collect();
+    if state.tech_id != 0 {
+        queue.insert(
+            0,
+            Technologyinfo {
+                id: state.tech_id,
+                time: state.finish_time,
+            },
+        );
+    }
+    queue
+}
+
+pub fn catchup_projection(
+    state: &crate::technology_start::TechnologyResearchState,
+) -> crate::proto::Technologycatchup {
+    crate::proto::Technologycatchup {
+        version: state.catchup_version,
+        target: state.catchup_target,
+        pursuings: Vec::new(),
+    }
+}
+
+pub fn blueprint_projection(
+    state: &crate::technology_start::TechnologyResearchState,
+) -> Option<crate::proto::Bluprintinfo> {
+    (state.blueprint_id != 0).then_some(crate::proto::Bluprintinfo {
+        id: state.blueprint_id,
+        ship_id: state
+            .blueprint_ship
+            .as_ref()
+            .and_then(|bytes| crate::proto::Shipinfo::decode(bytes.as_slice()).ok())
+            .map_or(0, |ship| ship.id),
+        start_time: state.blueprint_started_at,
+        blue_print_level: state.blueprint_level,
+        exp: state.blueprint_exp,
+        start_duration: Some(0),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::technology_start::TechnologyResearchState;
+
+    #[test]
+    fn queue_and_blueprint_projections_keep_saved_state() {
+        let state = TechnologyResearchState {
+            queue: vec![ResearchQueueEntry {
+                id: 23,
+                finish_time: 500,
+            }],
+            catchup_version: 4,
+            catchup_target: 29901,
+            blueprint_id: 900302,
+            blueprint_started_at: 100,
+            ..Default::default()
+        };
+        assert_eq!(queue_projection(&state)[0].id, 23);
+        assert_eq!(catchup_projection(&state).version, 4);
+        assert_eq!(blueprint_projection(&state).unwrap().start_time, 100);
+    }
+}

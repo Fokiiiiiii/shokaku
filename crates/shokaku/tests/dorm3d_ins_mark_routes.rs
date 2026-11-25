@@ -1,0 +1,80 @@
+#[allow(dead_code)]
+mod common;
+use prost::Message;
+use shokaku::{
+    login::{Region, snapshot::Snapshot},
+    proto::{ApartmentIns, CommInfo, Cs28026, FriendCircleInfo, Sc28000, Sc28027},
+    protocol::read_frame,
+};
+use std::{fs, path::PathBuf};
+
+#[test]
+fn dorm3d_ins_marks_are_atomic_and_persist() {
+    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
+        return;
+    };
+    let path = PathBuf::from(path);
+    let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
+    let profile = snapshot.authenticated_profile(190001).unwrap();
+    let root = std::env::temp_dir().join(format!("shokaku-ins-mark-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    let state_path = root.join("state.json");
+    let ins = ApartmentIns {
+        ship_group: 20220,
+        comm_list: vec![CommInfo {
+            id: 11,
+            ..Default::default()
+        }],
+        friend_list: vec![FriendCircleInfo {
+            id: 22,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    fs::write(&state_path, serde_json::json!({
+        "region":"JP", "account_id":190001, "commander_id":profile.commander_id,
+        "exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]},
+        "guild_membership":"not_joined", "dorm3d":{"ins":{"20220":ins.encode_to_vec()}}
+    }).to_string()).unwrap();
+    {
+        let (_server, _unauth, mut auth) = common::launch(&path, &state_path, None);
+        common::login(&mut auth);
+        for (kind, ids, expected) in [
+            (1, vec![11, 12], 1),
+            (4, vec![22], 0),
+            (1, vec![11], 0),
+            (3, vec![23], 1),
+        ] {
+            let req = Cs28026 {
+                ship_id: 20220,
+                r#type: kind,
+                id_list: ids,
+            };
+            common::send(&mut auth, 28026, 5, &req.encode_to_vec());
+            let frame = read_frame(&mut auth).unwrap().unwrap();
+            assert_eq!(frame.packet_id, 28027);
+            assert_eq!(
+                Sc28027::decode(frame.payload.as_slice()).unwrap().result,
+                expected
+            );
+        }
+    }
+    {
+        let (_server, _unauth, mut auth) = common::launch(&path, &state_path, None);
+        common::login(&mut auth);
+        common::send(&mut auth, 11001, 6, &[8, 1]);
+        loop {
+            let frame = read_frame(&mut auth).unwrap().unwrap();
+            if frame.packet_id == 28000 {
+                let snapshot = Sc28000::decode(frame.payload.as_slice()).unwrap();
+                let ins = snapshot.ins.iter().find(|v| v.ship_group == 20220).unwrap();
+                assert_eq!(ins.comm_list[0].read_flag, 1);
+                assert_eq!(ins.friend_list[0].good_flag, 1);
+                assert_eq!(ins.friend_list[0].read_flag, 0);
+                break;
+            }
+            assert_ne!(frame.packet_id, 11002);
+        }
+    }
+    fs::remove_dir_all(root).unwrap();
+}

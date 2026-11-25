@@ -37,12 +37,48 @@ impl Clock for FixedClock {
 
 pub struct Ctx<'a> {
     pub player_state: Option<&'a PlayerState>,
+    pub grant: Option<&'a crate::ship_grant::GrantPlan>,
     pub snapshot: Option<&'a crate::login::snapshot::Snapshot>,
     pub gamedata: Option<&'a crate::gamedata::GameData>,
     pub clock: &'a dyn Clock,
 }
 
-type Handler = Box<dyn Fn(&Ctx<'_>, &Session, &Frame) -> Option<Frame> + Send + Sync>;
+pub struct Push {
+    pub packet_id: u16,
+    pub payload: Vec<u8>,
+}
+
+pub struct Reply<R> {
+    pub response: R,
+    pub pushes: Vec<Push>,
+}
+
+impl<R> From<R> for Reply<R> {
+    fn from(response: R) -> Self {
+        Self {
+            response,
+            pushes: Vec::new(),
+        }
+    }
+}
+
+impl<R> Reply<R> {
+    pub fn with_push<M: Message>(mut self, packet_id: u16, message: &M) -> Self {
+        self.pushes.push(Push {
+            packet_id,
+            payload: message.encode_to_vec(),
+        });
+        self
+    }
+}
+
+type HandlerFn = Box<dyn Fn(&Ctx<'_>, &Session, &Frame) -> Option<Vec<Frame>> + Send + Sync>;
+
+struct Handler {
+    run: HandlerFn,
+    response: u16,
+    has_result: bool,
+}
 
 pub struct Router {
     handlers: HashMap<u16, Handler>,
@@ -61,57 +97,246 @@ impl Router {
         }
     }
 
-    pub fn public<P, F>(mut self, handler: F) -> Self
+    pub fn public<P, F>(self, handler: F) -> Self
     where
         P: Packet + 'static,
         P::Request: 'static,
         P::Response: Default + 'static,
         F: Fn(&Ctx<'_>, P::Request) -> Option<P::Response> + Send + Sync + 'static,
     {
-        self.handlers.insert(
-            P::REQUEST,
-            Box::new(move |ctx, _, frame| {
-                if frame.marker != 0 || frame.packet_id != P::REQUEST {
-                    return None;
-                }
-                if !crate::wire::has_fields(&frame.payload, <P::Request as Required>::REQUIRED)
-                    || !P::valid_payload(&frame.payload)
-                {
-                    return None;
-                }
-                let request = P::Request::decode(frame.payload.as_slice()).ok()?;
-                let response = handler(ctx, request)?;
-                reply(frame, P::RESPONSE, &response)
-            }),
-        );
-        self
+        self.public_with_pushes::<P, _>(move |ctx, req| handler(ctx, req).map(Reply::from))
     }
 
-    pub fn authed<P, F>(mut self, handler: F) -> Self
+    pub fn authed<P, F>(self, handler: F) -> Self
     where
         P: Packet + 'static,
         P::Request: 'static,
         P::Response: Default + 'static,
         F: Fn(&Ctx<'_>, Commander, P::Request) -> Option<P::Response> + Send + Sync + 'static,
     {
+        self.authed_with_pushes::<P, _>(move |ctx, commander, req| {
+            handler(ctx, commander, req).map(Reply::from)
+        })
+    }
+
+    pub fn public_with_pushes<P, F>(mut self, handler: F) -> Self
+    where
+        P: Packet + 'static,
+        P::Request: 'static,
+        P::Response: Default + 'static,
+        F: Fn(&Ctx<'_>, P::Request) -> Option<Reply<P::Response>> + Send + Sync + 'static,
+    {
+        assert!(
+            !self.handlers.contains_key(&P::REQUEST),
+            "duplicate request ID {}",
+            P::REQUEST
+        );
+        self.register::<P>(Box::new(move |ctx, _, frame| {
+            if frame.marker != 0
+                || frame.packet_id != P::REQUEST
+                || !crate::wire::has_fields(&frame.payload, <P::Request as Required>::REQUIRED)
+                || !P::valid_payload(&frame.payload)
+            {
+                return None;
+            }
+            let request = P::Request::decode(frame.payload.as_slice()).ok()?;
+            frames(frame, P::RESPONSE, handler(ctx, request)?)
+        }));
+        self
+    }
+
+    pub fn authed_with_pushes<P, F>(mut self, handler: F) -> Self
+    where
+        P: Packet + 'static,
+        P::Request: 'static,
+        P::Response: Default + 'static,
+        F: Fn(&Ctx<'_>, Commander, P::Request) -> Option<Reply<P::Response>>
+            + Send
+            + Sync
+            + 'static,
+    {
+        assert!(
+            !self.handlers.contains_key(&P::REQUEST),
+            "duplicate request ID {}",
+            P::REQUEST
+        );
+        self.register::<P>(Box::new(move |ctx, session, frame| {
+            if frame.marker != 0
+                || frame.packet_id != P::REQUEST
+                || !crate::wire::has_fields(&frame.payload, <P::Request as Required>::REQUIRED)
+                || !P::valid_payload(&frame.payload)
+            {
+                return None;
+            }
+            let commander = Commander(session.authenticated?);
+            let request = P::Request::decode(frame.payload.as_slice()).ok()?;
+            frames(frame, P::RESPONSE, handler(ctx, commander, request)?)
+        }));
+        self
+    }
+
+    pub fn authed_many<P, F>(mut self, handler: F) -> Self
+    where
+        P: Packet + 'static,
+        P::Request: 'static,
+        P::Response: Default + 'static,
+        F: Fn(&Ctx<'_>, Commander, P::Request) -> Option<Vec<P::Response>> + Send + Sync + 'static,
+    {
+        assert!(
+            !self.handlers.contains_key(&P::REQUEST),
+            "duplicate request ID {}",
+            P::REQUEST
+        );
+        self.register::<P>(Box::new(move |ctx, session, frame| {
+            if frame.marker != 0
+                || frame.packet_id != P::REQUEST
+                || !crate::wire::has_fields(&frame.payload, <P::Request as Required>::REQUIRED)
+                || !P::valid_payload(&frame.payload)
+            {
+                return None;
+            }
+            let commander = Commander(session.authenticated?);
+            let request = P::Request::decode(frame.payload.as_slice()).ok()?;
+            handler(ctx, commander, request)?
+                .into_iter()
+                .map(|response| reply(frame, P::RESPONSE, &response))
+                .collect()
+        }));
+        self
+    }
+
+    pub fn authed_push<P, F>(mut self, handler: F) -> Self
+    where
+        P: Packet + 'static,
+        P::Request: 'static,
+        P::Response: 'static,
+        F: Fn(&Ctx<'_>, Commander, P::Request) -> Option<P::Response> + Send + Sync + 'static,
+    {
+        assert!(
+            !self.handlers.contains_key(&P::REQUEST),
+            "duplicate request ID {}",
+            P::REQUEST
+        );
+        self.register::<P>(Box::new(move |ctx, session, frame| {
+            if frame.marker != 0
+                || frame.packet_id != P::REQUEST
+                || !crate::wire::has_fields(&frame.payload, <P::Request as Required>::REQUIRED)
+                || !P::valid_payload(&frame.payload)
+            {
+                return None;
+            }
+            let commander = Commander(session.authenticated?);
+            let request = P::Request::decode(frame.payload.as_slice()).ok()?;
+            let response = handler(ctx, commander, request)?;
+            let payload = response.encode_to_vec();
+            crate::protocol::encode_frame(P::RESPONSE, 0, &payload)?;
+            Some(vec![Frame {
+                marker: 0,
+                packet_id: P::RESPONSE,
+                packet_index: 0,
+                payload,
+            }])
+        }));
+        self
+    }
+
+    pub fn authed_silent<P, F>(mut self, handler: F) -> Self
+    where
+        P: Packet + 'static,
+        P::Request: 'static,
+        F: Fn(&Ctx<'_>, Commander, Option<P::Request>) + Send + Sync + 'static,
+    {
+        assert!(
+            !self.handlers.contains_key(&P::REQUEST),
+            "duplicate request ID {}",
+            P::REQUEST
+        );
+        self.register::<P>(Box::new(move |ctx, session, frame| {
+            if frame.marker != 0 || frame.packet_id != P::REQUEST {
+                return None;
+            }
+            let commander = Commander(session.authenticated?);
+            let request =
+                if crate::wire::has_fields(&frame.payload, <P::Request as Required>::REQUIRED)
+                    && P::valid_payload(&frame.payload)
+                {
+                    P::Request::decode(frame.payload.as_slice()).ok()
+                } else {
+                    None
+                };
+            handler(ctx, commander, request);
+            Some(Vec::new())
+        }));
+        self
+    }
+
+    pub fn authed_silent_with_pushes<P, F>(mut self, handler: F) -> Self
+    where
+        P: Packet + 'static,
+        P::Request: 'static,
+        P::Response: Default + 'static,
+        F: Fn(&Ctx<'_>, Commander, P::Request) -> Option<Reply<P::Response>>
+            + Send
+            + Sync
+            + 'static,
+    {
+        assert!(
+            !self.handlers.contains_key(&P::REQUEST),
+            "duplicate request ID {}",
+            P::REQUEST
+        );
+        self.register::<P>(Box::new(move |ctx, session, frame| {
+            if frame.marker != 0
+                || frame.packet_id != P::REQUEST
+                || !crate::wire::has_fields(&frame.payload, <P::Request as Required>::REQUIRED)
+                || !P::valid_payload(&frame.payload)
+            {
+                return None;
+            }
+            let commander = Commander(session.authenticated?);
+            let request = P::Request::decode(frame.payload.as_slice()).ok()?;
+            let result = handler(ctx, commander, request)?;
+            result
+                .pushes
+                .into_iter()
+                .map(|push| {
+                    crate::protocol::encode_frame(push.packet_id, 0, &push.payload)?;
+                    Some(Frame {
+                        marker: 0,
+                        packet_id: push.packet_id,
+                        packet_index: 0,
+                        payload: push.payload,
+                    })
+                })
+                .collect()
+        }));
+        self
+    }
+
+    fn register<P: Packet>(&mut self, run: HandlerFn) {
+        let name = std::any::type_name::<P::Response>()
+            .rsplit("::")
+            .next()
+            .unwrap_or("");
+        let source = include_str!("../../shokaku-core/src/proto/mod.rs");
+        let declaration = format!("pub struct {name} {{\n");
+        let has_result = source
+            .split_once(&declaration)
+            .and_then(|(_, rest)| rest.split_once("\n}"))
+            .is_some_and(|(body, _)| {
+                body.lines().collect::<Vec<_>>().windows(2).any(|lines| {
+                    lines[0].contains("tag = \"1\"")
+                        && lines[1].trim_start().starts_with("pub result:")
+                })
+            });
         self.handlers.insert(
             P::REQUEST,
-            Box::new(move |ctx, session, frame| {
-                if frame.marker != 0 || frame.packet_id != P::REQUEST {
-                    return None;
-                }
-                if !crate::wire::has_fields(&frame.payload, <P::Request as Required>::REQUIRED)
-                    || !P::valid_payload(&frame.payload)
-                {
-                    return None;
-                }
-                let commander = Commander(session.authenticated?);
-                let request = P::Request::decode(frame.payload.as_slice()).ok()?;
-                let response = handler(ctx, commander, request)?;
-                reply(frame, P::RESPONSE, &response)
-            }),
+            Handler {
+                run,
+                response: P::RESPONSE,
+                has_result,
+            },
         );
-        self
     }
 
     pub fn has_handler(&self, packet_id: u16) -> bool {
@@ -119,8 +344,56 @@ impl Router {
     }
 
     pub fn dispatch(&self, ctx: &Ctx<'_>, session: &Session, frame: &Frame) -> Option<Frame> {
-        self.handlers.get(&frame.packet_id)?(ctx, session, frame)
+        self.dispatch_all(ctx, session, frame)?.into_iter().next()
     }
+    pub fn dispatch_all(
+        &self,
+        ctx: &Ctx<'_>,
+        session: &Session,
+        frame: &Frame,
+    ) -> Option<Vec<Frame>> {
+        let handler = self.handlers.get(&frame.packet_id)?;
+        let normalized;
+        let frame = if frame.packet_id == 15008 && frame.payload == [1] {
+            normalized = Frame {
+                marker: frame.marker,
+                packet_id: frame.packet_id,
+                packet_index: frame.packet_index,
+                payload: Vec::new(),
+            };
+            &normalized
+        } else {
+            frame
+        };
+        (handler.run)(ctx, session, frame).or_else(|| {
+            (handler.response != 0).then(|| {
+                vec![Frame {
+                    marker: 0,
+                    packet_id: handler.response,
+                    packet_index: frame.packet_index,
+                    payload: if handler.has_result {
+                        vec![8, 1]
+                    } else {
+                        Vec::new()
+                    },
+                }]
+            })
+        })
+    }
+}
+
+fn frames<R: Message>(request: &Frame, id: u16, result: Reply<R>) -> Option<Vec<Frame>> {
+    let mut frames = vec![reply(request, id, &result.response)?];
+    for push in result.pushes {
+        crate::protocol::encode_frame(push.packet_id, 0, &push.payload)?;
+        frames.push(Frame {
+            marker: 0,
+            packet_id: push.packet_id,
+            packet_index: 0,
+            payload: push.payload,
+        });
+    }
+    Some(frames)
 }
 
 #[cfg(test)]
@@ -173,9 +446,18 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "duplicate request ID 101")]
+    fn duplicate_registration_panics() {
+        let _ = Router::new()
+            .public::<TestPacket, _>(|_, _| None)
+            .authed::<TestPacket, _>(|_, _, _| None);
+    }
+
+    #[test]
     fn dispatches_registered_packets_with_index_and_clock() {
         let (router, clock, session, frame) = setup();
         let ctx = Ctx {
+            grant: None,
             player_state: None,
             snapshot: None,
             gamedata: None,
@@ -193,6 +475,82 @@ mod tests {
     }
 
     #[test]
+    fn pushes_follow_response_and_silence_stays_silent() {
+        let (_, clock, session, frame) = setup();
+        let ctx = Ctx {
+            grant: None,
+            player_state: None,
+            snapshot: None,
+            gamedata: None,
+            clock: &clock,
+        };
+        let router = Router::new().authed_with_pushes::<TestPacket, _>(|_, _, req| {
+            (req.value? != 0).then(|| {
+                Reply::from(TestResponse { value: 3 }).with_push(103, &TestResponse { value: 4 })
+            })
+        });
+        let result = router.dispatch_all(&ctx, &session, &frame).unwrap();
+        assert_eq!(
+            result
+                .iter()
+                .map(|f| (f.packet_id, f.packet_index))
+                .collect::<Vec<_>>(),
+            vec![(102, 0xabc), (103, 0)]
+        );
+        let zero = payload_frame(101, 1, TestRequest { value: Some(0) }.encode_to_vec());
+        assert_eq!(
+            router.dispatch_all(&ctx, &session, &zero).unwrap()[0].payload,
+            Vec::<u8>::new()
+        );
+        let single = Router::new().public::<TestPacket, _>(|_, _| Some(TestResponse { value: 1 }));
+        assert_eq!(
+            single.dispatch_all(&ctx, &session, &frame).unwrap().len(),
+            1
+        );
+    }
+
+    #[test]
+    fn empty_sell_sentinel_and_failure_fallback() {
+        let (_, clock, session, _) = setup();
+        let ctx = Ctx {
+            grant: None,
+            player_state: None,
+            snapshot: None,
+            gamedata: None,
+            clock: &clock,
+        };
+        let router = crate::routes::router();
+        for payload in [vec![1], vec![]] {
+            let response = router
+                .dispatch(&ctx, &session, &payload_frame(15008, 104, payload))
+                .unwrap();
+            assert_eq!(
+                (response.packet_id, response.packet_index, response.payload),
+                (15009, 104, vec![8, 0])
+            );
+        }
+        let response = router
+            .dispatch(&ctx, &session, &payload_frame(15008, 105, vec![0xff]))
+            .unwrap();
+        assert_eq!(
+            (response.packet_id, response.packet_index, response.payload),
+            (15009, 105, vec![8, 1])
+        );
+        let response = router
+            .dispatch(&ctx, &session, &payload_frame(12406, 106, vec![0xff]))
+            .unwrap();
+        assert_eq!(
+            (response.packet_id, response.packet_index, response.payload),
+            (12407, 106, vec![])
+        );
+        assert!(
+            router
+                .dispatch(&ctx, &session, &payload_frame(12299, 0, vec![0xff]))
+                .is_none()
+        );
+    }
+
+    #[test]
     fn shared_router_dispatches_on_multiple_threads() {
         let (router, _, _, _) = setup();
         let router = std::sync::Arc::new(router);
@@ -202,6 +560,7 @@ mod tests {
                 std::thread::spawn(move || {
                     let (_, clock, session, frame) = setup();
                     let ctx = Ctx {
+                        grant: None,
                         player_state: None,
                         snapshot: None,
                         gamedata: None,
@@ -220,6 +579,7 @@ mod tests {
     fn unknown_malformed_and_unauthenticated_packets_are_silent() {
         let (router, clock, session, frame) = setup();
         let ctx = Ctx {
+            grant: None,
             player_state: None,
             snapshot: None,
             gamedata: None,
@@ -229,13 +589,30 @@ mod tests {
         assert!(!router.has_handler(unknown.packet_id));
         assert!(router.dispatch(&ctx, &session, &unknown).is_none());
         let malformed = payload_frame(TestPacket::REQUEST, 1, vec![0xff]);
-        assert!(router.dispatch(&ctx, &session, &malformed).is_none());
+        assert!(router.dispatch(&ctx, &session, &malformed).is_some());
         let unauthenticated = Session {
             authenticated: None,
             ..session
         };
-        assert!(router.dispatch(&ctx, &unauthenticated, &frame).is_none());
+        assert!(router.dispatch(&ctx, &unauthenticated, &frame).is_some());
         let missing_required = payload_frame(TestPacket::REQUEST, 1, vec![]);
-        assert!(router.dispatch(&ctx, &session, &missing_required).is_none());
+        assert!(router.dispatch(&ctx, &session, &missing_required).is_some());
+    }
+}
+
+#[cfg(test)]
+mod route_audit {
+    #[test]
+    fn construct_router() {
+        let router = crate::routes::router();
+        for id in [
+            18003, 18001, 18006, 18104, 60037, 12102, 12104, 10996, 10800, 11001, 10026, 10018,
+            10020, 10022, 10802, 10100,
+        ] {
+            assert!(
+                !router.has_handler(id),
+                "legacy request ID {id} is registered twice"
+            );
+        }
     }
 }

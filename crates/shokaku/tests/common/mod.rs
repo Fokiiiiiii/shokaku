@@ -1,3 +1,6 @@
+#[path = "../support/mod.rs"]
+mod support;
+
 use argon2::{Argon2, PasswordHasher, password_hash::SaltString};
 use prost::Message;
 use shokaku::{
@@ -7,11 +10,10 @@ use shokaku::{
 use std::{
     fs,
     io::Write,
-    net::{TcpListener, TcpStream},
+    net::TcpStream,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::atomic::{AtomicUsize, Ordering},
-    thread,
     time::Duration,
 };
 #[derive(Message)]
@@ -69,10 +71,55 @@ pub fn send(stream: &mut TcpStream, id: u16, index: u16, payload: &[u8]) {
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 const SILENCE_TIMEOUT: Duration = Duration::from_millis(500);
 
-pub fn no_response(stream: &mut TcpStream, id: u16, payload: &[u8]) {
-    stream.set_read_timeout(Some(SILENCE_TIMEOUT)).unwrap();
+pub fn rejection_or_silence(stream: &mut TcpStream, id: u16, payload: &[u8]) {
+    let silent = matches!(id, 10993 | 11016 | 11029 | 11212 | 15004 | 15300 | 26110);
+    stream
+        .set_read_timeout(Some(if silent {
+            SILENCE_TIMEOUT
+        } else {
+            READ_TIMEOUT
+        }))
+        .unwrap();
     send(stream, id, 1, payload);
-    assert!(read_frame(stream).is_err());
+    if silent {
+        assert!(read_frame(stream).is_err());
+    } else {
+        let response = read_frame(stream).unwrap().unwrap();
+        let response_id = if id == 50102 { 50101 } else { id + 1 };
+        let result = matches!(
+            id,
+            11007
+                | 11013
+                | 11023
+                | 12006
+                | 12022
+                | 12034
+                | 12040
+                | 12202
+                | 12204
+                | 12206
+                | 12208
+                | 12402
+                | 13016
+                | 14002
+                | 14004
+                | 14006
+                | 14008
+                | 14010
+                | 14015
+                | 17107
+                | 19117
+                | 21016
+                | 21425
+                | 26154
+                | 40005
+        );
+        assert_eq!(
+            (response.packet_id, response.packet_index),
+            (response_id, 1)
+        );
+        assert_eq!(response.payload, if result { vec![8, 1] } else { vec![] });
+    }
     stream.set_read_timeout(Some(READ_TIMEOUT)).unwrap();
 }
 
@@ -109,22 +156,31 @@ pub fn launch(
     state_path: &Path,
     gamedata: Option<&Path>,
 ) -> (Server, TcpStream, TcpStream) {
-    let address = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
+    launch_with_grant(snapshot_path, state_path, gamedata, None)
+}
+
+#[allow(dead_code)]
+pub fn launch_with_grant(
+    snapshot_path: &Path,
+    state_path: &Path,
+    gamedata: Option<&Path>,
+    grant: Option<&Path>,
+) -> (Server, TcpStream, TcpStream) {
     let salt = SaltString::encode_b64(b"ship-packets-test-salt").unwrap();
     let hash = Argon2::default()
         .hash_password(b"test-account-password", &salt)
         .unwrap()
         .to_string();
     let mut command = Command::new(env!("CARGO_BIN_EXE_shokaku"));
+    if let Some(path) = grant {
+        command.env("SHOKAKU_GRANT", path);
+    }
     if let Some(dir) = gamedata {
         command.env("SHOKAKU_GAMEDATA", dir);
     }
-    let server = Server(
+    let mut server = Server(
         command
-            .arg(address.to_string())
+            .arg("127.0.0.1:0")
             .arg("JP")
             .env("SHOKAKU_LOCAL_ACCOUNT", "player")
             .env("SHOKAKU_LOCAL_PASSWORD_HASH", hash)
@@ -132,19 +188,12 @@ pub fn launch(
             .env("SHOKAKU_LOGIN_SNAPSHOT", snapshot_path)
             .env("SHOKAKU_PLAYER_STATE", state_path)
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .unwrap(),
     );
-    let unauthenticated = (0..100)
-        .find_map(|_| match TcpStream::connect(address) {
-            Ok(stream) => Some(stream),
-            Err(_) => {
-                thread::sleep(Duration::from_millis(20));
-                None
-            }
-        })
-        .unwrap();
+    let address = support::listening_address(&mut server.0);
+    let unauthenticated = TcpStream::connect(address).unwrap();
     let authenticated = TcpStream::connect(address).unwrap();
     for stream in [&unauthenticated, &authenticated] {
         stream.set_read_timeout(Some(READ_TIMEOUT)).unwrap();
@@ -193,6 +242,15 @@ pub fn login(authenticated: &mut TcpStream) {
 
 #[allow(dead_code)]
 pub fn rewrite_fixture(level: u32, items: u32, proposed: bool) -> Option<PathBuf> {
+    rewrite_fixture_custom(level, items, proposed, |_| {})
+}
+
+pub fn rewrite_fixture_custom(
+    level: u32,
+    items: u32,
+    proposed: bool,
+    mut change_commander: impl FnMut(&mut shokaku::proto::Sc11003),
+) -> Option<PathBuf> {
     use shokaku::proto::{
         Idtimeinfo, Iteminfo, Sc11003, Sc12201, Sc15001, Sc17001, ShipStatisticsInfo,
     };
@@ -205,6 +263,7 @@ pub fn rewrite_fixture(level: u32, items: u32, proposed: bool) -> Option<PathBuf
             11003 => {
                 let mut message = Sc11003::decode(frame.payload.as_slice()).unwrap();
                 message.level = level;
+                change_commander(&mut message);
                 message.encode_to_vec()
             }
             12001 | 12010 => {
@@ -287,4 +346,79 @@ pub fn gamedata_dir() -> PathBuf {
         fs::write(path.join(file), contents).unwrap();
     }
     path
+}
+
+#[allow(dead_code)]
+pub fn gamedata_dir_with_ship_nationality(nationality: u32) -> PathBuf {
+    let path = gamedata_dir();
+    fs::write(
+        path.join("ship_data_statistics.json"),
+        format!(
+            r#"{{"1001":{{"name":"Test ship","nationality":{nationality},"type":2,"rarity":5}}}}"#
+        ),
+    )
+    .unwrap();
+    path
+}
+
+#[allow(dead_code)]
+pub fn grant_fixture(groups: &[u32]) -> (PathBuf, PathBuf) {
+    let dir = gamedata_dir();
+    let mut statistics = serde_json::Map::new();
+    let mut templates = serde_json::Map::new();
+    let mut group_rows = serde_json::Map::new();
+    let mut skins = serde_json::Map::new();
+    for (index, group) in groups.iter().enumerate() {
+        let template = 12000 + group;
+        statistics.insert(
+            template.to_string(),
+            serde_json::json!({"name": format!("Grant {group}"), "nationality": 1}),
+        );
+        templates.insert(
+            template.to_string(),
+            serde_json::json!({"group_type": group, "star": 1, "strengthen_id": 1, "energy": 150}),
+        );
+        group_rows.insert(group.to_string(), serde_json::json!({"group_type": group}));
+        skins.insert((12201 + index as u32).to_string(), serde_json::json!({"name": format!("Grant skin {group}"), "ship_group": group, "skin_type": if index == 0 { 0 } else { 1 }}));
+    }
+    if let Some(group) = groups.first() {
+        skins.insert(
+            "12203".into(),
+            serde_json::json!({"name":"Unowned same-group skin","ship_group":group,"skin_type":0}),
+        );
+    }
+    for (name, value) in [
+        (
+            "ship_data_statistics",
+            serde_json::Value::Object(statistics),
+        ),
+        ("ship_data_template", serde_json::Value::Object(templates)),
+        ("ship_data_group", serde_json::Value::Object(group_rows)),
+        ("ship_skin_template", serde_json::Value::Object(skins)),
+        ("skill_data_template", serde_json::json!({})),
+        (
+            "ship_data_strengthen",
+            serde_json::json!({"1":{"durability":[0,0,0,0,0],"level_exp":[0,0,0,0,0]}}),
+        ),
+        ("ship_level", serde_json::json!({"125":{"level":125}})),
+        (
+            "intimacy_template",
+            serde_json::json!({"7":{"upper_bound":20000}}),
+        ),
+    ] {
+        fs::write(dir.join(format!("{name}.json")), value.to_string()).unwrap();
+    }
+    let config = dir.join("grant.json");
+    fs::write(
+        &config,
+        serde_json::json!({
+            "ships": { "mode": "groups", "groups": groups },
+            "id_offset": 1200000,
+            "skins": { "exclude_ids": [12203] },
+            "dock": { "initial_frame_ships": 1, "batch_ships": 150 }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    (dir, config)
 }

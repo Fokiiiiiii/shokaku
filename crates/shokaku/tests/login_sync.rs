@@ -1,3 +1,5 @@
+mod support;
+
 use argon2::{Argon2, PasswordHasher, password_hash::SaltString};
 use prost::Message;
 use shokaku::{
@@ -8,9 +10,8 @@ use shokaku::{
 use std::{
     fs,
     io::{Read, Write},
-    net::{TcpListener, TcpStream},
+    net::TcpStream,
     process::{Child, Command, Stdio},
-    thread,
     time::Duration,
 };
 
@@ -168,6 +169,36 @@ fn kr_tw_load_snapshot_anchor_from_fixture() {
 }
 
 #[test]
+fn kr_tw_reject_snapshot_with_other_zone_anchor() {
+    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
+        return;
+    };
+    let input = fs::read(path).unwrap();
+    let mut source = input.as_slice();
+    let mut frames = Vec::new();
+    while let Some(frame) = read_frame(&mut source).unwrap() {
+        frames.push(frame);
+    }
+    let file = std::env::temp_dir().join(format!("shokaku-wrong-zone-{}", std::process::id()));
+    for (region, other_anchor) in [(Region::Kr, 1606060800), (Region::Tw, 1606057200)] {
+        let mut encoded = Vec::new();
+        for frame in &frames {
+            let payload = if frame.packet_id == 11002 {
+                let mut time = SnapshotTime::decode(frame.payload.as_slice()).unwrap();
+                time.anchor = Some(other_anchor);
+                time.encode_to_vec()
+            } else {
+                frame.payload.clone()
+            };
+            encoded.extend(encode_frame(frame.packet_id, frame.packet_index, &payload).unwrap());
+        }
+        fs::write(&file, encoded).unwrap();
+        assert!(Snapshot::load(&file, region, 190001).is_err());
+    }
+    fs::remove_file(file).unwrap();
+}
+
+#[test]
 fn real_snapshot_over_tcp() {
     let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
         return;
@@ -266,45 +297,41 @@ fn real_snapshot_over_tcp() {
     assert!(Snapshot::load(&truncated, Region::Jp, 190001).is_ok());
     fs::remove_file(truncated).unwrap();
 
-    let address = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
     let salt = SaltString::encode_b64(b"shokaku-test-salt").unwrap();
     let hash = Argon2::default()
         .hash_password(b"test-account-password", &salt)
         .unwrap()
         .to_string();
-    let _server = Server(
+    let mut server = Server(
         Command::new(env!("CARGO_BIN_EXE_shokaku"))
-            .arg(address.to_string())
+            .arg("127.0.0.1:0")
             .arg("JP")
             .env("SHOKAKU_LOCAL_ACCOUNT", "player")
             .env("SHOKAKU_LOCAL_PASSWORD_HASH", hash)
             .env("SHOKAKU_LOCAL_ACCOUNT_ID", "190001")
             .env("SHOKAKU_LOGIN_SNAPSHOT", path)
+            .env("SHOKAKU_ALLOW_STATELESS", "1")
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .unwrap(),
     );
-    let mut client = (0..100)
-        .find_map(|_| match TcpStream::connect(address) {
-            Ok(s) => Some(s),
-            Err(_) => {
-                thread::sleep(Duration::from_millis(20));
-                None
-            }
-        })
-        .unwrap();
+    let address = support::listening_address(&mut server.0);
+    let mut client = TcpStream::connect(address).unwrap();
     let mut other = TcpStream::connect(address).unwrap();
     for stream in [&client, &other] {
         stream
-            .set_read_timeout(Some(Duration::from_millis(500)))
+            .set_read_timeout(Some(Duration::from_secs(30)))
             .unwrap();
     }
+    other
+        .set_read_timeout(Some(Duration::from_millis(500)))
+        .unwrap();
     send(&mut other, 11001, 3, &[8, 1]);
     assert!(other.read(&mut [0]).is_err());
+    other
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .unwrap();
     let login = Login {
         kind: Some(2),
         name: Some("player".into()),
@@ -354,6 +381,9 @@ fn real_snapshot_over_tcp() {
         (response.commander_id, response.level),
         (Some(expected_commander_id), Some(expected_level))
     );
+    other
+        .set_read_timeout(Some(Duration::from_millis(500)))
+        .unwrap();
     send(&mut other, 11001, 4, &[8, 1]);
     assert!(other.read(&mut [0]).is_err());
     send(&mut client, 11001, 0xabcd, &[8, 1]);

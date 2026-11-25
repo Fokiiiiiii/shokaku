@@ -37,12 +37,21 @@ fn lists_only_the_selected_region() {
             ("127.0.0.1", 18100, 0)
         );
         assert_eq!(server.name, format!("翔鶴 {region}"));
+        assert_eq!(
+            (
+                server.tag_state,
+                server.sort,
+                server.proxy_ip.as_deref(),
+                server.proxy_port
+            ),
+            (Some(0), Some(1), Some(""), Some(0))
+        );
     }
     assert!(Region::parse("UNKNOWN").is_none());
 }
 
 #[test]
-fn only_real_local_credentials_can_issue_a_single_use_ticket() {
+fn login_join_and_reconnect_tickets() {
     let salt = SaltString::encode_b64(b"shokaku-test-salt").unwrap();
     let password_hash = Argon2::default()
         .hash_password(b"test-account-password", &salt)
@@ -62,9 +71,12 @@ fn only_real_local_credentials_can_issue_a_single_use_ticket() {
                 10_020,
                 LoginRequest {
                     login_type: Some(login_type),
-                    account: Some("player".into()),
-                    password: Some(password.into()),
+                    arg1: Some("player".into()),
+                    arg2: Some(password.into()),
+                    arg3: None,
+                    arg4: None,
                     check_key: Some(String::new()),
+                    device: Some(11),
                 },
             );
             let data = response(&lobby, peer, &request, 10_021).unwrap().payload;
@@ -97,11 +109,189 @@ fn only_real_local_credentials_can_issue_a_single_use_ticket() {
             )
         };
         let request = join(7, accepted.ticket.clone());
-        assert!(response(&lobby, peer, &join(8, accepted.ticket), 10_023).is_none());
-        assert!(response(&lobby, "127.0.0.2:61000".parse().unwrap(), &request, 10_023).is_none());
+        assert_eq!(
+            JoinResponse::decode(
+                response(&lobby, peer, &join(8, accepted.ticket), 10_023)
+                    .unwrap()
+                    .payload
+                    .as_slice()
+            )
+            .unwrap()
+            .result,
+            1
+        );
+        assert_eq!(
+            JoinResponse::decode(
+                response(&lobby, "127.0.0.2:61000".parse().unwrap(), &request, 10_023)
+                    .unwrap()
+                    .payload
+                    .as_slice()
+            )
+            .unwrap()
+            .result,
+            1
+        );
         let data = response(&lobby, peer, &request, 10_023).unwrap().payload;
         let joined = JoinResponse::decode(data.as_slice()).unwrap();
         assert_eq!((joined.result, joined.user_id), (0, 7));
-        assert!(response(&lobby, peer, &request, 10_023).is_none());
+        let reconnect = join(7, joined.ticket);
+        for _ in 0..2 {
+            let data = response(&lobby, peer, &reconnect, 10_023).unwrap().payload;
+            assert_eq!(JoinResponse::decode(data.as_slice()).unwrap().result, 0);
+        }
+        lobby.ticket.lock().unwrap().as_mut().unwrap().expires = Instant::now();
+        let data = response(&lobby, peer, &reconnect, 10_023).unwrap().payload;
+        assert_eq!(JoinResponse::decode(data.as_slice()).unwrap().result, 1);
     }
+}
+
+#[test]
+fn sdk_login_checks_identity_and_issues_ip_bound_join_ticket() {
+    let sdk = SdkAccount::new(
+        "yostarjp".into(),
+        "36981240015".into(),
+        NonZeroU32::new(190001).unwrap(),
+    )
+    .unwrap();
+    let address = "0.0.0.0:18100".parse().unwrap();
+    let lobby = Lobby::with_sdk_advertised_address(Region::Jp, address, sdk);
+    let peer = "192.168.1.22:61000".parse().unwrap();
+    let sdk_request =
+        |login_type, channel: &str, uid: &str, token: Option<&str>, check_key: &str| {
+            frame(
+                10_020,
+                LoginRequest {
+                    login_type: Some(login_type),
+                    arg1: Some(channel.to_owned()),
+                    arg2: Some(uid.to_owned()),
+                    arg3: token.map(str::to_owned),
+                    arg4: Some("0".into()),
+                    check_key: Some(check_key.to_owned()),
+                    device: Some(11),
+                },
+            )
+        };
+    let valid_key = "9e43e85be71808575ebf1212a87a88a1";
+    let accepted = LoginResponse::decode(
+        response(
+            &lobby,
+            peer,
+            &sdk_request(
+                1,
+                "yostarjp",
+                "36981240015",
+                Some("t".repeat(40).as_str()),
+                valid_key,
+            ),
+            10_021,
+        )
+        .unwrap()
+        .payload
+        .as_slice(),
+    )
+    .unwrap();
+    assert_eq!(
+        (accepted.result, accepted.account_id, accepted.ticket.len()),
+        (0, 190001, 32)
+    );
+
+    let join_request = frame(
+        10_022,
+        JoinRequest {
+            account_id: Some(190001),
+            ticket: Some(accepted.ticket),
+            platform: Some("0".into()),
+            server_id: Some(1),
+            check_key: Some(String::new()),
+            device_id: Some("test".into()),
+        },
+    );
+    let joined = JoinResponse::decode(
+        response(&lobby, peer, &join_request, 10_023)
+            .unwrap()
+            .payload
+            .as_slice(),
+    )
+    .unwrap();
+    assert_eq!((joined.result, joined.user_id), (0, 190001));
+    assert_eq!(
+        JoinResponse::decode(
+            response(
+                &lobby,
+                "192.168.1.23:61000".parse().unwrap(),
+                &join_request,
+                10_023,
+            )
+            .unwrap()
+            .payload
+            .as_slice(),
+        )
+        .unwrap()
+        .result,
+        1
+    );
+
+    let token = "token";
+    for (kind, channel, uid, key, supplied_token) in [
+        (1, "yostarjp", "36981240016", valid_key, Some(token)),
+        (1, "yostarcn", "36981240015", valid_key, Some(token)),
+        (
+            1,
+            "yostarjp",
+            "36981240015",
+            "00000000000000000000000000000000",
+            Some(token),
+        ),
+        (1, "yostarjp", "36981240015", valid_key, None),
+        (1, "yostarjp", "36981240015", valid_key, Some("")),
+        (
+            1,
+            "yostarjp",
+            "36981240015",
+            valid_key,
+            Some(&"x".repeat(513)),
+        ),
+        (0, "yostarjp", "36981240015", valid_key, Some(token)),
+        (3, "yostarjp", "36981240015", valid_key, Some(token)),
+    ] {
+        let token_ref = supplied_token;
+        let request = sdk_request(kind, channel, uid, token_ref, key);
+        let reply = LoginResponse::decode(
+            response(&lobby, peer, &request, 10_021)
+                .unwrap()
+                .payload
+                .as_slice(),
+        )
+        .unwrap();
+        assert_eq!(reply.result, INVALID_ACCOUNT);
+        assert!(reply.ticket.is_empty());
+    }
+}
+
+#[test]
+fn md5_matches_known_vector() {
+    assert_eq!(
+        md5_hex(b"yostarjpdettimrepsignihtyrevednaeurtsignihton"),
+        "9e43e85be71808575ebf1212a87a88a1"
+    );
+}
+
+#[test]
+fn gateway_switch_returns_advertised_address() {
+    use shokaku_core::proto::{Cs10802, Sc10803};
+    let address = "127.0.0.1:18100".parse().unwrap();
+    let lobby = Lobby::new(Region::Jp, address, None).unwrap();
+    let req = frame(
+        10802,
+        Cs10802 {
+            state: 0,
+            platform: 1,
+        },
+    );
+    let data = response(&lobby, address, &req, 10803).unwrap().payload;
+    let result = Sc10803::decode(data.as_slice()).unwrap();
+    assert_eq!(
+        (result.gateway_ip.as_str(), result.gateway_port),
+        ("127.0.0.1", 18100)
+    );
 }

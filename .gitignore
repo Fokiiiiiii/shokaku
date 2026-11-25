@@ -2,3 +2,9 @@
 /.serena/
 /gamedata/
 __pycache__/
+/diff-output/
+/diff-player-state.json
+shokaku-diff-report.json
+shokaku-diff-report.md
+/.target/
+/target-check/

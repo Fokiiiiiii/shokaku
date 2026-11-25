@@ -12,6 +12,14 @@ pub(super) struct Server {
     pub state: u32,
     #[prost(string, required, tag = "5")]
     pub name: String,
+    #[prost(uint32, optional, tag = "6")]
+    pub tag_state: Option<u32>,
+    #[prost(uint32, optional, tag = "7")]
+    pub sort: Option<u32>,
+    #[prost(string, optional, tag = "8")]
+    pub proxy_ip: Option<String>,
+    #[prost(uint32, optional, tag = "9")]
+    pub proxy_port: Option<u32>,
 }
 
 #[derive(Message)]
@@ -31,11 +39,17 @@ pub(super) struct LoginRequest {
     #[prost(uint32, optional, tag = "1")]
     pub login_type: Option<u32>,
     #[prost(string, optional, tag = "2")]
-    pub account: Option<String>,
+    pub arg1: Option<String>,
     #[prost(string, optional, tag = "3")]
-    pub password: Option<String>,
+    pub arg2: Option<String>,
+    #[prost(string, optional, tag = "4")]
+    pub arg3: Option<String>,
+    #[prost(string, optional, tag = "5")]
+    pub arg4: Option<String>,
     #[prost(string, optional, tag = "6")]
     pub check_key: Option<String>,
+    #[prost(uint32, optional, tag = "7")]
+    pub device: Option<u32>,
 }
 
 #[derive(Message)]

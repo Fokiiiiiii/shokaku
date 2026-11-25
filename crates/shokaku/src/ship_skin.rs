@@ -38,6 +38,40 @@ pub struct ShipFacts<'a> {
     pub valid_shadow_ids: &'a BTreeSet<u32>,
 }
 
+pub fn remoulded(
+    data: &crate::gamedata::GameData,
+    group: u32,
+    ship: &crate::proto::Shipinfo,
+) -> bool {
+    data.ship_trans(group).is_some_and(|trans| {
+        trans.transform_list.iter().flatten().any(|(_, id)| {
+            data.transform_node(*id).is_some_and(|node| {
+                node.skin_id.is_some_and(|skin| skin != 0)
+                    && node.max_level.is_some_and(|max| {
+                        ship.transform_list
+                            .iter()
+                            .any(|entry| entry.id == *id && entry.level == max)
+                    })
+            })
+        })
+    })
+}
+
+pub fn shared_skin_allowed(
+    share_groups: &[u32],
+    skin_group: u32,
+    skin_type: i32,
+    intimacy: u32,
+    proposed: bool,
+) -> bool {
+    share_groups.contains(&skin_group)
+        && match skin_type {
+            -1 | 2 | 3 => false,
+            1 => proposed,
+            _ => intimacy >= 10_000,
+        }
+}
+
 pub fn validate(
     ship_id: u32,
     skin_id: u32,
@@ -107,6 +141,16 @@ mod tests {
             owned_skin_ids: skins,
             valid_shadow_ids: shadows,
         }
+    }
+
+    #[test]
+    fn shared_skins_require_compatible_group_and_affinity_or_oath() {
+        assert!(shared_skin_allowed(&[11], 11, 0, 10_000, false));
+        assert!(!shared_skin_allowed(&[11], 11, 0, 9_999, false));
+        assert!(shared_skin_allowed(&[11], 11, 1, 0, true));
+        assert!(!shared_skin_allowed(&[11], 11, 1, 10_000, false));
+        assert!(!shared_skin_allowed(&[11], 11, 2, 10_000, true));
+        assert!(!shared_skin_allowed(&[12], 11, 0, 10_000, true));
     }
 
     #[test]

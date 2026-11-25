@@ -2,7 +2,11 @@ use crate::frame_log::FrameLog;
 use shokaku::{
     bootstrap::{update_check::Gateway, version_check::VersionCheckSettings},
     heartbeat,
-    login::{Lobby, snapshot::Snapshot},
+    login::{
+        Lobby, Region,
+        new_account::{self, NewAccount},
+        snapshot::Snapshot,
+    },
     player::{commander_lookup, state::PlayerState},
     protocol::{Frame, encode_frame, read_frame},
     router::{Ctx, Router, SystemClock},
@@ -12,7 +16,10 @@ use std::sync::Arc;
 
 #[derive(Clone)]
 pub(crate) struct Handlers {
+    pub(crate) region: Region,
+    pub(crate) relay: Option<shokaku::bootstrap::relay::Relay>,
     pub(crate) router: Arc<Router>,
+    pub(crate) grant: Arc<Option<shokaku::ship_grant::GrantPlan>>,
     pub(crate) gamedata: Arc<Option<shokaku::gamedata::GameData>>,
     pub(crate) lobby: Arc<Lobby>,
     pub(crate) snapshot: Arc<Option<Snapshot>>,
@@ -33,7 +40,7 @@ impl Handlers {
             eprintln!("packet in {} {}", frame.packet_id, frame.packet_index);
         }
         let response = self.respond(session, &frame);
-        if self.observe_packets
+        if (self.observe_packets || self.frame_log.is_some())
             && let Some(bytes) = response.as_ref()
         {
             let mut input = bytes.as_slice();
@@ -41,7 +48,9 @@ impl Handlers {
                 if let Some(log) = &self.frame_log {
                     log.record("out", session.peer, &packet);
                 }
-                eprintln!("packet out {} {}", packet.packet_id, packet.packet_index);
+                if self.observe_packets {
+                    eprintln!("packet out {} {}", packet.packet_id, packet.packet_index);
+                }
             }
         }
         response
@@ -49,15 +58,70 @@ impl Handlers {
 
     fn respond(&self, session: &mut Session, frame: &Frame) -> Option<Vec<u8>> {
         let clock = SystemClock;
+        let created_snapshot = if self.snapshot.is_none() {
+            self.player_state.as_ref().as_ref().and_then(|state| {
+                state
+                    .read(session.authenticated, |doc| {
+                        let creation = doc.account_creation.as_ref()?;
+                        let account = NewAccount {
+                            name: creation.name.clone(),
+                            ship_id: creation.ship_id,
+                            account_id: creation.id,
+                            now: creation.created_at,
+                        };
+                        match self.gamedata.as_ref().as_ref() {
+                            Some(data) => new_account::generate_created(account, data, self.region),
+                            None => {
+                                new_account::generate_created_without_data(account, self.region)
+                            }
+                        }
+                    })
+                    .flatten()
+            })
+        } else {
+            None
+        };
+        let snapshot = self
+            .snapshot
+            .as_ref()
+            .as_ref()
+            .or(created_snapshot.as_ref());
         let ctx = Ctx {
+            grant: self.grant.as_ref().as_ref(),
             player_state: self.player_state.as_ref().as_ref(),
-            snapshot: self.snapshot.as_ref().as_ref(),
+            snapshot,
             gamedata: self.gamedata.as_ref().as_ref(),
             clock: &clock,
         };
         if self.router.has_handler(frame.packet_id) {
-            let response = self.router.dispatch(&ctx, session, frame)?;
-            return encode_frame(response.packet_id, response.packet_index, &response.payload);
+            return self
+                .router
+                .dispatch_all(&ctx, session, frame)?
+                .into_iter()
+                .try_fold(Vec::new(), |mut bytes, response| {
+                    bytes.extend(encode_frame(
+                        response.packet_id,
+                        response.packet_index,
+                        &response.payload,
+                    )?);
+                    Some(bytes)
+                });
+        }
+        if matches!(frame.packet_id, 10_800 | 10_996)
+            && let Some(relay) = &self.relay
+        {
+            return relay.forward_or_fallback(frame, || match frame.packet_id {
+                10_996 => {
+                    let response = self.version_check.as_ref().as_ref()?.respond(frame)?;
+                    encode_frame(response.packet_id, response.packet_index, &response.payload)
+                }
+                10_800 => self
+                    .gateway
+                    .as_ref()
+                    .as_ref()?
+                    .respond_with_clock(frame, self.live_clock),
+                _ => None,
+            });
         }
         match frame.packet_id {
             18_003 => self
@@ -77,7 +141,7 @@ impl Handlers {
                             Some(encoded)
                         })
                 }),
-            18_001 | 18_008 | 18_006 | 18_104 | 60_037 => {
+            18_001 | 18_006 | 18_104 | 60_037 => {
                 let response = self
                     .player_state
                     .as_ref()
@@ -89,7 +153,12 @@ impl Handlers {
                 .player_state
                 .as_ref()
                 .as_ref()?
-                .respond_fleet(frame, session.authenticated),
+                .respond_fleet_with_created_snapshot(
+                    frame,
+                    session.authenticated,
+                    created_snapshot.as_ref(),
+                    self.grant.as_ref().as_ref(),
+                ),
             10_996 => {
                 let response = self.version_check.as_ref().as_ref()?.respond(frame)?;
                 encode_frame(response.packet_id, response.packet_index, &response.payload)
@@ -101,14 +170,39 @@ impl Handlers {
                 .respond_with_clock(frame, self.live_clock),
             11_001 => {
                 let id = session.authenticated?;
-                let snapshot = self.snapshot.as_ref().as_ref()?;
+                let snapshot = snapshot?;
                 let Some(state) = self.player_state.as_ref().as_ref() else {
+                    if let Some(grant) = self.grant.as_ref().as_ref() {
+                        return shokaku::login::projection::project_with_data(
+                            snapshot,
+                            id,
+                            frame,
+                            &Default::default(),
+                            shokaku::router::Clock::unix_seconds(&clock),
+                            Some(grant),
+                            &shokaku::player_rename::RenameRules::from_gamedata(
+                                self.gamedata.as_ref().as_ref(),
+                            ),
+                            self.gamedata.as_ref().as_ref(),
+                        );
+                    }
                     return snapshot.respond(id, frame);
                 };
                 let now = shokaku::router::Clock::unix_seconds(&clock);
                 state
                     .read(Some(id), |doc| {
-                        shokaku::login::projection::project(snapshot, id, frame, doc, now)
+                        shokaku::login::projection::project_with_data(
+                            snapshot,
+                            id,
+                            frame,
+                            doc,
+                            now,
+                            self.grant.as_ref().as_ref(),
+                            &shokaku::player_rename::RenameRules::from_gamedata(
+                                self.gamedata.as_ref().as_ref(),
+                            ),
+                            self.gamedata.as_ref().as_ref(),
+                        )
                     })
                     .flatten()
             }
@@ -116,7 +210,7 @@ impl Handlers {
                 let profile = session
                     .authenticated
                     .as_ref()
-                    .and_then(|id| self.snapshot.as_ref().as_ref()?.authenticated_profile(*id));
+                    .and_then(|id| snapshot?.authenticated_profile(*id));
                 commander_lookup::handle(frame, profile).and_then(|response| {
                     encode_frame(response.packet_id, response.packet_index, &response.payload)
                 })

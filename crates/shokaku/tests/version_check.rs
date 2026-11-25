@@ -1,5 +1,22 @@
 use prost::Message;
 use shokaku::bootstrap::version_check::VersionCheckSettings;
+
+#[test]
+fn version_check_configuration_requires_a_usable_gateway_and_store() {
+    let mut settings: VersionCheckSettings = serde_json::from_str(
+        r#"{"region":"JP","version":[1,2,3,4],"gateway_address":"127.0.0.1:8123","store_urls":{"ios":"https://store.example/jp"}}"#,
+    ).unwrap();
+    assert!(settings.is_valid());
+    settings.store_urls.clear();
+    assert!(!settings.is_valid());
+    settings.store_urls.insert("ios".into(), "invalid".into());
+    assert!(!settings.is_valid());
+    settings
+        .store_urls
+        .insert("ios".into(), "https://store.example/jp".into());
+    settings.gateway_address = "0.0.0.0:8123".parse().unwrap();
+    assert!(!settings.is_valid());
+}
 use shokaku::protocol::{encode_frame, read_frame};
 use shokaku::transport::serve;
 use std::io::Write;
@@ -77,6 +94,15 @@ fn configured_version_check_answers_a_real_tcp_request() {
             u32::from(gateway_address.port()),
             "https://store.example/jp"
         )
+    );
+
+    let request = encode_frame(10996, 38, &[]).unwrap();
+    client.write_all(&request).unwrap();
+    let response = read_frame(&mut client).unwrap().unwrap();
+    assert_eq!((response.packet_id, response.packet_index), (10997, 38));
+    assert_eq!(
+        Sc10997::decode(response.payload.as_slice()).unwrap().url,
+        "https://store.example/jp"
     );
 
     drop(client);

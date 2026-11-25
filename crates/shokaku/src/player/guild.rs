@@ -72,12 +72,41 @@ pub fn handle(
     frame: &crate::protocol::Frame,
     authentication: CommanderAuthentication,
     membership: GuildMembership,
+    info: Option<&[u8]>,
 ) -> Option<crate::protocol::Frame> {
     if frame.marker != 0 || frame.packet_id != 60037 {
         return None;
     }
-    Request::decode(frame.payload.as_slice()).ok()?.kind?;
-    let payload = response(authentication, membership)?.encode_to_vec();
+    if Request::decode(frame.payload.as_slice()).ok()?.kind? != 0 {
+        return None;
+    }
+    let payload = if authentication == CommanderAuthentication::Authenticated
+        && membership == GuildMembership::Joined
+        && info.is_some_and(valid_info)
+    {
+        info?.to_vec()
+    } else {
+        response(authentication, membership)?.encode_to_vec()
+    };
+    Some(crate::protocol::Frame {
+        marker: 0,
+        packet_id: 60000,
+        packet_index: frame.packet_index,
+        payload,
+    })
+}
+
+pub fn handle_created(
+    frame: &crate::protocol::Frame,
+    state: &crate::player::document::GuildState,
+) -> Option<crate::protocol::Frame> {
+    if frame.marker != 0 || frame.packet_id != 60037 {
+        return None;
+    }
+    if Request::decode(frame.payload.as_slice()).ok()?.kind? != 0 {
+        return None;
+    }
+    let payload = crate::guild_packets::created_guild_info(state).encode_to_vec();
     Some(crate::protocol::Frame {
         marker: 0,
         packet_id: 60000,
@@ -103,20 +132,19 @@ pub fn response(
     authentication: CommanderAuthentication,
     membership: GuildMembership,
 ) -> Option<Sc60000> {
-    if authentication != CommanderAuthentication::Authenticated
-        || membership != GuildMembership::NotJoined
-    {
+    if authentication != CommanderAuthentication::Authenticated {
         return None;
     }
 
+    let _ = membership;
     Some(Sc60000 {
         guild: GuildInfo {
             base: GuildBaseInfo {
                 id: 0,
-                policy: 0,
-                faction: 0,
+                policy: 1,
+                faction: 1,
                 name: String::new(),
-                level: 0,
+                level: 1,
                 announce: String::new(),
                 manifesto: String::new(),
                 exp: 0,
@@ -141,9 +169,48 @@ pub fn response(
     })
 }
 
+pub fn valid_info(bytes: &[u8]) -> bool {
+    bytes.len() <= 65_536 && Sc60000::decode(bytes).is_ok_and(|info| info.guild.base.id != 0)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{CommanderAuthentication, GuildMembership, response};
+    use super::{CommanderAuthentication, GuildMembership, handle, handle_created, response};
+
+    #[test]
+    fn guild_info_rejects_request_types_the_client_does_not_send() {
+        let frame = crate::protocol::Frame {
+            marker: 0,
+            packet_id: 60037,
+            packet_index: 7,
+            payload: vec![8, 1],
+        };
+        assert!(
+            handle(
+                &frame,
+                CommanderAuthentication::Authenticated,
+                GuildMembership::NotJoined,
+                None,
+            )
+            .is_none()
+        );
+
+        let guild = crate::player::document::GuildState {
+            id: 1,
+            faction: 1,
+            policy: 1,
+            name: "Fleet".into(),
+            manifesto: "Ready".into(),
+            announce: String::new(),
+            change_faction_cd: 0,
+            created_at: 1,
+            commander_name: "Admiral".into(),
+            commander_level: 1,
+            commander_adv: String::new(),
+            chat: Vec::new(),
+        };
+        assert!(handle_created(&frame, &guild).is_none());
+    }
 
     #[test]
     fn authenticated_nonmember_gets_explicit_zero_id_guild_response() {
@@ -159,22 +226,48 @@ mod tests {
     }
 
     #[test]
-    fn other_authentication_and_membership_states_get_no_response() {
-        for (authentication, membership) in [
-            (
+    fn legacy_membership_receives_a_response() {
+        for membership in [GuildMembership::Joined, GuildMembership::Unknown] {
+            assert_eq!(
+                response(CommanderAuthentication::Authenticated, membership)
+                    .unwrap()
+                    .guild
+                    .base
+                    .id,
+                0
+            );
+        }
+        assert!(
+            response(
                 CommanderAuthentication::Unauthenticated,
                 GuildMembership::NotJoined,
-            ),
-            (
-                CommanderAuthentication::Authenticated,
-                GuildMembership::Joined,
-            ),
-            (
-                CommanderAuthentication::Authenticated,
-                GuildMembership::Unknown,
-            ),
-        ] {
-            assert!(response(authentication, membership).is_none());
-        }
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn saved_guild_response_is_preserved() {
+        use prost::Message;
+        let mut info = response(
+            CommanderAuthentication::Authenticated,
+            GuildMembership::NotJoined,
+        )
+        .unwrap();
+        info.guild.base.id = 42;
+        info.guild.base.name = "Fleet".into();
+        let mut payload = info.encode_to_vec();
+        payload.extend_from_slice(&[0x10, 0x07]);
+        let frame = crate::testkit::payload_frame(60037, 17, vec![8, 0]);
+        let result = super::handle(
+            &frame,
+            CommanderAuthentication::Authenticated,
+            GuildMembership::Joined,
+            Some(&payload),
+        )
+        .unwrap();
+        assert_eq!(result.packet_index, 17);
+        assert_eq!(result.payload, payload);
+        assert!(!super::valid_info(&[0xff]));
     }
 }

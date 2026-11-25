@@ -1,0 +1,23 @@
+use shokaku::{
+    dorm3d_settings::record_visit,
+    proto::Cs28036,
+    router::{Commander, Ctx, FixedClock},
+};
+
+#[test]
+fn visit_returns_failure_when_store_is_unavailable() {
+    let clock = FixedClock(123);
+    let ctx = Ctx {
+        player_state: None,
+        grant: None,
+        snapshot: None,
+        gamedata: None,
+        clock: &clock,
+    };
+    assert_eq!(
+        record_visit(&ctx, Commander(1), Cs28036 { ship_id: 20220 })
+            .unwrap()
+            .result,
+        1
+    );
+}

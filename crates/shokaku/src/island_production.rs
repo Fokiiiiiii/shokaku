@@ -1,0 +1,443 @@
+use crate::island_config::{Formula, IslandConfig};
+use crate::island_order_ops::transaction;
+use crate::proto::*;
+use crate::router::{Commander, Ctx};
+
+const BASE_EFFICIENCY: u32 = 10;
+const NODE_RECOVERY: u32 = 10800;
+const ISLAND_ITEM: u32 = 41;
+
+macro_rules! packet {
+    ($name:ident, $req:ty, $resp:ty, $id:expr) => {
+        pub struct $name;
+        impl crate::packet::Packet for $name {
+            const REQUEST: u16 = $id;
+            const RESPONSE: u16 = $id + 1;
+            type Request = $req;
+            type Response = $resp;
+        }
+    };
+}
+packet!(Finish, Cs21503, Sc21504, 21503);
+packet!(Award, Cs21505, Sc21506, 21505);
+packet!(Collect, Cs21507, Sc21508, 21507);
+packet!(Plant, Cs21509, Sc21510, 21509);
+
+fn add(items: &mut Vec<PbIslandItem>, id: u32, num: u32) {
+    if let Some(item) = items.iter_mut().find(|x| x.id == id) {
+        item.num = item.num.saturating_add(num);
+    } else if num > 0 {
+        items.push(PbIslandItem { id, num });
+    }
+}
+fn done(a: &PbIslandShipAppoint, now: u32) -> usize {
+    let mut end = a.start_time;
+    a.cost_time_list
+        .iter()
+        .take_while(|duration| {
+            end = end.saturating_add(**duration);
+            end <= now
+        })
+        .count()
+}
+fn product(formula: &Formula, cycles: u32, hand: bool) -> Vec<Dropinfo> {
+    let pairs = if hand && !formula.drop_display.is_empty() {
+        &formula.drop_display
+    } else {
+        &formula.commission_product
+    };
+    pairs
+        .iter()
+        .map(|[id, num]| Dropinfo {
+            r#type: ISLAND_ITEM,
+            id: *id,
+            number: num.saturating_mul(cycles),
+        })
+        .collect()
+}
+fn grant(s: &mut Sc21201, drops: &[Dropinfo]) -> Option<()> {
+    let items = &mut s.island.private_data.as_mut()?.item_list;
+    for d in drops {
+        add(items, d.id, d.number);
+    }
+    Some(())
+}
+fn finish_inner(s: &mut Sc21201, c: &IslandConfig, now: u32, req: &Cs21503) -> Option<Sc21504> {
+    let build = s
+        .island
+        .public_data
+        .build_list
+        .iter_mut()
+        .find(|b| b.id == req.build_id)?;
+    let index = build
+        .ship_appoint_list
+        .iter()
+        .position(|a| a.id == req.area_id)?;
+    let a = build.ship_appoint_list.remove(index);
+    let f = c.formulas.get(&a.formula_id)?;
+    let count = done(&a, now) as u32;
+    let left = a.cost_time_list.len() as u32 - count;
+    let exp = f.ship_exp.saturating_mul(a.get_times + count);
+    let mut awards = Vec::new();
+    if count > 0 {
+        let award = PbIslandAppointAreaAward {
+            id: a.id,
+            ship_id: a.ship_id,
+            exp,
+            formula_id: a.formula_id,
+            formula_drop_list: vec![PbFormulaDropInfo {
+                id: a.formula_id,
+                num: count,
+            }],
+            main_num: 0,
+            other_num: 0,
+        };
+        build.award_list.push(award.clone());
+        awards.push(award);
+    }
+    let mut energy = 0;
+    let mut recover = 0;
+    if let Some(ship) = s
+        .island
+        .public_data
+        .ship_sys
+        .ship_list
+        .iter_mut()
+        .find(|x| x.id == a.ship_id)
+    {
+        ship.exp = ship.exp.saturating_add(exp);
+        ship.power = ship
+            .power
+            .saturating_add(f.stamina_cost.saturating_mul(left))
+            .min(100);
+        ship.work_place = PbShipWorkPlace::default();
+        if left > 0 {
+            ship.recover_time = now;
+        }
+        energy = ship.power;
+        recover = ship.recover_time;
+    }
+    let items = &mut s.island.private_data.as_mut()?.item_list;
+    for [id, num] in &f.commission_cost {
+        add(items, *id, num.saturating_mul(left));
+    }
+    Some(Sc21504 {
+        result: 0,
+        ship_id: a.ship_id,
+        cur_energy: energy,
+        add_exp: exp,
+        recover_time: recover,
+        award: awards,
+        return_num: left,
+    })
+}
+fn award_inner(s: &mut Sc21201, c: &IslandConfig, now: u32, req: &Cs21505) -> Option<Sc21506> {
+    let build = s
+        .island
+        .public_data
+        .build_list
+        .iter_mut()
+        .find(|b| b.id == req.build_id)?;
+    let (formula_id, count, start_time, rest_time_list, get_times) = match req.r#type {
+        1 => {
+            let a = build
+                .ship_appoint_list
+                .iter_mut()
+                .find(|a| a.id == req.area_id)?;
+            let count = done(a, now);
+            if count == 0 {
+                return None;
+            }
+            a.start_time = a
+                .start_time
+                .saturating_add(a.cost_time_list[..count].iter().sum::<u32>());
+            a.cost_time_list.drain(..count);
+            let extra = count.min(a.times_extra.len());
+            a.times_extra.drain(..extra);
+            a.get_times += count as u32;
+            (
+                a.formula_id,
+                count as u32,
+                a.start_time,
+                a.cost_time_list.clone(),
+                count as u32,
+            )
+        }
+        2 => {
+            let i = build.award_list.iter().position(|a| a.id == req.area_id)?;
+            let a = build.award_list.remove(i);
+            (
+                a.formula_id,
+                a.formula_drop_list.first().map_or(a.main_num, |x| x.num),
+                0,
+                vec![],
+                a.formula_drop_list.first().map_or(0, |x| x.num),
+            )
+        }
+        _ => return None,
+    };
+    let area = build
+        .appoint_list
+        .iter_mut()
+        .find(|a| a.id == req.area_id)?;
+    if let Some(entry) = area.formula_list.iter_mut().find(|x| x.id == formula_id) {
+        entry.num += count;
+    } else {
+        area.formula_list.push(PbUseFormula {
+            id: formula_id,
+            num: count,
+        });
+    }
+    let f = c.formulas.get(&formula_id)?;
+    let points = f.pt_award.saturating_mul(count);
+    let private = s.island.private_data.as_mut()?;
+    private.season.pt = private.season.pt.saturating_add(points);
+    let drops = product(f, count, false);
+    grant(s, &drops)?;
+    Some(Sc21506 {
+        result: 0,
+        drop_list: drops,
+        get_times,
+        pt_award: points,
+        formula_id,
+        rest_time_list,
+        start_time,
+    })
+}
+pub(crate) fn collect_inner(
+    s: &mut Sc21201,
+    c: &IslandConfig,
+    now: u32,
+    req: &Cs21507,
+) -> Option<Sc21508> {
+    let slot = c.production_slots.get(&req.area_id)?;
+    if slot.place != req.build_id {
+        return None;
+    }
+    let f = c.formulas.get(slot.formula.first()?)?;
+    let build = s
+        .island
+        .public_data
+        .build_list
+        .iter_mut()
+        .find(|b| b.id == req.build_id)?;
+    let collect = build.build_collect.as_mut()?;
+    if collect.refresh_time <= now {
+        collect.get_num = 0;
+    }
+    let i = collect
+        .collect_list
+        .iter()
+        .position(|id| *id == req.area_id)?;
+    match req.r#type {
+        1 if i < collect
+            .collect_list
+            .len()
+            .saturating_sub(collect.get_num as usize) =>
+        {
+            if collect.get_num == 0 {
+                collect.refresh_time = now
+                    .saturating_add(c.number("mining_recovery_tim_new").unwrap_or(NODE_RECOVERY));
+            }
+            collect.get_num += 1;
+            let id = collect.collect_list.remove(i);
+            collect.collect_list.push(id);
+        }
+        2 => {
+            collect.collect_list.remove(i);
+        }
+        _ => return None,
+    }
+    let refresh_time = collect.refresh_time;
+    let drops = product(f, 1, true);
+    grant(s, &drops)?;
+    Some(Sc21508 {
+        result: 0,
+        refresh_time,
+        drop_list: drops,
+    })
+}
+fn plant_inner(s: &mut Sc21201, c: &IslandConfig, now: u32, req: &Cs21509) -> Option<Sc21510> {
+    let f = c.formulas.get(&req.formula_id)?;
+    if req.slot_list.is_empty() {
+        return None;
+    }
+    let build = s
+        .island
+        .public_data
+        .build_list
+        .iter_mut()
+        .find(|b| b.id == req.build_id)?;
+    for (i, id) in req.slot_list.iter().enumerate() {
+        let slot = c.production_slots.get(id)?;
+        if slot.place != req.build_id
+            || !slot.formula.contains(&req.formula_id)
+            || req.slot_list[..i].contains(id)
+            || !build.hand_list.iter().any(|a| a.id == *id && a.state == 0)
+        {
+            return None;
+        }
+    }
+    let items = &mut s.island.private_data.as_mut()?.item_list;
+    for [id, num] in &f.cost {
+        let item = items.iter_mut().find(|x| x.id == *id)?;
+        item.num = item
+            .num
+            .checked_sub(num.checked_mul(req.slot_list.len() as u32)?)?;
+    }
+    items.retain(|x| x.num > 0);
+    let duration = f.workload
+        / c.number("base_efficiency")
+            .unwrap_or(BASE_EFFICIENCY)
+            .max(1);
+    let mut hand_list = Vec::new();
+    for id in &req.slot_list {
+        let area = build.hand_list.iter_mut().find(|a| a.id == *id)?;
+        *area = PbIslandHandArea {
+            id: *id,
+            state: 1,
+            formula_id: req.formula_id,
+            start_time: now,
+            end_time: now.saturating_add(duration),
+        };
+        hand_list.push(area.clone());
+    }
+    Some(Sc21510 {
+        result: 0,
+        hand_list,
+    })
+}
+macro_rules! handler {
+    ($name:ident, $inner:ident, $req:ty, $resp:ident) => {
+        pub fn $name(ctx: &Ctx<'_>, commander: Commander, req: $req) -> Option<$resp> {
+            Some(
+                transaction(ctx, commander, |s, c, now| $inner(s, c, now, &req))?.unwrap_or_else(
+                    |_| $resp {
+                        result: 1,
+                        ..Default::default()
+                    },
+                ),
+            )
+        }
+    };
+}
+handler!(finish, finish_inner, Cs21503, Sc21504);
+handler!(award, award_inner, Cs21505, Sc21506);
+handler!(collect, collect_inner, Cs21507, Sc21508);
+handler!(plant, plant_inner, Cs21509, Sc21510);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use prost::Message;
+
+    #[test]
+    fn island_production_plant_collect_and_delegation_flow() {
+        let path = std::env::temp_dir().join(format!("shokaku-production-{}", std::process::id()));
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("island_production_slot.json"), r#"{"10":{"place":101,"formula":[101001]},"11":{"place":101,"formula":[101001]},"12":{"place":101,"formula":[101001]}}"#).unwrap();
+        std::fs::write(path.join("island_formula.json"), r#"{"101001":{"workload":1000,"stamina_cost":2,"production_limit":12,"cost":[[1,1]],"commission_cost":[[1,2]],"commission_product":[[2,10]],"drop_display":[[2,3]],"ship_exp":5,"pt_award":2}}"#).unwrap();
+        let c = IslandConfig::load(&path).unwrap();
+        let mut s = crate::island_snapshot::initial(7, None);
+        s.island.public_data.build_list.push(PbIslandBuild {
+            id: 101,
+            appoint_list: vec![PbIslandAppointArea {
+                id: 10,
+                ..Default::default()
+            }],
+            hand_list: vec![PbIslandHandArea {
+                id: 11,
+                ..Default::default()
+            }],
+            build_collect: Some(PbIslandBuildCollect {
+                collect_list: vec![12],
+                ..Default::default()
+            }),
+            ship_appoint_list: vec![PbIslandShipAppoint {
+                id: 10,
+                ship_id: 1,
+                formula_id: 101001,
+                max_times: 2,
+                start_time: 100,
+                cost_time_list: vec![100, 100],
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        s.island
+            .private_data
+            .as_mut()
+            .unwrap()
+            .item_list
+            .push(PbIslandItem { id: 1, num: 10 });
+        let planted = plant_inner(
+            &mut s,
+            &c,
+            100,
+            &Cs21509 {
+                build_id: 101,
+                slot_list: vec![11],
+                formula_id: 101001,
+            },
+        )
+        .unwrap();
+        assert_eq!(planted.hand_list[0].end_time, 200);
+        let collected = collect_inner(
+            &mut s,
+            &c,
+            100,
+            &Cs21507 {
+                r#type: 1,
+                build_id: 101,
+                area_id: 12,
+            },
+        )
+        .unwrap();
+        assert_eq!(collected.drop_list[0].number, 3);
+        let halfway = award_inner(
+            &mut s,
+            &c,
+            200,
+            &Cs21505 {
+                r#type: 1,
+                build_id: 101,
+                area_id: 10,
+            },
+        )
+        .unwrap();
+        assert_eq!(halfway.drop_list[0].number, 10);
+        assert_eq!(halfway.rest_time_list, vec![100]);
+        let ended = finish_inner(
+            &mut s,
+            &c,
+            300,
+            &Cs21503 {
+                build_id: 101,
+                area_id: 10,
+            },
+        )
+        .unwrap();
+        assert_eq!(ended.add_exp, 10);
+        assert_eq!(ended.award.len(), 1);
+        let final_award = award_inner(
+            &mut s,
+            &c,
+            300,
+            &Cs21505 {
+                r#type: 2,
+                build_id: 101,
+                area_id: 10,
+            },
+        )
+        .unwrap();
+        assert_eq!(final_award.drop_list[0].number, 10);
+        let saved = Sc21201::decode(s.encode_to_vec().as_slice()).unwrap();
+        let private = saved.island.private_data.unwrap();
+        assert_eq!(
+            private.item_list.iter().find(|x| x.id == 2).unwrap().num,
+            23
+        );
+        assert_eq!(private.season.pt, 4);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+}

@@ -17,7 +17,8 @@ fn routes_validate_and_persist_ship_changes() {
     };
     let path = std::path::PathBuf::from(path);
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
-    let (_server, state_path, _, _) = common::start(&path, &snapshot);
+    let (server, state_path, _, _) = common::start(&path, &snapshot);
+    drop(server);
     let state = PlayerState::load(
         &state_path,
         Region::Jp,
@@ -27,6 +28,7 @@ fn routes_validate_and_persist_ship_changes() {
     .unwrap();
     let clock = FixedClock(3_000_000);
     let ctx = Ctx {
+        grant: None,
         player_state: Some(&state),
         snapshot: Some(&snapshot),
         gamedata: None,

@@ -6,7 +6,7 @@ use std::io::{self, Cursor, ErrorKind, Read};
 use std::path::Path;
 
 const LIMIT: u64 = 4 * 1024 * 1024;
-const IDS: &[u16] = &[
+pub(super) const IDS: &[u16] = &[
     11000, 11003, 22300, 11015, 63315, 11752, 22001, 26120, 25001, 17001, 12024, 12001, 12010,
     12101, 12201, 63000, 63100, 64000, 13001, 13002, 13201, 16200, 33114, 13000, 14001, 14101,
     15001, 20001, 20101, 11200, 20201, 20202, 20203, 20204, 19001, 28000, 12031, 30001, 30101,
@@ -14,6 +14,7 @@ const IDS: &[u16] = &[
 ];
 
 pub struct Snapshot {
+    pub(super) region: Region,
     pub(super) id: u32,
     pub(super) frames: Vec<Frame>,
     pub(super) owned_ship_ids: BTreeSet<u32>,
@@ -32,13 +33,22 @@ fn value(payload: &[u8], tag: u32) -> Option<u64> {
 }
 
 impl Snapshot {
+    pub(crate) fn region(&self) -> Region {
+        self.region
+    }
+
+    pub fn frame(&self, packet_id: u16) -> Option<&Frame> {
+        self.frames
+            .iter()
+            .find(|frame| frame.packet_id == packet_id)
+    }
+
+    pub fn frames(&self) -> impl Iterator<Item = &Frame> {
+        self.frames.iter()
+    }
+
     pub fn load(path: impl AsRef<Path>, region: Region, id: u32) -> io::Result<Self> {
-        let expected_monday = match region {
-            Region::Jp => Some(1606057200u64),
-            Region::En => Some(1606114800u64),
-            Region::Cn => Some(1606060800u64),
-            Region::Kr | Region::Tw => None,
-        };
+        let expected_monday = u64::from(super::monday_reference(region));
         let mut bytes = Vec::new();
         File::open(path)?.take(LIMIT + 1).read_to_end(&mut bytes)?;
         if bytes.len() as u64 > LIMIT {
@@ -87,7 +97,9 @@ impl Snapshot {
                         .and_then(|value| u32::try_from(value).ok())
                         .filter(|value| *value != 0)
                         .ok_or_else(invalid)?;
-                    owned_ship_ids.insert(ship_id);
+                    if !owned_ship_ids.insert(ship_id) {
+                        return Err(invalid());
+                    }
                     ship_rename_info.insert(
                         ship_id,
                         crate::ship_rename::ShipRenameInfo {
@@ -106,8 +118,7 @@ impl Snapshot {
                 let monday = value(&frame.payload, 2)
                     .filter(|v| *v != 0 && *v <= u64::from(u32::MAX))
                     .ok_or_else(invalid)?;
-                if expected_monday.is_some_and(|expected| expected != monday) || monday > timestamp
-                {
+                if expected_monday != monday || monday > timestamp {
                     return Err(invalid());
                 }
                 ship_count = value(&frame.payload, 3);
@@ -121,6 +132,7 @@ impl Snapshot {
             return Err(invalid());
         }
         Ok(Self {
+            region,
             id,
             frames,
             owned_ship_ids,

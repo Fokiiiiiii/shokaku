@@ -1,5 +1,5 @@
 mod common;
-use common::{no_response, send};
+use common::{rejection_or_silence, send};
 use prost::Message;
 use shokaku::{
     login::{Region, snapshot::Snapshot},
@@ -35,12 +35,12 @@ fn ship_packets_require_auth_and_fields_and_persist_preference() {
     }
     .encode_to_vec();
     let preference = Cs12040 { ship_id, flag: 1 }.encode_to_vec();
-    no_response(&mut unauthenticated, 12022, &lock);
-    no_response(&mut unauthenticated, 12034, &rename);
-    no_response(&mut unauthenticated, 12040, &preference);
-    no_response(&mut unauthenticated, 12022, &[8, 1]);
-    no_response(&mut unauthenticated, 12034, &[8, 1]);
-    no_response(&mut unauthenticated, 12040, &[8, 1]);
+    rejection_or_silence(&mut unauthenticated, 12022, &lock);
+    rejection_or_silence(&mut unauthenticated, 12034, &rename);
+    rejection_or_silence(&mut unauthenticated, 12040, &preference);
+    rejection_or_silence(&mut unauthenticated, 12022, &[8, 1]);
+    rejection_or_silence(&mut unauthenticated, 12034, &[8, 1]);
+    rejection_or_silence(&mut unauthenticated, 12040, &[8, 1]);
 
     common::login(&mut authenticated);
 
@@ -49,7 +49,7 @@ fn ship_packets_require_auth_and_fields_and_persist_preference() {
         (12034, &[8, 1][..]),
         (12040, &[8, 1][..]),
     ] {
-        no_response(&mut authenticated, id, payload);
+        rejection_or_silence(&mut authenticated, id, payload);
     }
 
     for (id, payload) in [(12022, lock), (12034, rename), (12040, preference)] {

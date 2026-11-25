@@ -88,10 +88,20 @@ pub fn route(
     let state = ctx.player_state?;
     let snapshot = ctx.snapshot?;
     let owned = state.read(Some(commander.0), |doc| {
-        crate::login::roster::Roster::new(snapshot, doc)
-            .owned_ids()
-            .clone()
+        let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, doc);
+        if let Some(game_data) = ctx.gamedata
+            && roster
+                .ship(request.ship_id)
+                .and_then(|ship| game_data.ship(ship.template_id))
+                .is_some_and(|ship| ship.nationality == 107)
+        {
+            return Err(());
+        }
+        Ok(roster.owned_ids().clone())
     })?;
+    let Ok(owned) = owned else {
+        return Some(Sc12035 { result: 1 });
+    };
     let now = ctx.clock.unix_seconds();
     let result = state.write(Some(commander.0), |doc| {
         let saved = doc
@@ -99,14 +109,20 @@ pub fn route(
             .iter()
             .map(|(id, value)| (*id, value.rename_time))
             .collect();
-        evaluate(
-            request.ship_id,
-            &request.name,
-            &owned,
-            snapshot.ship_rename_info(),
-            &saved,
-            now,
-        )?;
+        let info = crate::login::roster::Roster::new(snapshot, ctx.grant, doc)
+            .ship(request.ship_id)
+            .map(|ship| {
+                (
+                    request.ship_id,
+                    ShipRenameInfo {
+                        proposed: ship.proposed,
+                        rename_time: ship.rename_time,
+                    },
+                )
+            })
+            .into_iter()
+            .collect();
+        evaluate(request.ship_id, &request.name, &owned, &info, &saved, now)?;
         doc.ship_names.insert(
             request.ship_id,
             crate::player::document::ShipProgress {

@@ -15,6 +15,7 @@ use std::{
 };
 
 pub struct PlayerState {
+    _lock: File,
     account_id: u32,
     store: Store<PlayerDocument>,
     operations: Mutex<()>,
@@ -57,6 +58,22 @@ impl PlayerState {
         _ship_rename_info: &BTreeMap<u32, crate::ship_rename::ShipRenameInfo>,
     ) -> io::Result<Self> {
         let path = path.as_ref();
+        let mut lock_path = path.as_os_str().to_os_string();
+        lock_path.push(".lock");
+        let lock = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)?;
+        lock.try_lock().map_err(|error| {
+            io::Error::new(
+                io::ErrorKind::WouldBlock,
+                format!(
+                    "player state {} is in use by another process: {error}",
+                    path.display()
+                ),
+            )
+        })?;
         let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid player state");
         let state_permissions = fs::metadata(path)?.permissions();
         let mut data = Vec::new();
@@ -75,9 +92,714 @@ impl PlayerState {
                 | (Some(Region::Kr), Region::Kr)
                 | (Some(Region::Tw), Region::Tw)
         );
+        if document.equipment_skin_deltas.len() > 10_000
+            || document
+                .equipment_skin_deltas
+                .iter()
+                .any(|(id, delta)| *id == 0 || delta.unsigned_abs() > 1_000_000)
+        {
+            return Err(invalid());
+        }
+        if document.equipment_inventory_deltas.len() > 10_000
+            || document
+                .equipment_inventory_deltas
+                .iter()
+                .any(|(id, delta)| *id == 0 || delta.unsigned_abs() > 1_000_000)
+        {
+            return Err(invalid());
+        }
+        if document
+            .account_creation
+            .as_ref()
+            .is_some_and(|s| !s.valid(region, profile.account_id))
+        {
+            return Err(invalid());
+        }
+        if document
+            .activity_boss_marks
+            .as_ref()
+            .is_some_and(|state| !state.valid())
+        {
+            return Err(invalid());
+        }
+        if document.attire.as_ref().is_some_and(|state| !state.valid())
+            || document
+                .city_rebuild
+                .as_ref()
+                .is_some_and(|state| !state.valid())
+            || document.cheater_marks.len() > crate::cheater_mark::MAX_MARKS
+            || document.cheater_marks.iter().any(|mark| mark.reason > 100)
+        {
+            return Err(invalid());
+        }
+        if document
+            .social_extra_packets
+            .as_ref()
+            .is_some_and(|state| !state.valid())
+        {
+            return Err(invalid());
+        }
+        if document.month_shop.as_ref().is_some_and(|s| !s.valid()) {
+            return Err(invalid());
+        }
+        if document.tasks.as_ref().is_some_and(|s| !s.valid()) {
+            return Err(invalid());
+        }
+        if document.academy.as_ref().is_some_and(|s| !s.valid())
+            || document.handbook.as_ref().is_some_and(|s| !s.valid())
+        {
+            return Err(invalid());
+        }
+        if document
+            .commander_manual
+            .as_ref()
+            .is_some_and(|s| !s.valid())
+        {
+            return Err(invalid());
+        }
+        if document
+            .activity_task_progress
+            .as_ref()
+            .is_some_and(|s| !s.valid())
+            || document
+                .event_packet_data
+                .as_ref()
+                .is_some_and(|s| !s.valid())
+        {
+            return Err(invalid());
+        }
+        if document.atelier.as_ref().is_some_and(|s| !s.valid()) {
+            return Err(invalid());
+        }
+        if document
+            .activity_permanent
+            .as_ref()
+            .is_some_and(|s| !s.valid())
+        {
+            return Err(invalid());
+        }
+        if document
+            .activity_permanent
+            .as_ref()
+            .is_some_and(|s| !s.valid())
+        {
+            return Err(invalid());
+        }
+        if document
+            .activity_permanent
+            .as_ref()
+            .is_some_and(|s| !s.valid())
+        {
+            return Err(invalid());
+        }
+        if document
+            .activity_permanent
+            .as_ref()
+            .is_some_and(|s| !s.valid())
+        {
+            return Err(invalid());
+        }
+        if document
+            .activity_permanent
+            .as_ref()
+            .is_some_and(|s| !s.valid())
+        {
+            return Err(invalid());
+        }
+        if document
+            .activity_permanent
+            .as_ref()
+            .is_some_and(|s| !s.valid())
+        {
+            return Err(invalid());
+        }
+        if document
+            .guild_info
+            .as_ref()
+            .is_some_and(|v| !guild::valid_info(v))
+        {
+            return Err(invalid());
+        }
+        if document.phantom_victories.len() > 65536
+            || document
+                .phantom_victories
+                .iter()
+                .any(|(&id, &count)| id == 0 || count > crate::ship_phantom::VICTORY_TARGET)
+        {
+            return Err(invalid());
+        }
+        if document.ship_shadows.len() > 65536
+            || document.ship_shadows.iter().any(|(&id, shadows)| {
+                id == 0
+                    || shadows.len() > 6
+                    || shadows.iter().any(|shadow| !(1..=6).contains(shadow))
+            })
+        {
+            return Err(invalid());
+        }
+        if document.ship_shadow_skins.len() > 65536
+            || document.ship_shadow_skins.iter().any(|(&id, skins)| {
+                id == 0 || skins.len() > 6 || skins.keys().any(|shadow| !(1..=6).contains(shadow))
+            })
+        {
+            return Err(invalid());
+        }
+        if document
+            .collected_build_slots
+            .as_ref()
+            .is_some_and(|slots| {
+                slots.len() > 100
+                    || slots.iter().any(|bytes| {
+                        bytes.len() > 256
+                            || crate::proto::Buildinfo::decode(bytes.as_slice()).is_err()
+                    })
+            })
+        {
+            return Err(invalid());
+        }
+        if document.regular_build_exchange_ships.len() > 256
+            || document
+                .regular_build_exchange_ships
+                .iter()
+                .any(|(&id, bytes)| {
+                    id == 0
+                        || bytes.is_empty()
+                        || bytes.len() > 16_384
+                        || !crate::proto::Shipinfo::decode(bytes.as_slice())
+                            .is_ok_and(|ship| ship.id == id)
+                })
+        {
+            return Err(invalid());
+        }
+        if document.support_shop.as_ref().is_some_and(|state| {
+            state.ships.len() > 256
+                || state.medal_purchases.len() > 256
+                || state.requisition_count > 999
+                || state.ships.iter().any(|(&id, bytes)| {
+                    id == 0
+                        || bytes.is_empty()
+                        || bytes.len() > 16_384
+                        || !crate::proto::Shipinfo::decode(bytes.as_slice())
+                            .is_ok_and(|ship| ship.id == id)
+                })
+        }) {
+            return Err(invalid());
+        }
+        if document.retired_ships.len() > 65536
+            || document.retired_ships.contains(&0)
+            || document
+                .ship_build_queue
+                .as_ref()
+                .is_some_and(|queue| !queue.valid())
+            || document
+                .ship_equipment_build
+                .as_ref()
+                .is_some_and(|state| !state.valid())
+        {
+            return Err(invalid());
+        }
+        if document.oath_groups.len() > 65536
+            || document.oath_groups.contains(&0)
+            || document.ship_oaths.len() > 65536
+            || document
+                .ship_oaths
+                .iter()
+                .any(|(&id, &time)| id == 0 || time == 0)
+        {
+            return Err(invalid());
+        }
+        if document.tutorial.as_ref().is_some_and(|s| !s.valid()) {
+            return Err(invalid());
+        }
+        if document
+            .activity_extra
+            .as_ref()
+            .is_some_and(|state| !crate::activity_extra_packets::valid_state(state))
+        {
+            return Err(invalid());
+        }
+        if !crate::ship_equipment_upgrade::valid(&document.ship_equipment_upgrades) {
+            return Err(invalid());
+        }
+        if !crate::ship_packets::valid_state(
+            &document.ship_equipment,
+            &document.retired_ships,
+            &document.ship_builds,
+        ) {
+            return Err(invalid());
+        }
+        if !crate::ship_development::valid_state(&document.ship_development)
+            || document.ship_max_level_updates.len() > 65_536
+            || document
+                .ship_max_level_updates
+                .iter()
+                .any(|(&ship_id, &level)| ship_id == 0 || !(100..=125).contains(&level))
+            || document.ship_build_updates.len() > 20
+            || document
+                .ship_build_updates
+                .iter()
+                .any(|(position, _)| *position == 0)
+        {
+            return Err(invalid());
+        }
+        if document.equipment.as_ref().is_some_and(|s| !s.valid()) {
+            return Err(invalid());
+        }
+        if document.spweapons.as_ref().is_some_and(|s| !s.valid()) {
+            return Err(invalid());
+        }
+        if document.guide_progress.as_ref().is_some_and(|s| !s.valid()) {
+            return Err(invalid());
+        }
+        if document.main_tutorial.as_ref().is_some_and(|s| !s.valid()) {
+            return Err(invalid());
+        }
+        if document.main_profile.as_ref().is_some_and(|s| !s.valid()) {
+            return Err(invalid());
+        }
+        if document
+            .mail_storage_level
+            .is_some_and(|level| level == 0 || level > 1000)
+        {
+            return Err(invalid());
+        }
+        if document.mailbox.as_ref().is_some_and(|m| !m.valid()) {
+            return Err(invalid());
+        }
+        if document
+            .ship_collection
+            .as_ref()
+            .is_some_and(|state| !state.valid())
+        {
+            return Err(invalid());
+        }
+        if document
+            .p17_social
+            .as_ref()
+            .is_some_and(|state| !state.valid())
+        {
+            return Err(invalid());
+        }
+        if document
+            .compensation
+            .as_ref()
+            .is_some_and(|state| !state.valid())
+        {
+            return Err(invalid());
+        }
+        if document.theme_lists.as_ref().is_some_and(|s| !s.valid()) {
+            return Err(invalid());
+        }
+        if document.theme_reports.as_ref().is_some_and(|s| !s.valid()) {
+            return Err(invalid());
+        }
+        if document.backyard.as_ref().is_some_and(|s| !s.valid()) {
+            return Err(invalid());
+        }
+        if document.backyard_pop.as_ref().is_some_and(|s| !s.valid()) {
+            return Err(invalid());
+        }
+        if document
+            .guild_requests
+            .as_ref()
+            .is_some_and(|state| !state.valid())
+        {
+            return Err(invalid());
+        }
+        if document
+            .guild_logistics
+            .as_ref()
+            .is_some_and(|state| !state.valid())
+        {
+            return Err(invalid());
+        }
+        if document
+            .guild_weekly_technology
+            .as_ref()
+            .is_some_and(|state| !state.valid())
+        {
+            return Err(invalid());
+        }
+        if document
+            .technology_research
+            .as_ref()
+            .is_some_and(|state| !state.valid())
+        {
+            return Err(invalid());
+        }
+        if document
+            .fleet_technology
+            .as_ref()
+            .is_some_and(|state| !state.valid())
+        {
+            return Err(invalid());
+        }
+        if document
+            .fleet_technology_attr_additions
+            .as_ref()
+            .is_some_and(|values| {
+                !crate::fleet_technology::FleetTechnologyAttrAddition::valid_list(values)
+            })
+        {
+            return Err(invalid());
+        }
+        if document.meta_ship_repairs.len() > 300
+            || document.meta_ship_repairs.iter().any(|(ship_id, repairs)| {
+                *ship_id == 0
+                    || repairs.len() > 100
+                    || repairs.contains(&0)
+                    || repairs.iter().collect::<BTreeSet<_>>().len() != repairs.len()
+            })
+        {
+            return Err(invalid());
+        }
+        if document.meta_ship_updates.len() > 300
+            || document
+                .meta_ship_updates
+                .iter()
+                .any(|(ship_id, bytes)| *ship_id == 0 || bytes.is_empty() || bytes.len() > 16_384)
+            || document.meta_tactics.len() > 300
+            || document
+                .meta_tactics
+                .iter()
+                .any(|(ship_id, tactics)| *ship_id == 0 || !tactics.valid())
+        {
+            return Err(invalid());
+        }
+        if document.skill_academy.as_ref().is_some_and(|state| {
+            state.lessons.len() > 4
+                || state.lessons.iter().any(|(&room, lesson)| {
+                    !(1..=4).contains(&room)
+                        || lesson.ship_id == 0
+                        || lesson.skill_id == 0
+                        || lesson.item_id == 0
+                        || lesson.finish_time <= lesson.start_time
+                })
+        }) {
+            return Err(invalid());
+        }
+        if document
+            .academy
+            .as_ref()
+            .is_some_and(|state| !state.valid())
+        {
+            return Err(invalid());
+        }
+        if document.friend_social.as_ref().is_some_and(|s| !s.valid()) {
+            return Err(invalid());
+        }
+        if document
+            .social_messages
+            .as_ref()
+            .is_some_and(|s| !s.valid())
+        {
+            return Err(invalid());
+        }
+        if document
+            .battle_packets
+            .as_ref()
+            .is_some_and(|state| !state.valid())
+        {
+            return Err(invalid());
+        }
+        if document
+            .instagram_chat
+            .as_ref()
+            .is_some_and(|chat| !chat.valid())
+        {
+            return Err(invalid());
+        }
+        if document
+            .secondary_password
+            .as_ref()
+            .is_some_and(|state| !state.valid())
+        {
+            return Err(invalid());
+        }
+        if document.reflux.as_ref().is_some_and(|state| !state.valid()) {
+            return Err(invalid());
+        }
+        if document.guild.as_ref().is_some_and(|guild| !guild.valid())
+            || document
+                .guild_shop
+                .as_ref()
+                .is_some_and(|shop| !shop.valid())
+            || (document.guild.is_some()
+                && !matches!(document.guild_membership, Membership::Joined))
+            || document
+                .guild_member_actions
+                .as_ref()
+                .is_some_and(|actions| !actions.valid())
+        {
+            return Err(invalid());
+        }
+        if document
+            .instagram_posts
+            .as_ref()
+            .is_some_and(|posts| !posts.valid())
+        {
+            return Err(invalid());
+        }
+        if document.playroom.as_ref().is_some_and(|room| !room.valid()) {
+            return Err(invalid());
+        }
+        if document
+            .new_server_shop
+            .as_ref()
+            .is_some_and(|state| !state.valid())
+        {
+            return Err(invalid());
+        }
+        if document
+            .playroom_actions
+            .as_ref()
+            .is_some_and(|state| !state.valid())
+        {
+            return Err(invalid());
+        }
+        if document
+            .cheater_tavern
+            .as_ref()
+            .is_some_and(|state| !state.valid())
+        {
+            return Err(invalid());
+        }
+        if document
+            .auction_game
+            .as_ref()
+            .is_some_and(|state| !state.valid())
+        {
+            return Err(invalid());
+        }
+        if document
+            .auction_game_economy
+            .as_ref()
+            .is_some_and(|state| !state.valid())
+        {
+            return Err(invalid());
+        }
+        if document
+            .auction_game_social
+            .as_ref()
+            .is_some_and(|state| !state.valid())
+        {
+            return Err(invalid());
+        }
+        if document
+            .ship_social
+            .as_ref()
+            .is_some_and(|state| !state.valid())
+        {
+            return Err(invalid());
+        }
+        if document
+            .challenge2
+            .as_ref()
+            .is_some_and(|state| !state.valid())
+        {
+            return Err(invalid());
+        }
+        if document
+            .limit_challenge
+            .as_ref()
+            .is_some_and(|state| !state.valid())
+        {
+            return Err(invalid());
+        }
+        if document
+            .educate
+            .as_ref()
+            .is_some_and(|data| !crate::challenge_requests::valid_educate_state(data))
+        {
+            return Err(invalid());
+        }
+        if document
+            .love_letter
+            .as_ref()
+            .is_some_and(|state| !state.valid())
+        {
+            return Err(invalid());
+        }
+        if document
+            .appreciation_version
+            .as_ref()
+            .is_some_and(|v| !crate::appreciation_version::valid(v))
+        {
+            return Err(invalid());
+        }
+        if document.appreciation.as_ref().is_some_and(|s| !s.valid()) {
+            return Err(invalid());
+        }
+        if document.manga.as_ref().is_some_and(|m| !m.valid()) {
+            return Err(invalid());
+        }
+        if document.new_educate.as_ref().is_some_and(|s| !s.valid()) {
+            return Err(invalid());
+        }
+        if document.world.as_ref().is_some_and(|s| !s.valid()) {
+            return Err(invalid());
+        }
+        if document
+            .world_boss
+            .as_ref()
+            .is_some_and(|state| !state.valid())
+        {
+            return Err(invalid());
+        }
+        if document
+            .mini_game_shop
+            .as_ref()
+            .is_some_and(|state| !state.valid())
+            || document
+                .island_nodes
+                .as_ref()
+                .is_some_and(|state| !state.valid())
+        {
+            return Err(invalid());
+        }
+        if document
+            .world_meta
+            .as_ref()
+            .is_some_and(|state| !state.valid())
+        {
+            return Err(invalid());
+        }
+        if document
+            .coloring
+            .as_ref()
+            .is_some_and(|state| !crate::coloring_packets::valid(state))
+        {
+            return Err(invalid());
+        }
+        if document
+            .game_room_month
+            .is_some_and(|month| !(23640..=25283).contains(&month))
+        {
+            return Err(invalid());
+        }
+        if document.game_room_coin_week.is_some_and(|week| week > 7102) {
+            return Err(invalid());
+        }
+        if document
+            .charge_state
+            .as_ref()
+            .is_some_and(|state| !state.valid())
+        {
+            return Err(invalid());
+        }
+        if document
+            .island
+            .as_ref()
+            .is_some_and(|state| !state.valid(document.commander_id))
+        {
+            return Err(invalid());
+        }
+        if document
+            .island_card_picture
+            .as_ref()
+            .is_some_and(|s| s.len() > 1024)
+        {
+            return Err(invalid());
+        }
+        if document
+            .island_card_social
+            .as_ref()
+            .is_some_and(|s| !s.valid())
+        {
+            return Err(invalid());
+        }
+        if document.island_themes.as_ref().is_some_and(|s| !s.valid()) {
+            return Err(invalid());
+        }
+        if document
+            .island_presence
+            .as_ref()
+            .is_some_and(|state| !state.valid())
+        {
+            return Err(invalid());
+        }
+        if document
+            .island_wild
+            .as_ref()
+            .is_some_and(|state| !state.valid())
+        {
+            return Err(invalid());
+        }
+        if document.island_shop_seasons.len() > 1024
+            || document
+                .island_shop_seasons
+                .iter()
+                .any(|(id, season)| *id == 0 || *season == 0)
+        {
+            return Err(invalid());
+        }
+        if !crate::player::commission_started::valid(&document.commission_starts) {
+            return Err(invalid());
+        }
+        if !crate::chapter_auto_run::valid(document.chapter_auto_run.as_ref())
+            || document.commission_finished.len() > 4096
+            || document.commission_finished.contains(&0)
+            || document.commission_offers.len() > 256
+            || document.commission_offers.iter().any(|(id, bytes)| {
+                *id == 0
+                    || crate::proto::Collectioninfo::decode(bytes.as_slice())
+                        .map_or(true, |offer| offer.id != *id)
+            })
+        {
+            return Err(invalid());
+        }
+        if document.commission_cancellations.len() > 1024
+            || document.commission_cancellations.contains(&0)
+            || document.commission_runs.len() > 4096
+            || document
+                .commission_runs
+                .iter()
+                .any(|(id, run)| *id == 0 || run.ship_ids.len() > 6)
+        {
+            return Err(invalid());
+        }
         if !matches_region
+            || document.cryptolalia_unlocked.len() > 4096
+            || document.cryptolalia_unlocked.contains(&0)
+            || document.collection_awards.len() > 65_536
+            || document
+                .collection_awards
+                .iter()
+                .any(|(&id, &index)| id == 0 || index > 1024)
+            || document.ship_discussions.len() > 65_536
+            || document.ship_discussions.iter().any(|(&group, entries)| {
+                group == 0
+                    || entries.len() > 1000
+                    || entries.iter().any(|entry| {
+                        entry.id == 0
+                            || entry.context.trim().is_empty()
+                            || entry.context.chars().count()
+                                > crate::ship_collection::MAX_COMMENT_CHARS
+                    })
+            })
+            || document
+                .ship_evaluation
+                .as_ref()
+                .is_some_and(|state| !state.valid())
+            || document
+                .mini_games
+                .as_ref()
+                .is_some_and(|state| !crate::mini_game::valid_state(state))
             || document.account_id != profile.account_id
             || document.commander_id != profile.commander_id
+            || document
+                .meowfficer_economy
+                .as_ref()
+                .is_some_and(|state| state.purchase.count > 15)
+            || document
+                .meowfficer
+                .as_ref()
+                .is_some_and(|state| !crate::meowfficer::validate(state))
+            || document
+                .dorm3d
+                .as_ref()
+                .is_some_and(|state| !crate::dorm3d::valid_state(state))
+            || !crate::dorm3d_events::valid_state(&document.dorm3d_events)
         {
             return Err(invalid());
         }
@@ -104,6 +826,7 @@ impl PlayerState {
             document.fleet_groups = snapshot_fleet_groups.map(|groups| groups.to_vec());
         }
         Ok(Self {
+            _lock: lock,
             account_id: document.account_id,
             store: Store::open(path, document, state_permissions),
             operations: Mutex::new(()),
@@ -193,7 +916,14 @@ impl PlayerState {
                     .is_ok()
             }),
             60_037 => {
-                let membership = match self.store.read(|p| p.guild_membership) {
+                if let Some(guild) = self.store.read(|p| p.guild.clone()) {
+                    return guild::handle_created(frame, &guild);
+                }
+
+                let (membership, info) = self
+                    .store
+                    .read(|p| (p.guild_membership, p.guild_info.clone()));
+                let membership = match membership {
                     Membership::NotJoined => guild::GuildMembership::NotJoined,
                     Membership::Joined => guild::GuildMembership::Joined,
                     Membership::Unknown => guild::GuildMembership::Unknown,
@@ -202,6 +932,7 @@ impl PlayerState {
                     frame,
                     guild::CommanderAuthentication::Authenticated,
                     membership,
+                    info.as_deref(),
                 )
             }
             _ => None,
@@ -209,13 +940,36 @@ impl PlayerState {
     }
 
     pub fn respond_fleet(&self, frame: &Frame, authenticated: Option<u32>) -> Option<Vec<u8>> {
+        self.respond_fleet_with_created_snapshot(frame, authenticated, None, None)
+    }
+
+    pub fn respond_fleet_with_created_snapshot(
+        &self,
+        frame: &Frame,
+        authenticated: Option<u32>,
+        snapshot: Option<&crate::login::snapshot::Snapshot>,
+        grant: Option<&crate::ship_grant::GrantPlan>,
+    ) -> Option<Vec<u8>> {
         if authenticated != Some(self.account_id) {
             return None;
         }
         let _guard = self.operations.lock().ok()?;
-        let groups = self
-            .store
-            .read(|p| p.fleet_groups.clone().unwrap_or_default());
+        let (groups, owned) = self.store.read(|p| {
+            let groups = p
+                .fleet_groups
+                .clone()
+                .or_else(|| snapshot.and_then(|s| s.fleet_groups()))
+                .unwrap_or_default();
+            let owned = snapshot.map_or_else(
+                || self.owned_ship_ids.clone(),
+                |s| {
+                    crate::login::roster::Roster::new(s, grant, p)
+                        .owned_ids()
+                        .clone()
+                },
+            );
+            (groups, owned)
+        });
         let persist = |groups| {
             self.store
                 .write(|updated| {
@@ -225,7 +979,7 @@ impl PlayerState {
                 .is_ok()
         };
         match frame.packet_id {
-            12102 => crate::fleet::update(frame, &groups, &self.owned_ship_ids, persist),
+            12102 => crate::fleet::update(frame, &groups, &owned, persist),
             12104 => crate::fleet::rename(frame, &groups, persist),
             _ => None,
         }
@@ -284,6 +1038,151 @@ mod tests {
     }
 
     #[test]
+    fn created_account_fleet_persists_and_projects() {
+        use crate::login::{
+            new_account::{NewAccount, generate_created_without_data},
+            projection,
+        };
+        use crate::protocol::read_frame;
+        use shokaku_core::proto::{Sc12001, Sc12101};
+
+        let snapshot = generate_created_without_data(
+            NewAccount {
+                name: "Player".into(),
+                ship_id: 301051,
+                account_id: 190001,
+                now: 1_700_000_000,
+            },
+            Region::Jp,
+        )
+        .unwrap();
+        let ships = Sc12001::decode(snapshot.payload(12001).unwrap())
+            .unwrap()
+            .shiplist;
+        assert_eq!(
+            ships
+                .iter()
+                .map(|s| (s.id, s.template_id))
+                .collect::<Vec<_>>(),
+            vec![(1, 301051), (2, 106011), (3, 307054)]
+        );
+        let path = path();
+        std::fs::write(&path, STATE).unwrap();
+        let state = PlayerState::load(&path, Region::Jp, profile(), &BTreeSet::new()).unwrap();
+        let request = |payload| Frame {
+            marker: 0,
+            packet_id: 12102,
+            packet_index: 1,
+            payload,
+        };
+        let response = state
+            .respond_fleet_with_created_snapshot(
+                &request(vec![8, 1, 16, 1, 16, 2]),
+                Some(190001),
+                Some(&snapshot),
+                None,
+            )
+            .unwrap();
+        assert!(crate::fleet::successful(
+            &read_frame(&mut response.as_slice()).unwrap().unwrap()
+        ));
+        let rename = Frame {
+            marker: 0,
+            packet_id: 12104,
+            packet_index: 1,
+            payload: vec![8, 1, 18, 4, b'T', b'e', b's', b't'],
+        };
+        let response = state
+            .respond_fleet_with_created_snapshot(&rename, Some(190001), Some(&snapshot), None)
+            .unwrap();
+        assert!(crate::fleet::successful(
+            &read_frame(&mut response.as_slice()).unwrap().unwrap()
+        ));
+        let response = state
+            .respond_fleet_with_created_snapshot(
+                &request(vec![8, 1, 16, 99]),
+                Some(190001),
+                Some(&snapshot),
+                None,
+            )
+            .unwrap();
+        assert!(!crate::fleet::successful(
+            &read_frame(&mut response.as_slice()).unwrap().unwrap()
+        ));
+        let mut built = ships[0].clone();
+        built.id = 4;
+        assert!(
+            state
+                .write(Some(190001), |doc| {
+                    doc.regular_build_exchange_ships
+                        .insert(4, built.encode_to_vec());
+                    Ok::<_, ()>(())
+                })
+                .unwrap()
+                .is_ok()
+        );
+        let response = state
+            .respond_fleet_with_created_snapshot(
+                &request(vec![8, 2, 16, 4, 16, 3]),
+                Some(190001),
+                Some(&snapshot),
+                None,
+            )
+            .unwrap();
+        assert!(crate::fleet::successful(
+            &read_frame(&mut response.as_slice()).unwrap().unwrap()
+        ));
+        drop(state);
+        let state = PlayerState::load(&path, Region::Jp, profile(), &BTreeSet::new()).unwrap();
+        let login = Frame {
+            marker: 0,
+            packet_id: 11001,
+            packet_index: 2,
+            payload: vec![8, 0],
+        };
+        let output = state
+            .read(Some(190001), |doc| {
+                projection::project(&snapshot, 190001, &login, doc, 1_700_000_000)
+            })
+            .unwrap()
+            .unwrap();
+        let mut input = output.as_slice();
+        let mut groups = None;
+        while let Some(frame) = read_frame(&mut input).unwrap() {
+            if frame.packet_id == 12101 {
+                groups = Some(
+                    Sc12101::decode(frame.payload.as_slice())
+                        .unwrap()
+                        .group_list,
+                );
+            }
+        }
+        let groups = groups.unwrap();
+        assert_eq!(
+            groups.iter().find(|g| g.id == 1).unwrap().ship_list,
+            vec![1, 2]
+        );
+        assert_eq!(groups.iter().find(|g| g.id == 1).unwrap().name, "Test");
+        assert_eq!(
+            groups.iter().map(|g| g.id).collect::<Vec<_>>(),
+            vec![1, 2, 11, 12]
+        );
+        drop(state);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn state_lock_prevents_concurrent_open_and_releases_on_drop() {
+        let path = path();
+        std::fs::write(&path, STATE).unwrap();
+        let owned = BTreeSet::new();
+        let first = PlayerState::load(&path, Region::Jp, profile(), &owned).unwrap();
+        assert!(PlayerState::load(&path, Region::Jp, profile(), &owned).is_err());
+        drop(first);
+        assert!(PlayerState::load(&path, Region::Jp, profile(), &owned).is_ok());
+    }
+
+    #[test]
     fn identity_and_go_wire() {
         let mut missing: serde_json::Value = serde_json::from_str(STATE).unwrap();
         missing.as_object_mut().unwrap().remove("guild_membership");
@@ -325,7 +1224,7 @@ mod tests {
             (
                 60037,
                 &[
-                    0, 53, 0, 234, 96, 171, 205, 10, 46, 10, 22, 8, 0, 16, 0, 24, 0, 34, 0, 40, 0,
+                    0, 53, 0, 234, 96, 171, 205, 10, 46, 10, 22, 8, 0, 16, 1, 24, 1, 34, 0, 40, 1,
                     50, 0, 58, 0, 64, 0, 72, 0, 80, 0, 88, 0, 34, 20, 8, 0, 18, 6, 8, 0, 16, 0, 24,
                     0, 24, 0, 40, 0, 48, 0, 56, 0, 64, 0,
                 ][..],
@@ -663,6 +1562,31 @@ mod tests {
             BTreeMap::from([(1, false), (2, true)])
         );
         drop(reloaded);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn rejects_overlarge_meowfficer_state_on_load() {
+        let path = path();
+        let mut document: serde_json::Value = serde_json::from_str(STATE).unwrap();
+        let commanders: serde_json::Map<String, serde_json::Value> = (1..=101)
+            .map(|id| {
+                (
+                    id.to_string(),
+                    serde_json::json!({ "template_id": 1, "level": 1, "exp": 0, "is_locked": 0,
+                        "ability": [], "ability_origin": [], "ability_time": 0, "skill": [],
+                        "used_pt": 0, "name": "", "rename_time": 0,
+                        "home_clean_time": null, "home_play_time": null, "home_feed_time": null }),
+                )
+            })
+            .collect();
+        document["meowfficer"] = serde_json::json!({ "commanders": commanders });
+        std::fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+        let error = match PlayerState::load(&path, Region::Jp, profile(), &owned()) {
+            Ok(_) => panic!("oversized state was accepted"),
+            Err(error) => error,
+        };
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         std::fs::remove_file(path).unwrap();
     }
 }

@@ -5,6 +5,7 @@ use crate::{
     player::document::PlayerDocument,
     protocol::{Frame, encode_frame},
 };
+use prost::Message;
 use shokaku_core::wire::{WireField, WireMessage, WireValue};
 
 pub fn project(
@@ -14,6 +15,108 @@ pub fn project(
     doc: &PlayerDocument,
     now: u32,
 ) -> Option<Vec<u8>> {
+    project_with_grant(snapshot, id, frame, doc, now, None)
+}
+
+fn collection_awards(
+    payload: &[u8],
+    awards: &std::collections::BTreeMap<u32, u32>,
+) -> Option<Vec<u8>> {
+    if awards.is_empty() {
+        return Some(payload.to_vec());
+    }
+    let mut message = WireMessage::parse(payload)?;
+    let mut combined = std::collections::BTreeMap::<u32, Vec<u32>>::new();
+    for field in message.fields.iter().filter(|field| field.tag == 4) {
+        let WireValue::LengthDelimited(bytes) = &field.value else {
+            continue;
+        };
+        let Some(info) = WireMessage::parse(bytes) else {
+            continue;
+        };
+        let Some(id) = info
+            .last_varint(1)
+            .and_then(|value| u32::try_from(value).ok())
+        else {
+            continue;
+        };
+        let indexes = info
+            .fields
+            .iter()
+            .filter(|field| field.tag == 2)
+            .filter_map(|field| match field.value {
+                WireValue::Varint(value) => u32::try_from(value).ok(),
+                _ => None,
+            });
+        combined.entry(id).or_default().extend(indexes);
+    }
+    for (id, index) in awards {
+        let indexes = combined.entry(*id).or_default();
+        if !indexes.contains(index) {
+            indexes.push(*index);
+        }
+        indexes.sort_unstable();
+    }
+    message.fields.retain(|field| field.tag != 4);
+    for (id, indexes) in combined {
+        let mut award = WireMessage::default();
+        award.set_varint(1, u64::from(id));
+        for index in indexes {
+            award.fields.push(WireField {
+                tag: 2,
+                value: WireValue::Varint(u64::from(index)),
+            });
+        }
+        message.fields.push(WireField {
+            tag: 4,
+            value: WireValue::LengthDelimited(award.encode()),
+        });
+    }
+    Some(message.encode())
+}
+
+pub fn project_with_grant(
+    snapshot: &Snapshot,
+    id: u32,
+    frame: &Frame,
+    doc: &PlayerDocument,
+    now: u32,
+    grant: Option<&crate::ship_grant::GrantPlan>,
+) -> Option<Vec<u8>> {
+    project_with_rules(
+        snapshot,
+        id,
+        frame,
+        doc,
+        now,
+        grant,
+        &crate::player_rename::RenameRules::default(),
+    )
+}
+
+pub fn project_with_rules(
+    snapshot: &Snapshot,
+    id: u32,
+    frame: &Frame,
+    doc: &PlayerDocument,
+    now: u32,
+    grant: Option<&crate::ship_grant::GrantPlan>,
+    rules: &crate::player_rename::RenameRules,
+) -> Option<Vec<u8>> {
+    project_with_data(snapshot, id, frame, doc, now, grant, rules, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn project_with_data(
+    snapshot: &Snapshot,
+    id: u32,
+    frame: &Frame,
+    doc: &PlayerDocument,
+    now: u32,
+    grant: Option<&crate::ship_grant::GrantPlan>,
+    rules: &crate::player_rename::RenameRules,
+    data: Option<&crate::gamedata::GameData>,
+) -> Option<Vec<u8>> {
     if snapshot.id != id
         || frame.packet_id != 11001
         || frame.marker != 0
@@ -21,7 +124,7 @@ pub fn project(
     {
         return None;
     }
-    let roster = Roster::new(snapshot, doc);
+    let roster = Roster::new(snapshot, grant, doc);
     let inventory = if let Some(ledger) = &doc.inventory {
         if ledger.deltas.is_empty() {
             None
@@ -41,23 +144,736 @@ pub fn project(
     } else {
         None
     };
+    let grant_frames = if let Some(plan) = grant {
+        use prost::Message;
+        use shokaku_core::proto::Sc12001;
+        let mut records = Vec::new();
+        for ship in &plan.ships {
+            let payload = Sc12001 {
+                shiplist: vec![ship.clone()],
+            }
+            .encode_to_vec();
+            let projected = ships(&payload, &roster)?;
+            let decoded = Sc12001::decode(projected.as_slice()).ok()?;
+            records.push(decoded.shiplist.into_iter().next()?);
+        }
+        for (ship_id, bytes) in &doc.meta_ship_updates {
+            if !snapshot.owned_ship_ids().contains(ship_id)
+                && !records.iter().any(|ship| ship.id == *ship_id)
+            {
+                records.push(crate::proto::Shipinfo::decode(bytes.as_slice()).ok()?);
+            }
+        }
+        for (&ship_id, bytes) in &doc.regular_build_exchange_ships {
+            if roster.is_retired(ship_id) {
+                continue;
+            }
+            records.push(crate::proto::Shipinfo::decode(bytes.as_slice()).ok()?);
+        }
+        if let Some(support_shop) = &doc.support_shop {
+            for bytes in support_shop.ships.values() {
+                records.push(crate::proto::Shipinfo::decode(bytes.as_slice()).ok()?);
+            }
+        }
+        Some(plan.ship_frames_for(&records).ok()?)
+    } else {
+        None
+    };
     let mut output = Vec::new();
+    let mut blueprint_ship_added = false;
     for original in &snapshot.frames {
+        if let Some(frames) = &grant_frames {
+            if original.packet_id == 12001 {
+                output.extend(encode_frame(12001, frame.packet_index, &frames.first)?);
+                for payload in &frames.rest {
+                    output.extend(encode_frame(12010, frame.packet_index, payload)?);
+                }
+                continue;
+            }
+            if original.packet_id == 12010 {
+                continue;
+            }
+        }
         let mut payload = original.payload.clone();
+        if original.packet_id == 16200
+            && let Some(state) = &doc.month_shop
+        {
+            payload = crate::shop_misc::project_month_shop(&payload, state, now, &doc.region)?;
+        }
+        if original.packet_id == 11200
+            && let Some(state) = &doc.activity_permanent
+        {
+            let mut permanent = crate::proto::Sc11200::decode(payload.as_slice()).ok()?;
+            for (&id, bytes) in &state.fleets {
+                if let Some(current) = permanent.activity_list.iter_mut().find(|row| row.id == id)
+                    && let Ok(saved) = crate::proto::Activityinfo::decode(bytes.as_slice())
+                {
+                    current.group_list = saved.group_list;
+                }
+            }
+            for &id in &state.running {
+                let mut info = state
+                    .fleets
+                    .get(&id)
+                    .and_then(|bytes| crate::proto::Activityinfo::decode(bytes.as_slice()).ok())
+                    .unwrap_or(crate::proto::Activityinfo {
+                        id,
+                        stop_time: 0,
+                        ..Default::default()
+                    });
+                info.id = id;
+                if let Some(current) = permanent.activity_list.iter_mut().find(|row| row.id == id) {
+                    *current = info;
+                } else {
+                    permanent.activity_list.push(info);
+                }
+            }
+            for (&id, bytes) in &state.rerun_activities {
+                let Ok(mut info) = crate::proto::Activityinfo::decode(bytes.as_slice()) else {
+                    continue;
+                };
+                if info.stop_time != 0 && info.stop_time <= now {
+                    continue;
+                }
+                if let Some(saved) = state
+                    .fleets
+                    .get(&id)
+                    .and_then(|bytes| crate::proto::Activityinfo::decode(bytes.as_slice()).ok())
+                {
+                    info.group_list = saved.group_list;
+                }
+                if let Some(current) = permanent.activity_list.iter_mut().find(|row| row.id == id) {
+                    *current = info;
+                } else {
+                    permanent.activity_list.push(info);
+                }
+            }
+            payload = permanent.encode_to_vec();
+        }
+        if original.packet_id == 11210
+            && let Some(state) = &doc.activity_permanent
+        {
+            let mut permanent = crate::proto::Sc11210::decode(payload.as_slice()).ok()?;
+            permanent.permanent_activity = state.finished.iter().copied().collect();
+            permanent.permanent_now = state.running.iter().copied().collect();
+            permanent.progress = state
+                .progress
+                .iter()
+                .map(|(&key, &value)| crate::proto::Kvdata { key, value })
+                .collect();
+            payload = permanent.encode_to_vec();
+        }
+        if original.packet_id == 22001
+            && let Some(academy) = &doc.skill_academy
+        {
+            let mut packet = crate::proto::Sc22001::decode(payload.as_slice()).ok()?;
+            packet.skill_class_list = academy
+                .lessons
+                .iter()
+                .map(|(&room_id, lesson)| crate::proto::SkillClass {
+                    room_id,
+                    ship_id: lesson.ship_id,
+                    start_time: lesson.start_time,
+                    finish_time: lesson.finish_time,
+                    skill_pos: lesson.skill_id,
+                    exp: lesson.exp,
+                })
+                .collect();
+            let region = crate::login::Region::parse(&doc.region)?;
+            let day = crate::skill_academy::server_day(now, region);
+            packet.daily_finish_buff_cnt = if academy.quick_finish_day == day {
+                academy.quick_finishes
+            } else {
+                0
+            };
+            payload = packet.encode_to_vec();
+        }
+        if original.packet_id == 22300 && doc.commander_manual.is_some() {
+            payload = crate::commander_manual::project(&payload, doc)?;
+        }
+        if original.packet_id == 11213
+            && let Some(state) = &doc.activity_permanent
+        {
+            let mut rerun = crate::proto::Sc11213::decode(payload.as_slice()).ok()?;
+            rerun.activity_re_timer_id = state.rerun_timer_id;
+            rerun.activity_re_id = state.rerun_activity_id;
+            rerun.finish_re_id = state.rerun_finished.iter().copied().collect();
+            payload = rerun.encode_to_vec();
+        }
+        if original.packet_id == 14001 && !doc.equipment_inventory_deltas.is_empty() {
+            let mut equipment = crate::proto::Sc14001::decode(payload.as_slice()).ok()?;
+            for (&id, &delta) in &doc.equipment_inventory_deltas {
+                let row = equipment.equip_list.iter_mut().find(|row| row.id == id);
+                if let Some(row) = row {
+                    row.count = u32::try_from(i64::from(row.count).checked_add(delta)?).ok()?;
+                } else if delta > 0 {
+                    equipment.equip_list.push(crate::proto::Equipinfo {
+                        id,
+                        count: u32::try_from(delta).ok()?,
+                    });
+                } else {
+                    return None;
+                }
+            }
+            equipment.equip_list.retain(|row| row.count > 0);
+            payload = equipment.encode_to_vec();
+        }
+        if original.packet_id == 14001
+            && let Some(state) = &doc.equipment
+        {
+            payload = crate::equipment_upgrade::project(&payload, state)?;
+        }
+        if original.packet_id == 14001
+            && let Some(state) = &doc.spweapons
+        {
+            payload = crate::spweapon::project_bag(&payload, state)?;
+        }
+        if original.packet_id == 11003
+            && let Some(level) = doc.mail_storage_level
+        {
+            let mut player = crate::proto::Sc11003::decode(payload.as_slice()).ok()?;
+            player.mail_storeroom_lv = level;
+            payload = player.encode_to_vec();
+        }
+        if original.packet_id == 30001
+            && let Some(mailbox) = &doc.mailbox
+        {
+            payload = mailbox.counts().encode_to_vec();
+        }
+        if original.packet_id == 13001 && !doc.chapter_progress.is_empty() {
+            let mut message = WireMessage::parse(&payload)?;
+            message.fields.retain(|field| {
+                if field.tag != 1 {
+                    return true;
+                }
+                let WireValue::LengthDelimited(bytes) = &field.value else {
+                    return true;
+                };
+                !WireMessage::parse(bytes)
+                    .and_then(|row| row.last_varint(1))
+                    .and_then(|id| u32::try_from(id).ok())
+                    .is_some_and(|id| doc.chapter_progress.contains_key(&id))
+            });
+            for bytes in doc.chapter_progress.values() {
+                message.fields.push(WireField {
+                    tag: 1,
+                    value: WireValue::LengthDelimited(bytes.clone()),
+                });
+            }
+            payload = message.encode();
+        }
+        if original.packet_id == 13001
+            && let Some(state) = &doc.remaster_tickets
+        {
+            payload = crate::remaster_tickets::project(&payload, state, now, &doc.region)?;
+        }
+        if original.packet_id == 13001
+            && let Some(state) = &doc.chapter_auto_time
+        {
+            payload = crate::chapter_auto_time::project(&payload, state, now, &doc.region)?;
+        }
+        if original.packet_id == 13001
+            && let Some(state) = &doc.chapter_auto_ops
+        {
+            payload = crate::chapter_auto::project(&payload, state, now, &doc.region)?;
+        }
+        if original.packet_id == 13001
+            && let Some(state) = &doc.chapter_auto_run
+        {
+            payload = crate::chapter_auto_run::project(&payload, state)?;
+        }
+        if original.packet_id == 13001
+            && let Some(state) = &doc.chapter_elite
+        {
+            payload = crate::chapter_elite::project(&payload, state)?;
+        }
+        if original.packet_id == 13002
+            && (!doc.commission_cancellations.is_empty()
+                || !doc.commission_starts.is_empty()
+                || !doc.commission_finished.is_empty()
+                || !doc.commission_offers.is_empty())
+        {
+            payload = crate::commission_start::project(
+                &payload,
+                &doc.commission_starts,
+                &doc.commission_cancellations,
+                &doc.commission_finished,
+                &doc.commission_offers,
+            )?;
+        }
+        if original.packet_id == 13002 && !doc.commission_runs.is_empty() {
+            payload = crate::commission_run::project(&payload, &doc.commission_runs)?;
+        }
+        if original.packet_id == 63000
+            && let Some(research) = &doc.technology_research
+        {
+            let mut state = crate::proto::Sc63000::decode(payload.as_slice()).ok()?;
+            state.queue = crate::technology_queue_blueprint::queue_projection(research);
+            state.catchup = crate::technology_queue_blueprint::catchup_projection(research);
+            if !research.offers.is_empty() {
+                state.refresh_list = crate::technology_research::refresh_list(research);
+            }
+            payload = state.encode_to_vec();
+        }
+        if original.packet_id == 64000
+            && (doc.fleet_technology.is_some() || doc.fleet_technology_attr_additions.is_some())
+        {
+            let mut state = crate::proto::Sc64000::decode(payload.as_slice()).ok()?;
+            if let Some(technology) = &doc.fleet_technology {
+                state.tech_list = technology.projection();
+            }
+            if let Some(values) = &doc.fleet_technology_attr_additions {
+                state.techset_list = values
+                    .iter()
+                    .map(|value| crate::proto::Techset {
+                        ship_type: value.ship_type,
+                        attr_type: value.attr_type,
+                        set_value: value.set_value,
+                    })
+                    .collect();
+            }
+            payload = state.encode_to_vec();
+        }
+        if original.packet_id == 12001
+            && !blueprint_ship_added
+            && let Some(ship_bytes) = doc
+                .technology_research
+                .as_ref()
+                .and_then(|research| research.blueprint_ship.as_ref())
+        {
+            use prost::Message;
+            let mut state = crate::proto::Sc12001::decode(payload.as_slice()).ok()?;
+            state
+                .shiplist
+                .push(crate::proto::Shipinfo::decode(ship_bytes.as_slice()).ok()?);
+            payload = state.encode_to_vec();
+            blueprint_ship_added = true;
+        }
+        if original.packet_id == 12001 && !doc.regular_build_exchange_ships.is_empty() {
+            let mut state = crate::proto::Sc12001::decode(payload.as_slice()).ok()?;
+            state.shiplist.extend(
+                doc.regular_build_exchange_ships
+                    .iter()
+                    .filter(|(id, _)| !roster.is_retired(**id))
+                    .map(|(_, bytes)| crate::proto::Shipinfo::decode(bytes.as_slice()).ok())
+                    .collect::<Option<Vec<_>>>()?,
+            );
+            payload = state.encode_to_vec();
+        }
+        if original.packet_id == 12001
+            && let Some(support_shop) = &doc.support_shop
+            && !support_shop.ships.is_empty()
+        {
+            let mut state = crate::proto::Sc12001::decode(payload.as_slice()).ok()?;
+            state.shiplist.extend(
+                support_shop
+                    .ships
+                    .values()
+                    .map(|bytes| crate::proto::Shipinfo::decode(bytes.as_slice()).ok())
+                    .collect::<Option<Vec<_>>>()?,
+            );
+            payload = state.encode_to_vec();
+        }
+        if original.packet_id == 12024
+            && let Some(slots) = &doc.collected_build_slots
+        {
+            let mut state = crate::proto::Sc12024::decode(payload.as_slice()).ok()?;
+            state.worklist_list = slots
+                .iter()
+                .map(|bytes| crate::proto::Buildinfo::decode(bytes.as_slice()).ok())
+                .collect::<Option<Vec<_>>>()?;
+            payload = state.encode_to_vec();
+        }
+        if original.packet_id == 12024
+            && (doc.regular_build_exchange_count.is_some() || doc.ship_build_queue.is_some())
+        {
+            let mut state = crate::proto::Sc12024::decode(payload.as_slice()).ok()?;
+            if let Some(exchange_count) = doc.regular_build_exchange_count {
+                state.exchange_count = exchange_count;
+            }
+            if let Some(queue) = &doc.ship_build_queue {
+                state.worklist_count = 2;
+                state.worklist_list = queue
+                    .entries
+                    .iter()
+                    .map(|entry| crate::proto::Buildinfo {
+                        time: entry.duration,
+                        finish_time: entry.finish_time,
+                        build_id: entry.pool_id,
+                    })
+                    .collect();
+            }
+            payload = state.encode_to_vec();
+        }
+        if original.packet_id == 12024 && !doc.ship_builds.is_empty() {
+            let mut state = crate::proto::Sc12024::decode(payload.as_slice()).ok()?;
+            state.worklist_count = 2;
+            state.worklist_list = crate::ship_packets::build_projection(
+                &doc.ship_builds,
+                &state.worklist_list,
+                &doc.ship_build_updates,
+            );
+            if let Some(exchange_count) = doc.regular_build_exchange_count {
+                state.exchange_count = exchange_count;
+            }
+            payload = state.encode_to_vec();
+        }
+        if original.packet_id == 12001
+            && let Some(research) = &doc.technology_research
+            && !research.unlocked_blueprint_ships.is_empty()
+        {
+            use prost::Message;
+            let mut state = crate::proto::Sc12001::decode(payload.as_slice()).ok()?;
+            for ship_bytes in research.unlocked_blueprint_ships.values() {
+                state
+                    .shiplist
+                    .push(crate::proto::Shipinfo::decode(ship_bytes.as_slice()).ok()?);
+            }
+            payload = state.encode_to_vec();
+        }
+        if original.packet_id == 63100
+            && let Some(research) = &doc.technology_research
+        {
+            let mut state = crate::proto::Sc63100::decode(payload.as_slice()).ok()?;
+            if let Some(blueprint) =
+                crate::technology_queue_blueprint::blueprint_projection(research)
+            {
+                state.blueprint_list = vec![blueprint];
+            }
+            state.cold_time = research.blueprint_cold_time;
+            let day = now.saturating_add(8 * 60 * 60) / 86_400;
+            if research.blueprint_pursued_day == day {
+                state.daily_catchup_strengthen = research.blueprint_pursued_count;
+                state.daily_catchup_strengthen_ur = research.blueprint_pursued_ur_count;
+            } else {
+                state.daily_catchup_strengthen = 0;
+                state.daily_catchup_strengthen_ur = 0;
+            }
+            payload = state.encode_to_vec();
+        }
+        if original.packet_id == 50000
+            && let Some(state) = &doc.friend_social
+        {
+            payload = crate::friend_social::project(&payload, state)?;
+        }
+        if original.packet_id == 25001
+            && let Some(state) = &doc.meowfficer
+        {
+            let message = crate::proto::Sc25001 {
+                commanders: state
+                    .commanders
+                    .iter()
+                    .map(|(id, cat)| crate::meowfficer::commander_info(*id, cat))
+                    .collect(),
+                r#box: state
+                    .boxes
+                    .iter()
+                    .map(crate::meowfficer::box_info)
+                    .collect(),
+                usage_count: state.usage_count,
+                presets: state
+                    .presets
+                    .iter()
+                    .map(crate::meowfficer::preset_info)
+                    .collect(),
+            };
+            payload = prost::Message::encode_to_vec(&message);
+        }
+        if original.packet_id == 25001
+            && let Some(economy) = &doc.meowfficer_economy
+        {
+            let mut message = WireMessage::parse(&payload)?;
+            message.set_varint(
+                3,
+                u64::from(crate::meowfficer_economy::usage(
+                    &economy.purchase,
+                    now,
+                    &doc.region,
+                )),
+            );
+            payload = message.encode();
+        }
+        if original.packet_id == 26120
+            && let Some(push) = &doc.game_room_push
+        {
+            if !crate::wire::has_fields(
+                push,
+                <crate::proto::Sc26120 as crate::packet::Required>::REQUIRED,
+            ) {
+                return None;
+            }
+            let mut state = crate::proto::Sc26120::decode(push.as_slice()).ok()?;
+            if doc
+                .game_room_month
+                .is_some_and(|month| month != crate::game_room_settlement::month(now, &doc.region))
+            {
+                state.monthly_ticket = 0;
+            }
+            crate::game_room_coin::refresh(&mut state, doc.game_room_coin_week, now, &doc.region);
+            payload = state.encode_to_vec();
+        }
+        if original.packet_id == 13201
+            && let Some(battle) = &doc.battle_packets
+        {
+            payload = crate::battle_packets::project_daily(&payload, battle, now)?;
+        }
+        if original.packet_id == 19001
+            && let Some(backyard) = &doc.backyard
+        {
+            payload = crate::backyard_ops::project_snapshot(&backyard.snapshot)?;
+        }
+        if let (Some(plan), Some(frames)) = (grant, &grant_frames) {
+            if original.packet_id == 12201 {
+                payload = frames.skins.first()?.clone();
+            }
+            if matches!(original.packet_id, 11002 | 11003) {
+                let mut message = WireMessage::parse(&payload)?;
+                if original.packet_id == 11002 {
+                    message.set_varint(3, plan.ships.len() as u64);
+                } else {
+                    message.set_varint(23, plan.ships.len() as u64);
+                    message.set_varint(10, u64::from(plan.dock_capacity));
+                }
+                payload = message.encode();
+            }
+        }
+        if original.packet_id == 12201
+            && let Some(rewards) = doc.mini_game_shop.as_ref().map(|shop| &shop.skin_rewards)
+            && !rewards.is_empty()
+        {
+            payload = crate::mini_game_shop::project_skin_rewards(&payload, rewards)?;
+        }
         if matches!(original.packet_id, 12001 | 12010) {
             payload = ships(&payload, &roster)?;
+            if !doc.ship_max_level_updates.is_empty() {
+                if original.packet_id == 12001 {
+                    let mut message = crate::proto::Sc12001::decode(payload.as_slice()).ok()?;
+                    for ship in &mut message.shiplist {
+                        if let Some(max_level) = doc.ship_max_level_updates.get(&ship.id) {
+                            ship.max_level = *max_level;
+                        }
+                    }
+                    payload = message.encode_to_vec();
+                } else {
+                    let mut message = crate::proto::Sc12010::decode(payload.as_slice()).ok()?;
+                    for ship in &mut message.ship_list {
+                        if let Some(max_level) = doc.ship_max_level_updates.get(&ship.id) {
+                            ship.max_level = *max_level;
+                        }
+                    }
+                    payload = message.encode_to_vec();
+                }
+            }
+            if original.packet_id == 12001 && !doc.retired_ships.is_empty() {
+                let mut message = crate::proto::Sc12001::decode(payload.as_slice()).ok()?;
+                message.shiplist.retain(|ship| !roster.is_retired(ship.id));
+                payload = message.encode_to_vec();
+            }
+            if original.packet_id == 12010 && !doc.retired_ships.is_empty() {
+                let mut message = crate::proto::Sc12010::decode(payload.as_slice()).ok()?;
+                message.ship_list.retain(|ship| !roster.is_retired(ship.id));
+                payload = message.encode_to_vec();
+            }
+            if let Some(academy) = &doc.academy {
+                payload = if original.packet_id == 12001 {
+                    crate::naval_academy::project_ship_updates(&payload, academy)?
+                } else {
+                    crate::naval_academy::project_all_ship_updates(&payload, academy)?
+                };
+            }
+            if let Some(state) = &doc.spweapons {
+                payload = crate::spweapon::project_ships(&payload, original.packet_id, state)?;
+            }
+            if !doc.meta_ship_repairs.is_empty() || !doc.meta_ship_updates.is_empty() {
+                use prost::Message;
+                if original.packet_id == 12001 {
+                    let mut message = crate::proto::Sc12001::decode(payload.as_slice()).ok()?;
+                    for ship in &mut message.shiplist {
+                        if let Some(bytes) = doc.meta_ship_updates.get(&ship.id) {
+                            *ship = crate::proto::Shipinfo::decode(bytes.as_slice()).ok()?;
+                        }
+                        if let Some(repairs) = doc.meta_ship_repairs.get(&ship.id) {
+                            ship.meta_repair_list = repairs.clone();
+                        }
+                    }
+                    for (ship_id, bytes) in &doc.meta_ship_updates {
+                        if !snapshot.owned_ship_ids().contains(ship_id) {
+                            message
+                                .shiplist
+                                .push(crate::proto::Shipinfo::decode(bytes.as_slice()).ok()?);
+                        }
+                    }
+                    payload = message.encode_to_vec();
+                } else {
+                    let mut message = crate::proto::Sc12010::decode(payload.as_slice()).ok()?;
+                    for ship in &mut message.ship_list {
+                        if let Some(bytes) = doc.meta_ship_updates.get(&ship.id) {
+                            *ship = crate::proto::Shipinfo::decode(bytes.as_slice()).ok()?;
+                        }
+                        if let Some(repairs) = doc.meta_ship_repairs.get(&ship.id) {
+                            ship.meta_repair_list = repairs.clone();
+                        }
+                    }
+                    payload = message.encode_to_vec();
+                }
+            }
         }
         if matches!(original.packet_id, 11000 | 11002) {
             let mut message = WireMessage::parse(&payload)?;
             message.set_varint(1, u64::from(now));
+            message.set_varint(2, u64::from(super::monday_reference(snapshot.region)));
             payload = message.encode();
+        }
+        if matches!(original.packet_id, 11002 | 11003) {
+            let mut message = WireMessage::parse(&payload)?;
+            let field = if original.packet_id == 11002 { 3 } else { 23 };
+            let count = message.last_varint(field).unwrap_or_default();
+            let blueprint_additional = doc.technology_research.as_ref().map_or(0, |research| {
+                u64::from(research.blueprint_ship.is_some())
+                    .saturating_add(research.unlocked_blueprint_ships.len() as u64)
+            });
+            let meta_additional = doc
+                .meta_ship_updates
+                .keys()
+                .filter(|ship_id| !snapshot.owned_ship_ids().contains(ship_id))
+                .count() as u64;
+            let additional = blueprint_additional.saturating_add(meta_additional);
+            if additional > 0 {
+                message.set_varint(field, count.saturating_add(additional));
+                payload = message.encode();
+            }
         }
         if original.packet_id == 12101
             && let Some(groups) = &doc.fleet_groups
         {
             payload = crate::fleet::snapshot_payload(&payload, groups)?;
         }
+        if original.packet_id == 28000
+            && let Some(dorm3d) = &doc.dorm3d
+        {
+            payload = crate::dorm3d::project(&payload, dorm3d)?;
+        }
+        if original.packet_id == 11003
+            && let Some(dorm3d) = &doc.dorm3d
+        {
+            payload = crate::dorm3d::project_livingarea_cover(&payload, dorm3d)?;
+        }
+        if original.packet_id == 11003
+            && let Some(social) = &doc.ship_social
+        {
+            let mut message = WireMessage::parse(&payload)?;
+            message.fields.retain(|field| field.tag != 31);
+            message
+                .fields
+                .extend(social.display_medals.iter().map(|medal| WireField {
+                    tag: 31,
+                    value: WireValue::Varint(u64::from(*medal)),
+                }));
+            payload = message.encode();
+        }
+        if original.packet_id == 11003
+            && let Some(attire) = &doc.attire
+        {
+            payload = crate::attire_packets::project(&payload, attire)?;
+        }
+        if original.packet_id == 11003
+            && let Some(charge) = &doc.charge_state
+            && charge.ming_shi_exp_added > 0
+        {
+            let mut message = WireMessage::parse(&payload)?;
+            let base = message.last_varint(24).unwrap_or_default();
+            message.set_varint(
+                24,
+                base.saturating_add(u64::from(charge.ming_shi_exp_added)),
+            );
+            payload = message.encode();
+        }
+        if original.packet_id == 20201
+            && let Some(progress) = &doc.activity_task_progress
+        {
+            payload = crate::activity_task_progress::project(&payload, progress)?;
+        }
+        if original.packet_id == 20101
+            && let Some(tasks) = &doc.tasks
+        {
+            payload = crate::tasks::project_weekly(
+                &payload,
+                tasks,
+                now,
+                snapshot.region,
+                crate::proto::Sc11003::decode(snapshot.payload(11003)?)
+                    .ok()?
+                    .level,
+            )?;
+        }
+        if original.packet_id == 20001
+            && let Some(tasks) = &doc.tasks
+        {
+            payload = crate::tasks::project(&payload, tasks)?;
+        }
+        if original.packet_id == 20001
+            && let Some(research) = &doc.technology_research
+            && !research.task_progress.is_empty()
+        {
+            use prost::Message;
+            let mut state = crate::proto::Sc20001::decode(payload.as_slice()).ok()?;
+            for task in &mut state.info {
+                if let Some(progress) = research.task_progress.get(&task.id) {
+                    task.progress = *progress;
+                }
+            }
+            payload = state.encode_to_vec();
+        }
+        if original.packet_id == 20001
+            && let Some(dorm3d) = &doc.dorm3d
+        {
+            payload = crate::dorm3d::project_tasks(&payload, dorm3d)?;
+        }
         if original.packet_id == 11003 {
+            if let Some(progress) = &doc.main_tutorial {
+                payload = crate::main_tutorial::project(&payload, progress)?;
+            }
+            if let Some(profile) = &doc.main_profile {
+                payload = crate::main_profile::project(&payload, profile)?;
+            }
+            if let Some(guide) = &doc.guide_progress {
+                payload = crate::guide_progress::project(&payload, guide)?;
+            }
+            if let Some(id) = doc.oath_ship {
+                let mut wire = WireMessage::parse(&payload)?;
+                wire.set_varint(43, u64::from(id));
+                payload = wire.encode();
+            }
+            if let Some(tutorial) = &doc.tutorial {
+                payload = crate::tutorial::project(&payload, tutorial)?;
+            }
+            if let Some(until) = doc.guild_wait_until {
+                let mut message = WireMessage::parse(&payload)?;
+                message.set_varint(26, u64::from(if until > now { until } else { 0 }));
+                payload = message.encode();
+            }
+            if let Some(state) = &doc.appreciation {
+                payload = crate::appreciation::project(&payload, state)?;
+            }
+            if let Some(manga) = &doc.manga {
+                use prost::Message;
+                let player = shokaku_core::proto::Sc11003::decode(payload.as_slice()).ok()?;
+                let mut wire = WireMessage::parse(&payload)?;
+                for (tag, mut marks, changes) in [
+                    (39, player.cartoon_read_mark, &manga.read),
+                    (40, player.cartoon_collect_mark, &manga.liked),
+                ] {
+                    if !changes.is_empty() {
+                        crate::manga::apply_marks(&mut marks, changes);
+                        wire.fields.retain(|field| field.tag != tag);
+                        wire.fields.extend(marks.into_iter().map(|mark| WireField {
+                            tag,
+                            value: WireValue::Varint(u64::from(mark)),
+                        }));
+                    }
+                }
+                payload = wire.encode();
+            }
             if let Some(inv) = &inventory {
                 payload = inventory::project_resources(&payload, inv)?;
             }
@@ -71,8 +887,96 @@ pub fn project(
                 m.set_varint(41, u64::from(setting.mode));
                 payload = m.encode();
             }
+            if let Some(commander) = &doc.commander {
+                if commander.forced_rename_pending == Some(false) {
+                    payload = crate::player_rename::clear_illegal_name_flag(&payload)?;
+                }
+                let mut m = WireMessage::parse(&payload)?;
+                if commander.renamed_at != 0 {
+                    let deadline = commander.renamed_at.saturating_add(rules.cooldown);
+                    let mut found = false;
+                    for field in &mut m.fields {
+                        if field.tag == 29
+                            && let WireValue::LengthDelimited(bytes) = &mut field.value
+                        {
+                            let mut cd = WireMessage::parse(bytes)?;
+                            if cd.last_varint(1) == Some(1) {
+                                cd.set_varint(2, u64::from(deadline));
+                                *bytes = cd.encode();
+                                found = true;
+                            }
+                        }
+                    }
+                    if !found {
+                        let mut cd = WireMessage::default();
+                        cd.set_varint(1, 1);
+                        cd.set_varint(2, u64::from(deadline));
+                        m.fields.push(WireField {
+                            tag: 29,
+                            value: WireValue::LengthDelimited(cd.encode()),
+                        });
+                    }
+                }
+                payload = m.encode();
+            }
         }
-        if original.packet_id == 17001 && !doc.ship_likes.is_empty() {
+        if original.packet_id == 17001
+            && let Some(data) = data
+        {
+            let mut message = WireMessage::parse(&payload)?;
+            let mut known: std::collections::BTreeSet<u32> = message
+                .repeated(3)
+                .filter_map(|v| {
+                    WireMessage::parse(v.as_bytes()?)?
+                        .last_varint(1)
+                        .and_then(|id| u32::try_from(id).ok())
+                })
+                .collect();
+            for &id in roster.owned_ids() {
+                let Some(ship) = roster
+                    .ship_bytes(id)
+                    .and_then(|bytes| crate::proto::Shipinfo::decode(bytes.as_slice()).ok())
+                else {
+                    continue;
+                };
+                let Some(template) = data.ship_template(ship.template_id) else {
+                    continue;
+                };
+                if known.insert(template.group_type) {
+                    let entry = crate::proto::ShipStatisticsInfo {
+                        id: template.group_type,
+                        star: template.star.unwrap_or(0),
+                        heart_flag: 0,
+                        heart_count: 0,
+                        marry_flag: ship.propose,
+                        intimacy_max: ship.intimacy,
+                        lv_max: ship.level,
+                    };
+                    message.fields.push(WireField {
+                        tag: 3,
+                        value: WireValue::LengthDelimited(entry.encode_to_vec()),
+                    });
+                }
+            }
+            payload = message.encode();
+        }
+        if original.packet_id == 17001
+            && (!doc.ship_likes.is_empty()
+                || !doc.oath_groups.is_empty()
+                || !doc.collection_awards.is_empty()
+                || doc
+                    .ship_collection
+                    .as_ref()
+                    .is_some_and(|state| !state.awards.is_empty())
+                || doc
+                    .p17_social
+                    .as_ref()
+                    .is_some_and(|state| !state.trophy_claims.is_empty())
+                || doc
+                    .social_extra_packets
+                    .as_ref()
+                    .is_some_and(|state| !state.trophy_claims.is_empty()))
+        {
             let mut message = WireMessage::parse(&payload)?;
             for field in &mut message.fields {
                 if field.tag != 3 {
@@ -80,22 +984,146 @@ pub fn project(
                 }
                 if let WireValue::LengthDelimited(bytes) = &mut field.value {
                     let mut ship = WireMessage::parse(bytes)?;
-                    if ship
-                        .last_varint(1)
-                        .and_then(|id| u32::try_from(id).ok())
-                        .is_some_and(|id| doc.ship_likes.contains(&id))
-                    {
-                        ship.set_varint(3, 1);
+                    if let Some(id) = ship.last_varint(1).and_then(|id| u32::try_from(id).ok()) {
+                        if doc.ship_likes.contains(&id) {
+                            ship.set_varint(3, 1);
+                        }
+                        if doc.oath_groups.contains(&id) {
+                            ship.set_varint(5, 1);
+                        }
                         *bytes = ship.encode();
+                    }
+                }
+            }
+            for (&id, &claimed) in &doc.collection_awards {
+                let mut found = false;
+                for field in &mut message.fields {
+                    if field.tag != 4 {
+                        continue;
+                    }
+                    if let WireValue::LengthDelimited(bytes) = &mut field.value {
+                        let mut award = WireMessage::parse(bytes)?;
+                        if award.last_varint(1) == Some(u64::from(id)) {
+                            let existing: std::collections::BTreeSet<u32> = award
+                                .repeated(2)
+                                .filter_map(|value| {
+                                    value
+                                        .as_varint()
+                                        .and_then(|index| u32::try_from(index).ok())
+                                })
+                                .collect();
+                            for index in 1..=claimed {
+                                if !existing.contains(&index) {
+                                    award.fields.push(WireField {
+                                        tag: 2,
+                                        value: WireValue::Varint(u64::from(index)),
+                                    });
+                                }
+                            }
+                            *bytes = award.encode();
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+                if !found {
+                    let mut award = WireMessage::default();
+                    award.set_varint(1, u64::from(id));
+                    for index in 1..=claimed {
+                        award.fields.push(WireField {
+                            tag: 2,
+                            value: WireValue::Varint(u64::from(index)),
+                        });
+                    }
+                    message.fields.push(WireField {
+                        tag: 4,
+                        value: WireValue::LengthDelimited(award.encode()),
+                    });
+                }
+            }
+            if let Some(claims) = doc
+                .social_extra_packets
+                .as_ref()
+                .map(|state| &state.trophy_claims)
+            {
+                for field in &mut message.fields {
+                    if field.tag != 2 {
+                        continue;
+                    }
+                    if let WireValue::LengthDelimited(bytes) = &mut field.value {
+                        let mut medal = WireMessage::parse(bytes)?;
+                        if let Some(id) = medal.last_varint(1).and_then(|id| u32::try_from(id).ok())
+                            && let Some(timestamp) = claims.get(&id)
+                        {
+                            medal.set_varint(3, u64::from(*timestamp));
+                            *bytes = medal.encode();
+                        }
                     }
                 }
             }
             payload = message.encode();
         }
+        if original.packet_id == 11003 && !doc.cryptolalia_unlocked.is_empty() {
+            let mut message = WireMessage::parse(&payload)?;
+            let mut known = std::collections::BTreeSet::new();
+            for field in &message.fields {
+                if field.tag == 45
+                    && let Some(id) = field
+                        .value
+                        .as_varint()
+                        .and_then(|id| u32::try_from(id).ok())
+                {
+                    known.insert(id);
+                }
+            }
+            for &id in &doc.cryptolalia_unlocked {
+                if known.insert(id) {
+                    message.fields.push(WireField {
+                        tag: 45,
+                        value: WireValue::Varint(u64::from(id)),
+                    });
+                }
+            }
+            payload = message.encode();
+            if let Some(state) = &doc.ship_collection {
+                payload = collection_awards(&payload, &state.awards)?;
+            }
+            if let Some(state) = &doc.p17_social {
+                payload = crate::p17_social::project(&payload, state)?;
+            }
+        }
         if original.packet_id == 15001
             && let Some(inv) = &inventory
         {
             payload = inventory::project_items(&payload, inv)?;
+        }
+        if original.packet_id == 14101 && !doc.equipment_skin_deltas.is_empty() {
+            let mut skins = crate::proto::Sc14101::decode(payload.as_slice()).ok()?;
+            for (&id, &delta) in &doc.equipment_skin_deltas {
+                let row = skins.equip_skin_list.iter_mut().find(|row| row.id == id);
+                if let Some(row) = row {
+                    row.count = u32::try_from(i64::from(row.count).checked_add(delta)?).ok()?;
+                } else if delta > 0 {
+                    skins.equip_skin_list.push(crate::proto::Equipskininfo {
+                        id,
+                        count: u32::try_from(delta).ok()?,
+                    });
+                } else {
+                    return None;
+                }
+            }
+            skins.equip_skin_list.retain(|row| row.count > 0);
+            payload = skins.encode_to_vec();
+        }
+        if original.packet_id == 22001
+            && let Some(academy) = &doc.academy
+        {
+            payload = crate::naval_academy::project_academy(&payload, academy, &doc.region, now)?;
+        }
+        if original.packet_id == 22300
+            && let Some(handbook) = &doc.handbook
+        {
+            payload = crate::tactical_lessons::project_handbooks(&payload, handbook)?;
         }
         output.extend(encode_frame(
             original.packet_id,
@@ -108,6 +1136,18 @@ pub fn project(
 
 fn ships(payload: &[u8], roster: &Roster<'_>) -> Option<Vec<u8>> {
     let mut message = WireMessage::parse(payload)?;
+    message.fields.retain(|field| {
+        if field.tag != 1 {
+            return true;
+        }
+        field
+            .value
+            .as_bytes()
+            .and_then(WireMessage::parse)
+            .and_then(|ship| ship.last_varint(1))
+            .and_then(|id| u32::try_from(id).ok())
+            .is_some_and(|id| roster.owned_ids().contains(&id))
+    });
     for field in &mut message.fields {
         if field.tag != 1 {
             continue;
@@ -119,45 +1159,92 @@ fn ships(payload: &[u8], roster: &Roster<'_>) -> Option<Vec<u8>> {
         let Some(id) = ship.last_varint(1).and_then(|v| u32::try_from(v).ok()) else {
             continue;
         };
+        if let Some(bytes) = roster.advancement_bytes(id) {
+            ship = WireMessage::parse(bytes)?;
+        }
+        if let Some(progress) = roster
+            .development_ship(id)
+            .and_then(|bytes| crate::proto::Shipinfo::decode(bytes).ok())
+        {
+            ship.set_varint(2, u64::from(progress.template_id));
+            ship.fields
+                .retain(|field| field.tag != 9 && field.tag != 13);
+            ship.fields
+                .extend(progress.transform_list.into_iter().map(|value| WireField {
+                    tag: 9,
+                    value: WireValue::LengthDelimited(value.encode_to_vec()),
+                }));
+            ship.fields
+                .extend(progress.strength_list.into_iter().map(|value| WireField {
+                    tag: 13,
+                    value: WireValue::LengthDelimited(value.encode_to_vec()),
+                }));
+        }
         if let Some(view) = roster.ship(id) {
+            crate::ship_equipment_upgrade::project(&mut ship, &view.equipment_upgrades)?;
+            if let Some(slots) = roster.document_ship_equipment(id) {
+                let mut pos = 0;
+                for field in &mut ship.fields {
+                    if field.tag == 5 {
+                        pos += 1;
+                        let Some(bytes) = field.value.as_bytes() else {
+                            continue;
+                        };
+                        let mut equip = WireMessage::parse(bytes)?;
+                        if let Some(id) = slots.get(&pos) {
+                            equip.set_varint(1, u64::from(*id));
+                            field.value = WireValue::LengthDelimited(equip.encode());
+                        }
+                    }
+                }
+            }
+            if !view.equipment.is_empty() {
+                crate::ship_equipment_build_quick::project_ship(&mut ship, &view.equipment)?;
+            }
+            if view.intimacy != 0 {
+                ship.set_varint(11, u64::from(view.intimacy));
+            }
+            for (&shadow, &skin) in &view.skin_shadow_list {
+                let mut exists = false;
+                for field in &mut ship.fields {
+                    if field.tag == 24
+                        && let WireValue::LengthDelimited(bytes) = &mut field.value
+                    {
+                        let mut kv = WireMessage::parse(bytes)?;
+                        if kv.last_varint(1) == Some(u64::from(shadow)) {
+                            kv.set_varint(2, u64::from(skin));
+                            *bytes = kv.encode();
+                            exists = true;
+                        }
+                    }
+                }
+                if !exists {
+                    let mut kv = WireMessage::default();
+                    kv.set_varint(1, u64::from(shadow));
+                    kv.set_varint(2, u64::from(skin));
+                    ship.fields.push(WireField {
+                        tag: 24,
+                        value: WireValue::LengthDelimited(kv.encode()),
+                    });
+                }
+            }
+            if let Some(time) = view.oath_time {
+                ship.set_varint(16, u64::from(time));
+            }
             if let Some(value) = view.locked {
                 ship.set_varint(8, u64::from(value));
             }
             if let Some(name) = view.name_override {
                 ship.set_length_delimited(17, name.as_bytes().to_vec());
-                ship.set_varint(18, u64::from(view.rename_time));
+                ship.set_varint(18, u64::from(view.rename_time_override.unwrap_or_default()));
             }
             if let Some(value) = view.preference {
                 ship.set_varint(20, u64::from(value));
             }
-            if let Some(skin_id) = view.skin_id {
-                let skin_shadow = view.skin_shadow.unwrap_or_default();
-                if skin_shadow == 0 {
-                    ship.set_varint(15, u64::from(skin_id));
-                } else {
-                    let mut found = false;
-                    for f in &mut ship.fields {
-                        if f.tag == 24
-                            && let WireValue::LengthDelimited(bytes) = &mut f.value
-                        {
-                            let mut kv = WireMessage::parse(bytes)?;
-                            if kv.last_varint(1) == Some(u64::from(skin_shadow)) {
-                                kv.set_varint(2, u64::from(skin_id));
-                                *bytes = kv.encode();
-                                found = true;
-                            }
-                        }
-                    }
-                    if !found {
-                        let mut kv = WireMessage::default();
-                        kv.set_varint(1, u64::from(skin_shadow));
-                        kv.set_varint(2, u64::from(skin_id));
-                        ship.fields.push(WireField {
-                            tag: 24,
-                            value: WireValue::LengthDelimited(kv.encode()),
-                        });
-                    }
-                }
+            if let Some(skin_id) = view.skin_id
+                && view.skin_shadow.unwrap_or_default() == 0
+            {
+                ship.set_varint(15, u64::from(skin_id));
             }
             if let Some(phantoms) = view.phantoms {
                 ship.fields.retain(|field| field.tag != 25);
@@ -177,13 +1264,91 @@ fn ships(payload: &[u8], roster: &Roster<'_>) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collection_awards_merge_into_login_snapshot() {
+        let original = crate::proto::Sc17001 {
+            ship_award_list: vec![crate::proto::ShipStatisticsAward {
+                id: 1,
+                award_index: vec![1],
+            }],
+            daily_discuss: 5,
+            ..crate::proto::Sc17001::default()
+        }
+        .encode_to_vec();
+        let projected = collection_awards(&original, &[(1, 2), (3, 1)].into()).unwrap();
+        let result = crate::proto::Sc17001::decode(projected.as_slice()).unwrap();
+        assert_eq!(result.daily_discuss, 5);
+        assert_eq!(
+            result
+                .ship_award_list
+                .iter()
+                .map(|award| (award.id, award.award_index.clone()))
+                .collect::<Vec<_>>(),
+            vec![(1, vec![1, 2]), (3, vec![1])]
+        );
+    }
+
+    #[test]
+    fn technology_research_is_restored_in_the_login_frame() {
+        let source = crate::proto::Sc63000 {
+            refresh_list: Vec::new(),
+            refresh_flag: 0,
+            catchup: crate::proto::Technologycatchup {
+                version: 1,
+                target: 0,
+                pursuings: Vec::new(),
+            },
+            queue: Vec::new(),
+        }
+        .encode_to_vec();
+        let snapshot = Snapshot {
+            region: crate::login::Region::Jp,
+            id: 1,
+            frames: vec![Frame {
+                marker: 0,
+                packet_id: 63000,
+                packet_index: 0,
+                payload: source,
+            }],
+            owned_ship_ids: BTreeSet::new(),
+            ship_rename_info: BTreeMap::new(),
+        };
+        let doc = PlayerDocument {
+            technology_research: Some(crate::technology_start::TechnologyResearchState {
+                tech_id: 31,
+                refresh_id: 4,
+                finish_time: 21_601,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let request = Frame {
+            marker: 0,
+            packet_id: 11001,
+            packet_index: 8,
+            payload: vec![8, 1],
+        };
+        let output = project(&snapshot, 1, &request, &doc, 1).unwrap();
+        let frame = crate::protocol::read_frame(&mut output.as_slice())
+            .unwrap()
+            .unwrap();
+        let state = crate::proto::Sc63000::decode(frame.payload.as_slice()).unwrap();
+        assert_eq!(
+            state.queue,
+            [crate::proto::Technologyinfo {
+                id: 31,
+                time: 21_601,
+            }]
+        );
+    }
     use crate::{
         login::Region,
         player::document::{ShipProgress, ShipSkin},
     };
     use prost::Message;
     use shokaku_core::proto::{Sc12001, Shipinfo};
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
 
     fn timestamp(snapshot: &Snapshot) -> u32 {
         snapshot
@@ -194,6 +1359,379 @@ mod tests {
             .and_then(|message| message.last_varint(1))
             .and_then(|value| u32::try_from(value).ok())
             .unwrap()
+    }
+
+    #[test]
+    fn projects_configured_rename_cooldown() {
+        let snapshot = Snapshot {
+            region: Region::Jp,
+            id: 1,
+            frames: vec![Frame {
+                marker: 0,
+                packet_id: 11003,
+                packet_index: 0,
+                payload: crate::proto::Sc11003::default().encode_to_vec(),
+            }],
+            owned_ship_ids: BTreeSet::new(),
+            ship_rename_info: BTreeMap::new(),
+        };
+        let request = Frame {
+            marker: 0,
+            packet_id: 11001,
+            packet_index: 8,
+            payload: vec![8, 0],
+        };
+        let doc = PlayerDocument {
+            commander: Some(crate::player::document::Commander {
+                renamed_at: 100,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let rules = crate::player_rename::RenameRules {
+            cooldown: 60,
+            ..Default::default()
+        };
+        let output = project_with_rules(&snapshot, 1, &request, &doc, 101, None, &rules).unwrap();
+        let frame = crate::protocol::read_frame(&mut output.as_slice())
+            .unwrap()
+            .unwrap();
+        let player = crate::proto::Sc11003::decode(frame.payload.as_slice()).unwrap();
+        assert_eq!(
+            player
+                .cd_list
+                .iter()
+                .find(|cd| cd.key == 1)
+                .unwrap()
+                .timestamp,
+            160
+        );
+    }
+
+    #[test]
+    fn game_room_push_override_replaces_only_the_login_sync_frame() {
+        let base = crate::proto::Sc26120 {
+            weekly_free: 1,
+            monthly_ticket: 2,
+            rooms: vec![],
+            pay_coin_count: 3,
+            first_enter: 0,
+        };
+        let replacement = crate::proto::Sc26120 {
+            weekly_free: 4,
+            monthly_ticket: 5,
+            rooms: vec![],
+            pay_coin_count: 6,
+            first_enter: 1,
+        };
+        let snapshot = Snapshot {
+            region: Region::Jp,
+            id: 1,
+            frames: vec![Frame {
+                marker: 0,
+                packet_id: 26120,
+                packet_index: 0,
+                payload: base.encode_to_vec(),
+            }],
+            owned_ship_ids: BTreeSet::new(),
+            ship_rename_info: BTreeMap::new(),
+        };
+        let request = Frame {
+            marker: 0,
+            packet_id: 11001,
+            packet_index: 8,
+            payload: vec![8, 1],
+        };
+        let doc = PlayerDocument {
+            game_room_push: Some(replacement.encode_to_vec()),
+            ..Default::default()
+        };
+        let output = project(&snapshot, 1, &request, &doc, 0).unwrap();
+        let frame = crate::protocol::read_frame(&mut output.as_slice())
+            .unwrap()
+            .unwrap();
+        let actual = crate::proto::Sc26120::decode(frame.payload.as_slice()).unwrap();
+        assert_eq!(actual.weekly_free, 4);
+        assert_eq!(actual.monthly_ticket, 5);
+        assert_eq!(actual.pay_coin_count, 6);
+        assert_eq!(actual.first_enter, 1);
+    }
+
+    #[test]
+    fn collection_projection_includes_saved_and_initial_ships() {
+        let dir =
+            std::env::temp_dir().join(format!("projection-collection-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, value) in [
+            ("gameset", "{}"),
+            ("item_data_statistics", "{}"),
+            (
+                "ship_data_statistics",
+                r#"{"10":{"name":"A","nationality":1},"20":{"name":"B","nationality":1}}"#,
+            ),
+            (
+                "ship_data_template",
+                r#"{"10":{"group_type":1},"20":{"group_type":7}}"#,
+            ),
+            ("ship_skin_template", "{}"),
+        ] {
+            std::fs::write(dir.join(format!("{name}.json")), value).unwrap();
+        }
+        let data = crate::gamedata::GameData::load(&dir).unwrap();
+        let initial = crate::proto::Shipinfo {
+            id: 1,
+            template_id: 10,
+            level: 2,
+            intimacy: 5000,
+            ..Default::default()
+        };
+        let added = crate::proto::Shipinfo {
+            id: 2,
+            template_id: 20,
+            level: 1,
+            intimacy: 5000,
+            ..Default::default()
+        };
+        let snapshot = Snapshot {
+            region: Region::Jp,
+            id: 1,
+            frames: vec![
+                Frame {
+                    marker: 0,
+                    packet_id: 12001,
+                    packet_index: 0,
+                    payload: crate::proto::Sc12001 {
+                        shiplist: vec![initial],
+                    }
+                    .encode_to_vec(),
+                },
+                Frame {
+                    marker: 0,
+                    packet_id: 17001,
+                    packet_index: 0,
+                    payload: crate::proto::Sc17001::default().encode_to_vec(),
+                },
+            ],
+            owned_ship_ids: BTreeSet::from([1]),
+            ship_rename_info: Default::default(),
+        };
+        let mut doc = PlayerDocument::default();
+        doc.regular_build_exchange_ships
+            .insert(2, added.encode_to_vec());
+        let request = Frame {
+            marker: 0,
+            packet_id: 11001,
+            packet_index: 0,
+            payload: vec![8, 1],
+        };
+        let result = project_with_data(
+            &snapshot,
+            1,
+            &request,
+            &doc,
+            0,
+            None,
+            &Default::default(),
+            Some(&data),
+        )
+        .unwrap();
+        let mut input = result.as_slice();
+        let mut groups = BTreeSet::new();
+        while let Some(frame) = crate::protocol::read_frame(&mut input).unwrap() {
+            if frame.packet_id == 17001 {
+                groups.extend(
+                    crate::proto::Sc17001::decode(frame.payload.as_slice())
+                        .unwrap()
+                        .ship_info_list
+                        .into_iter()
+                        .map(|entry| entry.id),
+                );
+            }
+        }
+        assert_eq!(groups, BTreeSet::from([1, 7]));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn grant_projection_replaces_ships_and_projects_overrides() {
+        use crate::{
+            gamedata::GameData,
+            ship_grant::{self, GrantConfig},
+        };
+        use shokaku_core::proto::{Sc12010, Sc12201};
+        let dir = std::env::temp_dir().join(format!("projection-grant-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, value) in [
+            ("gameset", "{}"),
+            ("item_data_statistics", "{}"),
+            (
+                "ship_data_statistics",
+                r#"{"10":{"name":"A","nationality":1}}"#,
+            ),
+            (
+                "ship_data_template",
+                r#"{"10":{"group_type":1,"star":1,"energy":150}}"#,
+            ),
+            ("ship_data_group", r#"{"1":{"group_type":1}}"#),
+            ("skill_data_template", "{}"),
+            (
+                "ship_skin_template",
+                r#"{"21":{"name":"skin","ship_group":1,"skin_type":0}}"#,
+            ),
+            ("ship_level", r#"{"125":{"level":125}}"#),
+            ("intimacy_template", r#"{"7":{"upper_bound":20000}}"#),
+        ] {
+            std::fs::write(dir.join(format!("{name}.json")), value).unwrap();
+        }
+        let data = GameData::load(&dir).unwrap();
+        let config = GrantConfig {
+            retrofit: ship_grant::Retrofit::None,
+            strength: ship_grant::Retrofit::None,
+            ..GrantConfig::default()
+        };
+        let mut grant = ship_grant::build(&data, &config).unwrap();
+        let base = grant.ships[0].clone();
+        grant.ships = (1..=251)
+            .map(|id| {
+                let mut s = base.clone();
+                s.id = id;
+                s
+            })
+            .collect();
+        let frames: Vec<_> = [11000, 11002, 11003, 12001, 15001, 12010, 12201, 17001]
+            .into_iter()
+            .map(|packet_id| Frame {
+                marker: 0,
+                packet_id,
+                packet_index: 0,
+                payload: vec![],
+            })
+            .collect();
+        let snapshot = Snapshot {
+            region: Region::Jp,
+            id: 1,
+            frames,
+            owned_ship_ids: BTreeSet::new(),
+            ship_rename_info: Default::default(),
+        };
+        let mut doc = PlayerDocument::default();
+        doc.ship_locks.insert(1, true);
+        doc.ship_names.insert(
+            1,
+            ShipProgress {
+                name: "name".into(),
+                rename_time: 123,
+            },
+        );
+        doc.ship_preferences.insert(1, 2);
+        doc.ship_skins.insert(
+            1,
+            ShipSkin {
+                skin_id: 21,
+                skin_shadow: 0,
+            },
+        );
+        let request = Frame {
+            marker: 0,
+            packet_id: 11001,
+            packet_index: 7,
+            payload: vec![8, 1],
+        };
+        let bytes = project_with_grant(&snapshot, 1, &request, &doc, 0, Some(&grant)).unwrap();
+        let mut input = bytes.as_slice();
+        let mut result = Vec::new();
+        while let Some(frame) = crate::protocol::read_frame(&mut input).unwrap() {
+            assert_eq!(frame.packet_index, 7);
+            result.push(frame);
+        }
+        assert_eq!(
+            result.iter().map(|f| f.packet_id).collect::<Vec<_>>(),
+            vec![11000, 11002, 11003, 12001, 12010, 15001, 12201, 17001]
+        );
+        assert_eq!(
+            WireMessage::parse(&result[1].payload)
+                .unwrap()
+                .last_varint(3),
+            Some(251)
+        );
+        let player = WireMessage::parse(&result[2].payload).unwrap();
+        assert_eq!(player.last_varint(23), Some(251));
+        assert_eq!(player.last_varint(10), Some(u64::from(grant.dock_capacity)));
+        let first = Sc12001::decode(result[3].payload.as_slice()).unwrap();
+        assert_eq!(first.shiplist.len(), 101);
+        let ship = &first.shiplist[0];
+        assert_eq!(
+            (
+                ship.is_locked,
+                ship.name.as_deref(),
+                ship.change_name_timestamp,
+                ship.common_flag,
+                ship.skin_id
+            ),
+            (1, Some("name"), Some(123), Some(2), 21)
+        );
+        assert_eq!(
+            Sc12010::decode(result[4].payload.as_slice())
+                .unwrap()
+                .ship_list
+                .len(),
+            150
+        );
+        assert!(result[3..=4].iter().all(|f| f.payload.len() <= 65530));
+        let skins = Sc12201::decode(result[6].payload.as_slice()).unwrap();
+        assert_eq!(
+            skins
+                .skin_list
+                .iter()
+                .map(|s| (s.id, s.time))
+                .collect::<Vec<_>>(),
+            vec![(21, 0)]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn shadow_skin_projection_preserves_independent_selections() {
+        use shokaku_core::proto::Kvdata;
+        let ship = Shipinfo {
+            id: 7,
+            skin_id: 10,
+            skin_shadow_list: vec![Kvdata { key: 1, value: 11 }],
+            ..Default::default()
+        };
+        let payload = Sc12001 {
+            shiplist: vec![ship],
+        }
+        .encode_to_vec();
+        let snapshot = Snapshot {
+            region: Region::Jp,
+            id: 1,
+            frames: vec![Frame {
+                marker: 0,
+                packet_id: 12001,
+                packet_index: 0,
+                payload: payload.clone(),
+            }],
+            owned_ship_ids: [7].into(),
+            ship_rename_info: Default::default(),
+        };
+        let mut doc = PlayerDocument::default();
+        doc.ship_skins.insert(
+            7,
+            ShipSkin {
+                skin_id: 20,
+                skin_shadow: 0,
+            },
+        );
+        doc.ship_shadow_skins.insert(7, [(1, 21), (4, 24)].into());
+        let roster = Roster::new(&snapshot, None, &doc);
+        let projected = Sc12001::decode(ships(&payload, &roster).unwrap().as_slice()).unwrap();
+        let ship = &projected.shiplist[0];
+        assert_eq!(ship.skin_id, 20);
+        assert_eq!(
+            ship.skin_shadow_list,
+            vec![Kvdata { key: 1, value: 21 }, Kvdata { key: 4, value: 24 }]
+        );
     }
 
     #[test]
@@ -252,6 +1790,7 @@ mod tests {
             },
         );
         let snapshot = Snapshot {
+            region: crate::login::Region::Jp,
             id: 1,
             frames: vec![Frame {
                 marker: 0,
@@ -262,7 +1801,7 @@ mod tests {
             owned_ship_ids: BTreeSet::from([7]),
             ship_rename_info: Default::default(),
         };
-        let roster = Roster::new(&snapshot, &doc);
+        let roster = Roster::new(&snapshot, None, &doc);
         let result =
             WireMessage::parse(&ships(&snapshot.frames[0].payload, &roster).unwrap()).unwrap();
         assert_eq!(result.fields[0], outer.fields[0]);
@@ -313,6 +1852,7 @@ mod tests {
             },
         ];
         let snapshot = Snapshot {
+            region: crate::login::Region::Jp,
             id: 1,
             frames,
             owned_ship_ids: BTreeSet::new(),
@@ -322,6 +1862,7 @@ mod tests {
             commander: Some(Commander {
                 name: Some("new".into()),
                 renamed_at: 0,
+                ..Commander::default()
             }),
             inventory: Some(Ledger {
                 deltas: vec![
@@ -382,7 +1923,14 @@ mod tests {
         .unwrap();
         let mut expected = Vec::new();
         for frame in &snapshot.frames {
-            expected.extend(encode_frame(frame.packet_id, 7, &frame.payload).unwrap());
+            let payload = if frame.packet_id == 11000 {
+                let mut message = WireMessage::parse(&frame.payload).unwrap();
+                message.set_varint(2, u64::from(super::super::monday_reference(Region::Jp)));
+                message.encode()
+            } else {
+                frame.payload.clone()
+            };
+            expected.extend(encode_frame(frame.packet_id, 7, &payload).unwrap());
         }
         assert_eq!(actual, expected);
     }
@@ -390,6 +1938,7 @@ mod tests {
     #[test]
     fn projects_current_time_into_both_login_time_frames() {
         let source = Snapshot {
+            region: crate::login::Region::Jp,
             id: 1,
             frames: vec![
                 Frame {
@@ -439,6 +1988,62 @@ mod tests {
                     );
                 } else {
                     assert_eq!(frame.payload, [0x08, 0x01]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn projects_regional_fixed_monday_reference_in_both_time_packets() {
+        let request = Frame {
+            marker: 0,
+            packet_id: 11001,
+            packet_index: 9,
+            payload: vec![8, 1],
+        };
+        for (region, reference) in [
+            (Region::Jp, 1_606_057_200u32),
+            (Region::Kr, 1_606_057_200),
+            (Region::Cn, 1_606_060_800),
+            (Region::Tw, 1_606_060_800),
+            (Region::En, 1_606_114_800),
+        ] {
+            let snapshot = Snapshot {
+                region,
+                id: 1,
+                frames: vec![
+                    Frame {
+                        marker: 0,
+                        packet_id: 11000,
+                        packet_index: 0,
+                        payload: WireMessage::default().encode(),
+                    },
+                    Frame {
+                        marker: 0,
+                        packet_id: 11002,
+                        packet_index: 0,
+                        payload: WireMessage::default().encode(),
+                    },
+                    Frame {
+                        marker: 0,
+                        packet_id: 11003,
+                        packet_index: 0,
+                        payload: vec![8, 1],
+                    },
+                ],
+                owned_ship_ids: BTreeSet::new(),
+                ship_rename_info: Default::default(),
+            };
+            for now in [1_700_000_000, 1_800_000_000] {
+                let output =
+                    project(&snapshot, 1, &request, &PlayerDocument::default(), now).unwrap();
+                let mut input = output.as_slice();
+                for id in [11000, 11002] {
+                    let frame = crate::protocol::read_frame(&mut input).unwrap().unwrap();
+                    assert_eq!(frame.packet_id, id);
+                    let body = WireMessage::parse(&frame.payload).unwrap();
+                    assert_eq!(body.last_varint(1), Some(u64::from(now)));
+                    assert_eq!(body.last_varint(2), Some(u64::from(reference)));
                 }
             }
         }

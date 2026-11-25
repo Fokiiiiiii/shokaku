@@ -1,0 +1,711 @@
+use crate::{
+    inventory::{Cost, Drop, DropKind, Inventory},
+    login::roster::Roster,
+    packet::Packet,
+    proto::{self, Activityinfo, Shipinfo},
+    router::{Commander, Ctx},
+};
+use prost::Message;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+const TYPE_SUMMARY: u64 = 38;
+const TYPE_BOSS: u64 = 52;
+const TYPE_NEW_SERVER_SHOP: u64 = 83;
+const TYPE_BLACK_FRIDAY_SHOP: u64 = 120;
+const BOSS_HP_MAX: u32 = 10_000;
+const SHOP_FAILURE: u32 = 1;
+
+pub struct Summary;
+impl Packet for Summary {
+    const REQUEST: u16 = 26021;
+    const RESPONSE: u16 = 26022;
+    type Request = proto::Cs26021;
+    type Response = proto::Sc26022;
+}
+
+pub struct BossPage;
+impl Packet for BossPage {
+    const REQUEST: u16 = 26031;
+    const RESPONSE: u16 = 26032;
+    type Request = proto::Cs26031;
+    type Response = proto::Sc26032;
+}
+
+pub struct NewServerShop;
+impl Packet for NewServerShop {
+    const REQUEST: u16 = 26041;
+    const RESPONSE: u16 = 26042;
+    type Request = proto::Cs26041;
+    type Response = proto::Sc26042;
+}
+
+pub struct NewServerShopBuy;
+impl Packet for NewServerShopBuy {
+    const REQUEST: u16 = 26043;
+    const RESPONSE: u16 = 26044;
+    type Request = proto::Cs26043;
+    type Response = proto::Sc26044;
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShopState {
+    #[serde(default)]
+    bought: BTreeMap<u32, BTreeMap<u32, u32>>,
+    #[serde(default)]
+    selected: BTreeMap<u32, BTreeMap<u32, Vec<u32>>>,
+}
+
+fn activity<'a>(ctx: &'a Ctx<'a>, id: u32) -> Option<(u64, Activityinfo, &'a Value)> {
+    let snapshot = ctx.snapshot?;
+    let infos = proto::Sc11200::decode(snapshot.payload(11200)?).ok()?;
+    let info = infos.activity_list.iter().find(|info| info.id == id)?;
+    if info.stop_time <= ctx.clock.unix_seconds() {
+        return None;
+    }
+    let template = ctx.gamedata?.world_config("activity_template", id)?;
+    let kind = template.get("type")?.as_u64()?;
+    Some((kind, info.clone(), template))
+}
+
+fn empty_summary() -> proto::Sc26022 {
+    proto::Sc26022 {
+        result: 1,
+        register_date: 0,
+        guild_name: String::new(),
+        chapter_id: 0,
+        marry_number: 0,
+        medal_number: 0,
+        furniture_number: 0,
+        furniture_worth: 0,
+        character_id: 0,
+        first_lady_id: 0,
+        first_lady_name: String::new(),
+        first_lady_time: 0,
+        first_online: 0,
+        world_max_task: 0,
+        collect_num: 0,
+        combat: 0,
+        ship_num_total: 0,
+        ship_num_120: 0,
+        ship_num_125: 0,
+        love200_num: 0,
+        skin_num: 0,
+        skin_ship_num: 0,
+    }
+}
+
+pub fn summary(ctx: &Ctx<'_>, commander: Commander, req: proto::Cs26021) -> Option<proto::Sc26022> {
+    if activity(ctx, req.act_id).is_none_or(|(kind, _, _)| kind != TYPE_SUMMARY) {
+        return Some(empty_summary());
+    }
+    let (snapshot, state) = (ctx.snapshot?, ctx.player_state?);
+    let document = state.read(Some(commander.0), Clone::clone)?;
+    let base = proto::Sc11003::decode(snapshot.payload(11003)?).ok()?;
+    let roster = Roster::new(snapshot, ctx.grant, &document);
+    let mut ships = Vec::new();
+    for id in roster.owned_ids() {
+        if let Some(bytes) = roster.ship_bytes(*id)
+            && let Ok(ship) = Shipinfo::decode(bytes.as_slice())
+        {
+            ships.push(ship);
+        }
+    }
+    let married = ships.iter().filter(|ship| ship.propose != 0).count() as u32;
+    let first = ships
+        .iter()
+        .filter(|ship| ship.propose != 0)
+        .min_by_key(|ship| ship.propose);
+    Some(proto::Sc26022 {
+        result: 0,
+        register_date: base.register_time,
+        guild_name: String::new(),
+        chapter_id: 0,
+        marry_number: married,
+        medal_number: 0,
+        furniture_number: 0,
+        furniture_worth: 0,
+        character_id: snapshot
+            .payload(11000)
+            .and_then(crate::wire::WireMessage::parse)
+            .and_then(|message| message.last_varint(4))
+            .and_then(|id| u32::try_from(id).ok())
+            .unwrap_or_default(),
+        first_lady_id: first.map_or(0, |ship| ship.template_id),
+        first_lady_name: first.and_then(|ship| ship.name.clone()).unwrap_or_default(),
+        first_lady_time: first.map_or(0, |ship| ship.propose),
+        first_online: base.register_time,
+        world_max_task: 0,
+        collect_num: 0,
+        combat: 0,
+        ship_num_total: ships.len() as u32,
+        ship_num_120: ships.iter().filter(|ship| ship.level >= 120).count() as u32,
+        ship_num_125: ships.iter().filter(|ship| ship.level >= 125).count() as u32,
+        love200_num: ships.iter().filter(|ship| ship.intimacy >= 20_000).count() as u32,
+        skin_num: document.ship_skins.len() as u32,
+        skin_ship_num: document.ship_skins.len() as u32,
+    })
+}
+
+const BOSS_MILESTONES: [u32; 4] = [7500, 5000, 2500, 0];
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BossMarks {
+    marks: BTreeMap<u32, BossMark>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BossMark {
+    boss_id: u32,
+    times: [u32; 4],
+}
+
+impl BossMarks {
+    pub fn valid(&self) -> bool {
+        self.marks.len() <= 4096
+            && self
+                .marks
+                .iter()
+                .all(|(&id, mark)| id != 0 && mark.boss_id != 0)
+    }
+
+    fn update(&mut self, activity: u32, boss_id: u32, hp: u32, now: u32) -> (Vec<u32>, u32) {
+        let mark = self.marks.entry(activity).or_insert(BossMark {
+            boss_id,
+            times: [0; 4],
+        });
+        if mark.boss_id != boss_id {
+            *mark = BossMark {
+                boss_id,
+                times: [0; 4],
+            };
+        }
+        for (index, threshold) in BOSS_MILESTONES.iter().enumerate() {
+            if hp <= *threshold && mark.times[index] == 0 {
+                mark.times[index] = now.max(1);
+            }
+        }
+        (
+            mark.times
+                .iter()
+                .copied()
+                .take_while(|time| *time != 0)
+                .collect(),
+            mark.times[3],
+        )
+    }
+}
+
+fn boss_hp(hp: u32, damage: u64) -> u32 {
+    if hp == 0 {
+        return BOSS_HP_MAX;
+    }
+    ((u64::from(hp).saturating_sub(damage) * u64::from(BOSS_HP_MAX)) / u64::from(hp)) as u32
+}
+
+pub fn boss_page(
+    ctx: &Ctx<'_>,
+    commander: Commander,
+    req: proto::Cs26031,
+) -> Option<proto::Sc26032> {
+    let failure = || proto::Sc26032 {
+        result: 1,
+        boss_hp: 0,
+        milestones: Vec::new(),
+        death: 0,
+    };
+    let Some((TYPE_BOSS, _, template)) = activity(ctx, req.act_id) else {
+        return Some(failure());
+    };
+    let data = ctx.gamedata?;
+    let Some(config_id) = template
+        .get("config_id")
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok())
+    else {
+        return Some(failure());
+    };
+    let boss_id = data
+        .world_config("activity_event_worldboss", config_id)
+        .and_then(|v| v.get("boss_id"))
+        .and_then(Value::as_array)
+        .and_then(|v| v.first())
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok());
+    let Some(boss_id) = boss_id else {
+        return Some(failure());
+    };
+    let Some(hp) = data
+        .world_config("extraenemy_template", boss_id)
+        .and_then(|v| v.get("hp"))
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok())
+    else {
+        return Some(failure());
+    };
+    let infos = proto::Sc11200::decode(ctx.snapshot?.payload(11200)?).ok()?;
+    let damage: u64 = infos
+        .activity_list
+        .iter()
+        .filter(|info| {
+            let Some(t) = data.world_config("activity_template", info.id) else {
+                return false;
+            };
+            if !matches!(t.get("type").and_then(Value::as_u64), Some(74 | 174)) {
+                return false;
+            }
+            t.get("config_id")
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                .and_then(|id| data.world_config("activity_event_pt", id))
+                .and_then(|v| v.get("link_id"))
+                .and_then(Value::as_u64)
+                == Some(u64::from(req.act_id))
+        })
+        .map(|info| u64::from(info.data1.unwrap_or(0)))
+        .sum();
+    let rate = boss_hp(hp, damage);
+    let result = ctx.player_state?.write(Some(commander.0), |doc| {
+        Ok::<_, ()>(
+            doc.activity_boss_marks
+                .get_or_insert_with(BossMarks::default)
+                .update(req.act_id, boss_id, rate, ctx.clock.unix_seconds()),
+        )
+    })?;
+    match result {
+        Ok((milestones, death)) => Some(proto::Sc26032 {
+            result: 0,
+            boss_hp: rate,
+            milestones,
+            death,
+        }),
+        Err(_) => Some(failure()),
+    }
+}
+
+fn shop_table(kind: u64) -> Option<&'static str> {
+    match kind {
+        TYPE_NEW_SERVER_SHOP => Some("newserver_shop_template"),
+        TYPE_BLACK_FRIDAY_SHOP => Some("blackfriday_shop_template"),
+        _ => None,
+    }
+}
+
+fn array_u32(value: Option<&Value>) -> Vec<u32> {
+    value
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_u64)
+        .filter_map(|n| u32::try_from(n).ok())
+        .collect()
+}
+
+fn goods_ids(template: &Value) -> Vec<u32> {
+    match template.get("config_data") {
+        Some(Value::String(value)) => serde_json::from_str::<Value>(value)
+            .ok()
+            .as_ref()
+            .map(|value| array_u32(Some(value)))
+            .unwrap_or_default(),
+        value => array_u32(value),
+    }
+}
+
+pub fn shop(ctx: &Ctx<'_>, commander: Commander, req: proto::Cs26041) -> Option<proto::Sc26042> {
+    let Some((kind, info, template)) = activity(ctx, req.act_id) else {
+        return Some(proto::Sc26042 {
+            result: 1,
+            start_time: 0,
+            stop_time: 0,
+            goods: Vec::new(),
+        });
+    };
+    let Some(table_name) = shop_table(kind) else {
+        return Some(proto::Sc26042 {
+            result: 1,
+            start_time: 0,
+            stop_time: 0,
+            goods: Vec::new(),
+        });
+    };
+    let state = ctx.player_state?;
+    let document = state.read(Some(commander.0), Clone::clone)?;
+    let start = shop_start_time(template, info.stop_time, &document.region);
+    if ctx.clock.unix_seconds() < start {
+        return Some(proto::Sc26042 {
+            result: SHOP_FAILURE,
+            start_time: 0,
+            stop_time: 0,
+            goods: Vec::new(),
+        });
+    }
+    let purchased = document.activity_shop_purchases.unwrap_or_default();
+    let ids = goods_ids(template);
+    let mut goods = Vec::new();
+    for id in ids {
+        if let Some(config) = ctx.gamedata?.world_config(table_name, id) {
+            let limit = val(config, "goods_purchase_limit");
+            let used = purchased
+                .bought
+                .get(&req.act_id)
+                .and_then(|v| v.get(&id))
+                .copied()
+                .unwrap_or_default();
+            goods.push(proto::ActGoodsInfo {
+                id,
+                count: limit.saturating_sub(used),
+                bought_record: purchased
+                    .selected
+                    .get(&req.act_id)
+                    .and_then(|v| v.get(&id))
+                    .cloned()
+                    .unwrap_or_default(),
+            });
+        }
+    }
+    Some(proto::Sc26042 {
+        result: 0,
+        start_time: start,
+        stop_time: info.stop_time,
+        goods,
+    })
+}
+
+fn val(value: &Value, field: &str) -> u32 {
+    value
+        .get(field)
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok())
+        .unwrap_or_default()
+}
+
+fn shop_start_time(template: &Value, stop_time: u32, region: &str) -> u32 {
+    fn find_new_user_days(value: &Value) -> Option<u32> {
+        match value {
+            Value::Array(values) => {
+                if values.first().and_then(Value::as_str) == Some("newuser") {
+                    return values
+                        .get(2)
+                        .and_then(Value::as_u64)
+                        .and_then(|v| u32::try_from(v).ok());
+                }
+                values.iter().find_map(find_new_user_days)
+            }
+            Value::Object(values) => values.values().find_map(find_new_user_days),
+            _ => None,
+        }
+    }
+    let time = template.get("time").and_then(|value| match value {
+        Value::String(encoded) => serde_json::from_str(encoded).ok(),
+        value => Some(value.clone()),
+    });
+    fn find_timer_start(value: &Value, region: &str) -> Option<u32> {
+        match value {
+            Value::Array(values) if values.first().and_then(Value::as_str) == Some("timer") => {
+                crate::activity_permanent::timer_timestamp(values.get(1)?, region)
+            }
+            Value::Array(values) => values
+                .iter()
+                .find_map(|value| find_timer_start(value, region)),
+            Value::Object(values) => values
+                .values()
+                .find_map(|value| find_timer_start(value, region)),
+            _ => None,
+        }
+    }
+    let new_user_start = time
+        .as_ref()
+        .and_then(find_new_user_days)
+        .map(|days| stop_time.saturating_sub(days.saturating_mul(86_400)));
+    let timer_start = time
+        .as_ref()
+        .and_then(|value| find_timer_start(value, region));
+    new_user_start.unwrap_or(0).max(timer_start.unwrap_or(0))
+}
+
+fn already_selected(
+    shop: &ShopState,
+    activity: u32,
+    goods: u32,
+    selected: &[proto::ActGoodsBuy],
+) -> bool {
+    let bought = shop
+        .selected
+        .get(&activity)
+        .and_then(|rows| rows.get(&goods));
+    selected
+        .iter()
+        .any(|item| bought.is_some_and(|ids| ids.contains(&item.itemid)))
+}
+
+fn pay_shop_price(
+    inventory: &Inventory,
+    ledger: &crate::inventory::Ledger,
+    currency: u32,
+    price: u32,
+) -> Result<crate::inventory::Ledger, crate::inventory::InventoryError> {
+    if price == 0 {
+        return Ok(ledger.clone());
+    }
+    inventory.spend(
+        ledger,
+        &[Cost {
+            kind: DropKind::Resource,
+            id: currency,
+            count: u64::from(price),
+        }],
+    )
+}
+
+pub fn shop_buy(
+    ctx: &Ctx<'_>,
+    commander: Commander,
+    req: proto::Cs26043,
+) -> Option<proto::Sc26044> {
+    let fail = || proto::Sc26044 {
+        result: SHOP_FAILURE,
+        drop_list: Vec::new(),
+    };
+    let Some((kind, info, template)) = activity(ctx, req.act_id) else {
+        return Some(fail());
+    };
+    let Some(table_name) = shop_table(kind) else {
+        return Some(fail());
+    };
+    if !goods_ids(template).contains(&req.goodsid) {
+        return Some(fail());
+    }
+    let config = ctx.gamedata?.world_config(table_name, req.goodsid)?;
+    let region = ctx
+        .player_state?
+        .read(Some(commander.0), |doc| doc.region.clone())?;
+    let start = shop_start_time(template, info.stop_time, &region);
+    let unlock = if kind == TYPE_NEW_SERVER_SHOP {
+        val(config, "unlock_time")
+    } else {
+        0
+    };
+    if ctx.clock.unix_seconds() < start.saturating_add(unlock) {
+        return Some(fail());
+    }
+    let goods = array_u32(config.get("goods"));
+    if goods.is_empty() || val(config, "resource_category") != 1 {
+        return Some(fail());
+    }
+    let goods_type = val(config, "goods_type");
+    let times = if goods_type == 2 || goods_type == 4 {
+        if req.selected.is_empty()
+            || req
+                .selected
+                .iter()
+                .any(|s| !goods.contains(&s.itemid) || s.count == 0)
+        {
+            return Some(fail());
+        }
+        if goods_type == 4 {
+            let mut seen = std::collections::BTreeSet::new();
+            if req
+                .selected
+                .iter()
+                .any(|selected| selected.count != 1 || !seen.insert(selected.itemid))
+            {
+                return Some(fail());
+            }
+        }
+        req.selected.iter().map(|s| s.count).sum::<u32>()
+    } else {
+        if req.selected.len() != 1 || req.selected[0].itemid != goods[0] {
+            return Some(fail());
+        }
+        req.selected[0].count
+    };
+    if times == 0 {
+        return Some(fail());
+    }
+    let limit = val(config, "goods_purchase_limit");
+    let state = ctx.player_state?;
+    let snapshot = ctx.snapshot?;
+    let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
+    let mut response = fail();
+    let wrote = state.write(Some(commander.0), |doc| {
+        let mut shop = doc.activity_shop_purchases.clone().unwrap_or_default();
+        if goods_type == 4 && already_selected(&shop, req.act_id, req.goodsid, &req.selected) {
+            return Err(());
+        }
+        let bought = shop
+            .bought
+            .entry(req.act_id)
+            .or_default()
+            .entry(req.goodsid)
+            .or_default();
+        if bought.saturating_add(times) > limit {
+            return Err(());
+        }
+        let price = val(config, "resource_num")
+            .saturating_sub(val(config, "discount"))
+            .saturating_mul(times);
+        let mut ledger = pay_shop_price(
+            &inventory,
+            &doc.inventory.clone().unwrap_or_default(),
+            val(config, "resource_type"),
+            price,
+        )
+        .map_err(|_| ())?;
+        let mut drops = Vec::new();
+        let item_type = val(config, "type");
+        let count_each = val(config, "num");
+        if goods_type == 2 || goods_type == 4 {
+            for selection in &req.selected {
+                let count = selection.count.saturating_mul(count_each);
+                drops.push(Drop {
+                    kind: DropKind::from_lua(item_type),
+                    id: selection.itemid,
+                    count: u64::from(count),
+                });
+                if goods_type == 4 {
+                    shop.selected
+                        .entry(req.act_id)
+                        .or_default()
+                        .entry(req.goodsid)
+                        .or_default()
+                        .push(selection.itemid);
+                }
+            }
+        } else {
+            drops.push(Drop {
+                kind: DropKind::from_lua(item_type),
+                id: goods[0],
+                count: u64::from(count_each.saturating_mul(times)),
+            });
+        }
+        ledger = inventory.grant(&ledger, &drops).map_err(|_| ())?;
+        *bought += times;
+        doc.inventory = Some(ledger);
+        doc.activity_shop_purchases = Some(shop);
+        response = proto::Sc26044 {
+            result: 0,
+            drop_list: drops
+                .into_iter()
+                .map(|drop| proto::Dropinfo {
+                    r#type: match drop.kind {
+                        DropKind::Resource => 1,
+                        DropKind::Item => 2,
+                        DropKind::Unsupported(id) => id,
+                    },
+                    id: drop.id,
+                    number: drop.count.min(u64::from(u32::MAX)) as u32,
+                })
+                .collect(),
+        };
+        Ok::<_, ()>(())
+    });
+    if !matches!(wrote, Some(Ok(()))) {
+        return Some(fail());
+    }
+    Some(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_shop_goods_from_activity_configuration() {
+        let string_config = serde_json::json!({"config_data": "[21,22,23]"});
+        let array_config = serde_json::json!({"config_data": [31,32]});
+        assert_eq!(goods_ids(&string_config), vec![21, 22, 23]);
+        assert_eq!(goods_ids(&array_config), vec![31, 32]);
+    }
+
+    #[test]
+    fn persists_purchase_counts_and_selectable_history() {
+        let mut state = ShopState::default();
+        state.bought.entry(10).or_default().insert(20, 2);
+        state
+            .selected
+            .entry(10)
+            .or_default()
+            .insert(20, vec![31, 32]);
+        let encoded = serde_json::to_vec(&state).unwrap();
+        let decoded: ShopState = serde_json::from_slice(&encoded).unwrap();
+        assert_eq!(decoded.bought[&10][&20], 2);
+        assert_eq!(decoded.selected[&10][&20], vec![31, 32]);
+    }
+
+    #[test]
+    fn selectable_purchase_history_is_scoped_to_activity_and_goods() {
+        let mut state = ShopState::default();
+        state.selected.entry(10).or_default().insert(20, vec![30]);
+        let selected = vec![proto::ActGoodsBuy {
+            itemid: 30,
+            count: 1,
+        }];
+        assert!(already_selected(&state, 10, 20, &selected));
+        assert!(!already_selected(&state, 11, 20, &selected));
+        assert!(!already_selected(&state, 10, 21, &selected));
+    }
+
+    #[test]
+    fn new_user_shop_start_uses_the_activity_window() {
+        let template = serde_json::json!({"time": "[[\"newuser\",0,7,0],[\"timer\",0,30]]"});
+        assert_eq!(shop_start_time(&template, 2_000_000, "JP"), 1_395_200);
+    }
+
+    #[test]
+    fn timed_shop_start_respects_server_timezone_and_new_user_window() {
+        let timer = serde_json::json!({"time": ["timer", [[2024, 1, 1], [0, 0, 0]], [[2024, 2, 1], [0, 0, 0]]]});
+        assert_eq!(shop_start_time(&timer, 1_706_745_600, "JP"), 1_704_034_800);
+        let combined = serde_json::json!({"time": [["newuser", 0, 7, 0], ["timer", [[2024, 1, 1], [0, 0, 0]], [[2024, 2, 1], [0, 0, 0]]]]});
+        assert_eq!(
+            shop_start_time(&combined, 1_704_124_800, "JP"),
+            1_704_034_800
+        );
+    }
+
+    #[test]
+    fn free_shop_goods_can_be_granted_without_spending() {
+        let inventory = Inventory::default();
+        let ledger = crate::inventory::Ledger::default();
+        let paid = pay_shop_price(&inventory, &ledger, 1, 0).unwrap();
+        let granted = inventory
+            .grant(
+                &paid,
+                &[Drop {
+                    kind: DropKind::Item,
+                    id: 42,
+                    count: 2,
+                }],
+            )
+            .unwrap();
+        assert_eq!(inventory.effective(&granted).balance(DropKind::Item, 42), 2);
+        assert!(pay_shop_price(&inventory, &ledger, 1, 1).is_err());
+    }
+}
+
+#[cfg(test)]
+mod boss_progress_tests {
+    use super::*;
+
+    #[test]
+    fn boss_damage_and_milestones_persist_first_reached_time() {
+        let mut marks = BossMarks::default();
+        assert_eq!(boss_hp(100, 30), 7000);
+        assert_eq!(marks.update(1, 2, 7000, 100), (vec![100], 0));
+        assert_eq!(
+            marks.update(1, 2, boss_hp(100, 100), 200),
+            (vec![100, 200, 200, 200], 200)
+        );
+        let mut restored: BossMarks =
+            serde_json::from_slice(&serde_json::to_vec(&marks).unwrap()).unwrap();
+        assert_eq!(
+            restored.update(1, 2, 0, 300),
+            (vec![100, 200, 200, 200], 200)
+        );
+        assert_eq!(restored.update(1, 3, 10000, 400), (vec![], 0));
+    }
+}

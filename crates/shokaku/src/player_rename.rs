@@ -10,6 +10,70 @@ pub const RENAME_COOLDOWN: u32 = 2_592_000;
 pub const MINIMUM_LEVEL: u32 = 25;
 pub const NAME_CHANGE_ITEM_ID: u32 = 15_009;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RenameRules {
+    pub minimum_level: u32,
+    pub cooldown: u32,
+    pub cost: Cost,
+}
+
+impl Default for RenameRules {
+    fn default() -> Self {
+        Self {
+            minimum_level: MINIMUM_LEVEL,
+            cooldown: RENAME_COOLDOWN,
+            cost: Cost {
+                kind: DropKind::Item,
+                id: NAME_CHANGE_ITEM_ID,
+                count: 1,
+            },
+        }
+    }
+}
+
+impl RenameRules {
+    pub fn from_gamedata(data: Option<&crate::gamedata::GameData>) -> Self {
+        let Some(data) = data else {
+            return Self::default();
+        };
+        Self::from_entries(
+            data.gameset("player_name_change_lv_limit"),
+            data.gameset("player_name_cold_time"),
+            data.gameset("player_name_change_cost"),
+        )
+    }
+
+    fn from_entries(
+        level: Option<&crate::gamedata::GameSetEntry>,
+        cooldown: Option<&crate::gamedata::GameSetEntry>,
+        cost: Option<&crate::gamedata::GameSetEntry>,
+    ) -> Self {
+        let mut rules = Self::default();
+        if let Some(value) = level.and_then(|v| u32::try_from(v.key_value).ok()) {
+            rules.minimum_level = value;
+        }
+        if let Some(value) = cooldown.and_then(|v| u32::try_from(v.key_value).ok()) {
+            rules.cooldown = value;
+        }
+        if let Some(values) = cost
+            .and_then(|v| v.description.as_ref())
+            .and_then(|v| v.as_array())
+            && let [Some(kind), Some(id), Some(count)] =
+                std::array::from_fn(|i| values.get(i).and_then(|v| v.as_u64()))
+            && let (Ok(kind), Ok(id)) = (u32::try_from(kind), u32::try_from(id))
+            && matches!(kind, 1 | 2)
+            && count > 0
+        {
+            rules.cost = Cost {
+                kind: DropKind::from_lua(kind),
+                id,
+                count,
+            };
+        }
+        rules
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RenameError {
     UnsupportedType,
@@ -52,9 +116,30 @@ pub struct RenamePlan {
     pub renamed_at: u32,
 }
 
-fn valid_name(name: &str) -> bool {
+pub(crate) fn snapshot_cooldown_active(deadline: u32, now: u32) -> bool {
+    deadline > now
+}
+
+pub(crate) fn valid_name(name: &str) -> bool {
     let count = name.chars().count();
-    (4..=14).contains(&count) && !name.chars().any(char::is_control) && name.trim() == name
+    (4..=14).contains(&count) && !name.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+pub(crate) fn clear_illegal_name_flag(payload: &[u8]) -> Option<Vec<u8>> {
+    let player = shokaku_core::proto::Sc11003::decode(payload).ok()?;
+    let mut message = crate::wire::WireMessage::parse(payload)?;
+    message.fields.retain(|field| field.tag != 28);
+    message.fields.extend(
+        player
+            .flag_list
+            .into_iter()
+            .filter(|flag| *flag != 1_000_010)
+            .map(|flag| crate::wire::WireField {
+                tag: 28,
+                value: crate::wire::WireValue::Varint(u64::from(flag)),
+            }),
+    );
+    Some(message.encode())
 }
 
 pub fn evaluate(
@@ -63,13 +148,23 @@ pub fn evaluate(
     name: &str,
     now: u32,
 ) -> Result<RenamePlan, RenameError> {
+    evaluate_with_rules(facts, request_type, name, now, &RenameRules::default())
+}
+
+pub fn evaluate_with_rules(
+    facts: &RenameFacts<'_>,
+    request_type: u32,
+    name: &str,
+    now: u32,
+    rules: &RenameRules,
+) -> Result<RenamePlan, RenameError> {
     if request_type != 1 {
         return Err(RenameError::UnsupportedType);
     }
-    if facts.level < MINIMUM_LEVEL {
+    if facts.level < rules.minimum_level {
         return Err(RenameError::LevelTooLow);
     }
-    if facts.last_renamed_at.saturating_add(RENAME_COOLDOWN) > now {
+    if facts.last_renamed_at != 0 && facts.last_renamed_at.saturating_add(rules.cooldown) > now {
         return Err(RenameError::Cooldown);
     }
     if name == facts.current_name {
@@ -78,14 +173,9 @@ pub fn evaluate(
     if !valid_name(name) {
         return Err(RenameError::InvalidName);
     }
-    let costs = [Cost {
-        kind: DropKind::Item,
-        id: NAME_CHANGE_ITEM_ID,
-        count: 1,
-    }];
     let new_ledger = facts
         .inventory
-        .spend(facts.ledger, &costs)
+        .spend(facts.ledger, std::slice::from_ref(&rules.cost))
         .map_err(|error| match error {
             InventoryError::Insufficient { .. } => RenameError::InsufficientItem,
             _ => RenameError::Inventory,
@@ -125,6 +215,70 @@ pub fn handle(
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn snapshot_cooldown_uses_the_stored_deadline_directly() {
+        assert!(super::snapshot_cooldown_active(100, 99));
+        assert!(!super::snapshot_cooldown_active(100, 100));
+        assert!(!super::snapshot_cooldown_active(0, 100));
+    }
+
+    #[test]
+    fn configured_rename_rules_control_level_cooldown_and_cost() {
+        use crate::gamedata::GameSetEntry;
+        let level = GameSetEntry {
+            key_value: 10,
+            description: None,
+        };
+        let cooldown = GameSetEntry {
+            key_value: 60,
+            description: None,
+        };
+        let cost = GameSetEntry {
+            key_value: 0,
+            description: Some(serde_json::json!([2, 15009, 2])),
+        };
+        let rules = RenameRules::from_entries(Some(&level), Some(&cooldown), Some(&cost));
+        let inventory = inventory(2);
+        let ledger = Ledger::default();
+        let eligible = facts(&inventory, &ledger, "OldName", 100, 10);
+        assert_eq!(
+            evaluate_with_rules(&eligible, 1, "NewName", 159, &rules),
+            Err(RenameError::Cooldown)
+        );
+        let plan = evaluate_with_rules(&eligible, 1, "NewName", 160, &rules).unwrap();
+        assert_eq!(plan.new_ledger.deltas[0].amount, -2);
+        assert_eq!(
+            evaluate_with_rules(
+                &facts(&inventory, &ledger, "OldName", 0, 9),
+                1,
+                "NewName",
+                160,
+                &rules
+            ),
+            Err(RenameError::LevelTooLow)
+        );
+    }
+
+    #[test]
+    fn clears_illegal_name_from_packed_and_unpacked_flags() {
+        let player = shokaku_core::proto::Sc11003 {
+            flag_list: vec![42, 1_000_010],
+            ..Default::default()
+        };
+        let mut wire = crate::wire::WireMessage::parse(&player.encode_to_vec()).unwrap();
+        wire.fields.push(crate::wire::WireField {
+            tag: 28,
+            value: crate::wire::WireValue::LengthDelimited(vec![0xca, 0x84, 0x3d, 43]),
+        });
+        let result = clear_illegal_name_flag(&wire.encode()).unwrap();
+        assert_eq!(
+            shokaku_core::proto::Sc11003::decode(result.as_slice())
+                .unwrap()
+                .flag_list,
+            vec![42, 43]
+        );
+    }
 
     fn inventory(count: u64) -> Inventory {
         let count = u32::try_from(count).unwrap();
@@ -253,6 +407,11 @@ mod tests {
                 false,
             ),
             (
+                "internal whitespace",
+                evaluate(&eligible, 1, "New Name", 100 + RENAME_COOLDOWN),
+                false,
+            ),
+            (
                 "control character",
                 evaluate(&eligible, 1, "New\nName", 100 + RENAME_COOLDOWN),
                 false,
@@ -261,6 +420,21 @@ mod tests {
         for (label, outcome, expected_ok) in cases {
             assert_eq!(outcome.is_ok(), expected_ok, "{label}");
         }
+    }
+
+    #[test]
+    fn first_rename_has_no_cooldown() {
+        let inv = inventory(1);
+        let ledger = Ledger::default();
+        let context = facts(&inv, &ledger, "OldName", 0, 25);
+        let plan = evaluate(&context, 1, "NewName", 1_000).unwrap();
+        assert_eq!(plan.new_name, "NewName");
+        assert_eq!(plan.renamed_at, 1_000);
+        let next = facts(&inv, &plan.new_ledger, "NewName", plan.renamed_at, 25);
+        assert_eq!(
+            evaluate(&next, 1, "NextName", 1_001),
+            Err(RenameError::Cooldown)
+        );
     }
 
     #[test]

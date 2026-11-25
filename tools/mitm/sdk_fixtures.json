@@ -1,0 +1,496 @@
+{
+ "/common/config": {
+  "method": "POST",
+  "request": {
+   "StoreName": "googleplay"
+  },
+  "response": {
+   "Code": 200,
+   "Data": {
+    "AppConfig": {
+     "ACCOUNT_RETRIEVAL": {
+      "FIRST_LOGIN_POPUP": false,
+      "LOGIN_POPUP": false,
+      "PAGE_URL": ""
+     },
+     "AGREEMENT_POPUP_TYPE": "Browser",
+     "APPLE_CURRENCY_BLOCK_LIST": null,
+     "APP_CLIENT_LANG": [
+      "ja"
+     ],
+     "APP_DEBUG": 0,
+     "APP_GL": "ja",
+     "BIND_METHOD": [
+      "google",
+      "apple_jp",
+      "amazon"
+     ],
+     "CAPTCHA_ENABLED": false,
+     "CLIENT_LOG_REPORTING": {
+      "ENABLE": false
+     },
+     "CREDIT_INVESTIGATION": "0.0",
+     "DESTROY_USER_DAYS": 14,
+     "DESTROY_USER_ENABLE": 1,
+     "DETECTION_ADDRESS": {
+      "AUTO": {
+       "DNS": null,
+       "HTTP": [
+        "https://jp-sdk-api.yostarplat.com",
+        "https://blhxstatic.yo-star.com/boce.png"
+       ],
+       "MTR": [
+        "https://jp-sdk-api.yostarplat.com",
+        "https://blhxstatic.yo-star.com/boce.png"
+       ],
+       "PING": null,
+       "TCP": null
+      },
+      "ENABLE": false,
+      "ENABLE_MANUAL": true,
+      "INTERNET": "https://www.google.com",
+      "INTERNET_ADDRESS": "https://www.google.com",
+      "NETWORK_ENDPORINT": "https://ap-southeast-1.log.aliyuncs.com",
+      "NETWORK_PROJECT": "yostar-oversea-netsdk-logging",
+      "NETWORK_SECRET_KEY": ""
+     },
+     "ENABLE_AGREEMENT": true,
+     "ENABLE_MULTI_LANG_AGREEMENT": false,
+     "ENABLE_TEXT_REVIEW": true,
+     "ERROR_CODE": "6.4",
+     "FILE_DOMAIN": "https://storage.googleapis.com/sdkplat-jp-prod",
+     "GEETEST_ENABLE": false,
+     "GEETEST_ID": "",
+     "GOOGLE_ANALYTICS_MEASUREMENT_ID": "",
+     "MIGRATE_POPUP": true,
+     "MINORS_SHOP_AGREEMENT_PAY_DISPLAY": false,
+     "NICKNAME_REG": "^[A-Za-z0-9぀-ゟ゠-ヿ一-龥豈-鶴]{2,16}$",
+     "PASSPORT_DESTROY_DAYS": 15,
+     "POPUP": {
+      "Data": [
+       {
+        "Lang": "ja",
+        "Text": "Yostar IDを作成"
+       },
+       {
+        "Lang": "en",
+        "Text": "Create a Yostar account"
+       },
+       {
+        "Lang": "kr",
+        "Text": "YOSTAR 계정 가입하기"
+       },
+       {
+        "Lang": "fr",
+        "Text": "Créez votre compte Yostar"
+       },
+       {
+        "Lang": "de",
+        "Text": "Einen Yostar-Account erstellen"
+       }
+      ],
+      "Enable": true
+     },
+     "PRIVACY_AGREEMENT": "0.1",
+     "RECHARGE_LIMIT": {
+      "Enable": true,
+      "Items": [
+       {
+        "Min": 0,
+        "Max": 15,
+        "Amount": 5000
+       },
+       {
+        "Min": 16,
+        "Max": 17,
+        "Amount": 20000
+       }
+      ],
+      "IsOneLimit": false,
+      "OneLimitAmount": 0
+     },
+     "SHARE": {
+      "CaptureScreen": {
+       "AutoCloseDelay": 0,
+       "Enabled": false
+      },
+      "Facebook": {
+       "AppID": "",
+       "Enabled": false
+      },
+      "Instagram": {
+       "Enabled": false
+      },
+      "Kakao": {
+       "AppKey": "",
+       "Enabled": false
+      },
+      "Naver": {
+       "Enabled": false
+      },
+      "Twitter": {
+       "Enabled": false
+      }
+     },
+     "SURVEY_POPUP_TYPE": "Browser",
+     "UDATA": {
+      "Enable": false,
+      "URL": ""
+     },
+     "USER_AGREEMENT": "0.1",
+     "YOSTAR_PREFIX": "user"
+    },
+    "EuropeUnion": false,
+    "StoreConfig": {
+     "ADJUST_APPID": "23o9jwysb5q8",
+     "ADJUST_CHARGEEVENTTOKEN": "",
+     "ADJUST_ENABLED": 0,
+     "ADJUST_EVENTTOKENS": {
+      "12-4_clear": "zg3vax",
+      "13-1_clear": "1nteoc",
+      "13-2_clear": "3tov01",
+      "13-3_clear": "lp5cp0",
+      "13-4_clear": "ask5e9",
+      "3-4_clear": "boxbkq",
+      "4-4_clear": "3jqyma",
+      "5-4_clear": "6ishmb",
+      "6-4_clear": "513aji",
+      "account_create": "wnw5ej",
+      "auditoriumLV_10": "ebtuv6",
+      "auditoriumLV_8": "xvk861",
+      "auditoriumLV_9": "8nxsmo",
+      "character_Max_level": "fkm0bk",
+      "construct": "wjmfn7",
+      "cube_Consumption": "rpa161",
+      "cube_acquisition": "1co9zl",
+      "first_purchase_sdk": "dbbyq2",
+      "hard_clear": "c8mtfl",
+      "level_30": "gxc5vc",
+      "level_40": "cao675",
+      "levelup": "w8o1wq",
+      "married": "vtytp3",
+      "purchase": "e1d5u3",
+      "purchase_click": "sjbtep",
+      "purchase_click_diamond": "3q0yrr",
+      "purchase_click_giftbag": "5wuzh4",
+      "purchase_click_monthlycard": "awd6j1",
+      "purchase_first": "nggyff",
+      "remodeled": "r9y4k4",
+      "role_create": "1smt5f",
+      "role_info_upload": "d01t01",
+      "role_levelup": "ld6203",
+      "role_login": "tivwka",
+      "role_logout": "o13975",
+      "secondday_retention": "kjypvb",
+      "seventhday_retention": "3jl00e",
+      "stage": "1px566",
+      "stage_laps": "j7g3wd",
+      "strengthen": "rhllmq",
+      "tutorial_complete": "sh7b5v",
+      "tutorial_complete_1": "8mssq4",
+      "tutorial_complete_2": "wn6n3r",
+      "tutorial_complete_3": "c2663t",
+      "tutorial_complete_4": "s82jhk",
+      "user_charge": "bx6vg3",
+      "yostarsdk_account_bind": "tirioj",
+      "yostarsdk_behavior_check": "759019",
+      "yostarsdk_cancle_del_account": "adaiun",
+      "yostarsdk_del_account": "k5bxlq",
+      "yostarsdk_del_account_intention": "fz41sh",
+      "yostarsdk_err": "s94dlv",
+      "yostarsdk_init": "uplf0c",
+      "yostarsdk_user_login": "x43ag3",
+      "yostarsdk_user_open_review": "43tcxn",
+      "yostarsdk_user_open_survey": "ez19ai",
+      "yostarsdk_user_paid_level": "qxjosw",
+      "yostarsdk_user_pay_canceled": "xa8g6i",
+      "yostarsdk_user_pay_intention": "pn2d7l",
+      "yostarsdk_user_share": "iu2ix6",
+      "yostarsdk_user_share_intention": "dw3peg",
+      "yostarsdk_user_switch_account": "vizmia",
+      "ysdk_err": "45mg71",
+      "七日目継続率": "ymz214",
+      "二日目継続率": "ei5f5f"
+     },
+     "ADJUST_ISDEBUG": 0,
+     "AIRWALLEX_ENABLED": false,
+     "AI_HELP": {
+      "DisplayType": "Browser",
+      "Enable": 1,
+      "Mode": "faq"
+     },
+     "CODA_ENABLED": false,
+     "ENABLED_PAY": {
+      "AIRWALLEX_ENABLED": false,
+      "CODA_ENABLED": false,
+      "GMOAlipay": false,
+      "GMOAu": false,
+      "GMOCreditcard": false,
+      "GMOCvs": false,
+      "GMODocomo": false,
+      "GMOPaypal": false,
+      "GMOPaypay": false,
+      "GMOSoftbank": false,
+      "MYCARD_ENABLED": false,
+      "PAYPAL_ENABLED": false,
+      "PINGPONG_ENABLED": false,
+      "RAZER_ENABLED": false,
+      "STEAM_ENABLED": false,
+      "STRIPE_ENABLED": false,
+      "TOSS_ENABLED": false,
+      "WEBMONEY_ENABLED": false
+     },
+     "FACEBOOK_APPID": "",
+     "FACEBOOK_CLIENT_TOKEN": "",
+     "FACEBOOK_SECRET": "",
+     "FIREBASE_ENABLED": 1,
+     "GMO_CC_JS": "https://",
+     "GMO_CC_KEY": "",
+     "GMO_CC_SHOPID": "",
+     "GMO_PAY_CHANNEL": {
+      "GMOAlipay": false,
+      "GMOAu": false,
+      "GMOCreditcard": false,
+      "GMOCvs": false,
+      "GMODocomo": false,
+      "GMOPaypal": false,
+      "GMOPaypay": false,
+      "GMOSoftbank": false
+     },
+     "GMO_PAY_ENABLED": false,
+     "GOOGLE_CLIENT_ID": "176193228155-cjvden29b3on1b9inmi69q3l1ga77fdh.apps.googleusercontent.com",
+     "GUEST_CREATE_METHOD": 0,
+     "GUIDE_POPUP": {
+      "DATA": null,
+      "ENABLE": 0
+     },
+     "GoogleClientID": "176193228155-cjvden29b3on1b9inmi69q3l1ga77fdh.apps.googleusercontent.com",
+     "LOGIN": {
+      "DEFAULT": "yostar",
+      "ICON_SIZE": "big",
+      "SORT": [
+       "transcode",
+       "device",
+       "google"
+      ]
+     },
+     "MYCARD_ENABLED": false,
+     "ONE_STORE_LICENSE_KEY": "",
+     "PAYPAL_ENABLED": false,
+     "PINGPONG_ENABLED": false,
+     "RAZER_ENABLED": false,
+     "REMOTE_CONFIG": [],
+     "SAMSUNG_SANDBOX_MODE": false,
+     "STEAM_APPID": "",
+     "STEAM_ENABLED": false,
+     "STEAM_PAY_APPID": "",
+     "STRIPE_ENABLED": false,
+     "TOSS_ENABLED": false,
+     "TWITTER_KEY": "",
+     "TWITTER_SECRET": "",
+     "WEBMONEY_ENABLED": false
+    }
+   },
+   "Msg": "OK"
+  }
+ },
+ "/": {
+  "method": "GET",
+  "request": null,
+  "response": {
+   "Code": 200,
+   "Msg": "OK",
+   "Data": "Hello world"
+  }
+ },
+ "/user/pgs-oauth-code": {
+  "method": "POST",
+  "request": {
+   "Code": "REDACTED"
+  },
+  "response": {
+   "Code": 100811,
+   "Data": {},
+   "Msg": "PGS获取Code信息失败:The provided client secret is invalid."
+  }
+ },
+ "/common/client-log": {
+  "method": "POST",
+  "request": {
+   "Code": "REDACTED",
+   "Data": "REDACTED"
+  },
+  "response": {
+   "Code": 200,
+   "Data": {},
+   "Msg": "OK"
+  }
+ },
+ "/common/client-info": {
+  "method": "POST",
+  "request": {},
+  "response": {
+   "Code": 200,
+   "Data": {
+    "EuropeUnion": false
+   },
+   "Msg": "OK"
+  }
+ },
+ "/user/quick-login": {
+  "method": "POST",
+  "request": {
+   "Geetest": {
+    "CaptchaID": null,
+    "CaptchaOutput": null,
+    "GenTime": null,
+    "LotNumber": null,
+    "PassToken": null
+   }
+  },
+  "response": {
+   "Code": 200,
+   "Data": {
+    "AgeVerifyMethod": 0,
+    "Destroy": null,
+    "IsTestAccount": false,
+    "Keys": null,
+    "ServerNowAt": 1795587067,
+    "UserInfo": {
+     "ID": "10000000001",
+     "UID2": 0,
+     "PID": "JP-AZURLANE",
+     "Token": "TOKEN_PLACEHOLDER",
+     "Birthday": "",
+     "RegChannel": "googleplay",
+     "TransCode": "",
+     "State": 1,
+     "DeviceID": "DEVICE_PLACEHOLDER",
+     "CreatedAt": 1789385743
+    },
+    "Yostar": null,
+    "YostarDestroy": null
+   },
+   "Msg": "OK"
+  }
+ },
+ "/common/version": {
+  "method": "POST",
+  "request": {
+   "Type": [
+    "user_agreement",
+    "privacy_agreement",
+    "credit_investigation"
+   ]
+  },
+  "response": {
+   "Code": 200,
+   "Data": {
+    "Agreement": [
+     {
+      "Version": "0.1",
+      "Type": "privacy_agreement",
+      "Title": "隐私政策",
+      "Content": "",
+      "Lang": "ja"
+     },
+     {
+      "Version": "0.1",
+      "Type": "user_agreement",
+      "Title": "用户协议",
+      "Content": "",
+      "Lang": "ja"
+     }
+    ],
+    "ErrorCode": "6.4"
+   },
+   "Msg": "OK"
+  }
+ },
+ "/user/detail": {
+  "method": "POST",
+  "request": {},
+  "response": {
+   "Code": 200,
+   "Data": {
+    "AgeVerifyMethod": 0,
+    "Destroy": null,
+    "IsTestAccount": false,
+    "Keys": null,
+    "ServerNowAt": 1795587068,
+    "UserInfo": {
+     "ID": "10000000001",
+     "UID2": 0,
+     "PID": "JP-AZURLANE",
+     "Token": "TOKEN_PLACEHOLDER",
+     "Birthday": "",
+     "RegChannel": "googleplay",
+     "TransCode": "",
+     "State": 1,
+     "DeviceID": "DEVICE_PLACEHOLDER",
+     "CreatedAt": 1789385743
+    },
+    "Yostar": null,
+    "YostarDestroy": null
+   },
+   "Msg": "OK"
+  }
+ },
+ "/yostar/send-code": {
+  "method": "POST",
+  "request": {
+   "Account": "user@example.invalid",
+   "Randstr": "",
+   "Ticket": ""
+  },
+  "response": {
+   "Code": 200,
+   "Data": {},
+   "Msg": "OK"
+  }
+ },
+ "/yostar/get-auth": {
+  "method": "POST",
+  "request": {
+   "Account": "user@example.invalid",
+   "Code": "CODE_PLACEHOLDER"
+  },
+  "response": {
+   "Code": 200,
+   "Data": {
+    "UID": "10000000001",
+    "Token": "TOKEN_PLACEHOLDER",
+    "Account": "user@example.invalid"
+   },
+   "Msg": "OK"
+  }
+ },
+ "/user/link": {
+  "method": "POST",
+  "request": {
+   "OpenID": "user@example.invalid",
+   "Secret": "",
+   "Token": "TOKEN_PLACEHOLDER",
+   "Type": "yostar",
+   "UserName": "user@example.invalid"
+  },
+  "response": {
+   "Code": 200,
+   "Data": {},
+   "Msg": "OK"
+  }
+ },
+ "/user/set": {
+  "method": "POST",
+  "request": {
+   "Confirmed": false,
+   "Key": "Nickname",
+   "Value": "nickname"
+  },
+  "response": {
+   "Code": 200,
+   "Data": {},
+   "Msg": "OK"
+  }
+ }
+}

@@ -51,7 +51,7 @@ pub fn route(
     let state = ctx.player_state?;
     let snapshot = ctx.snapshot?;
     let owned = state.read(Some(commander.0), |doc| {
-        crate::login::roster::Roster::new(snapshot, doc)
+        crate::login::roster::Roster::new(snapshot, ctx.grant, doc)
             .owned_ids()
             .clone()
     })?;

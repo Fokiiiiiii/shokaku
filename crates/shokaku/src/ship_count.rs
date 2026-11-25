@@ -7,6 +7,32 @@ pub const RESPONSE_PACKET_ID: u16 = 11_801;
 pub const BATCH_REQUEST_PACKET_ID: u16 = 12_212;
 pub const BATCH_RESPONSE_PACKET_ID: u16 = 12_213;
 
+pub fn known_research_ships(
+    snapshot: Option<&[u8]>,
+    research: Option<&crate::technology_start::TechnologyResearchState>,
+) -> std::collections::BTreeSet<u32> {
+    let mut ids = snapshot
+        .and_then(|bytes| proto::Sc63100::decode(bytes).ok())
+        .into_iter()
+        .flat_map(|list| list.blueprint_list.into_iter().map(|entry| entry.ship_id))
+        .filter(|id| *id != 0)
+        .collect::<std::collections::BTreeSet<_>>();
+    if let Some(research) = research {
+        for bytes in research
+            .blueprint_ship
+            .iter()
+            .chain(research.unlocked_blueprint_ships.values())
+        {
+            if let Ok(ship) = proto::Shipinfo::decode(bytes.as_slice())
+                && ship.id != 0
+            {
+                ids.insert(ship.id);
+            }
+        }
+    }
+    ids
+}
+
 pub fn handle_total(frame: &Frame, owned_ship_ids: &[u32]) -> Option<Frame> {
     if frame.marker != 0 || frame.packet_id != REQUEST_PACKET_ID {
         return None;
@@ -30,35 +56,63 @@ pub fn handle_total(frame: &Frame, owned_ship_ids: &[u32]) -> Option<Frame> {
 pub fn handle_batch(
     frame: &Frame,
     owned_ship_ids: &[u32],
-    template_id_for_ship: impl Fn(u32) -> Option<u32>,
+    is_research_ship: impl Fn(u32) -> bool,
 ) -> Option<Frame> {
     if frame.marker != 0 || frame.packet_id != BATCH_REQUEST_PACKET_ID {
         return None;
     }
     let request = proto::Cs12212::decode(frame.payload.as_slice()).ok()?;
-    let mut counts = std::collections::BTreeMap::<u32, u32>::new();
-    for ship_id in owned_ship_ids {
-        if let Some(template_id) = template_id_for_ship(*ship_id) {
-            let count = counts.entry(template_id).or_default();
-            *count = count.saturating_add(1);
-        }
-    }
     let response = proto::Sc12213 {
-        ship_count_list: request
-            .ship_id_list
-            .into_iter()
-            .map(|template_id| proto::Kvdata {
-                key: template_id,
-                value: counts.get(&template_id).copied().unwrap_or(0),
-            })
-            .collect(),
+        ship_count_list: phantom_progress(request.ship_id_list, |id| {
+            owned_ship_ids.contains(&id) && is_research_ship(id)
+        }),
     };
     crate::protocol::reply(frame, BATCH_RESPONSE_PACKET_ID, &response)
+}
+
+pub fn phantom_progress(
+    ids: impl IntoIterator<Item = u32>,
+    mut is_research_ship: impl FnMut(u32) -> bool,
+) -> Vec<proto::Kvdata> {
+    let mut seen = std::collections::BTreeSet::new();
+    ids.into_iter()
+        .filter(|id| seen.insert(*id) && is_research_ship(*id))
+        .map(|key| proto::Kvdata { key, value: 0 })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn known_research_ships_combines_login_and_saved_research() {
+        let snapshot = proto::Sc63100 {
+            blueprint_list: vec![proto::Bluprintinfo {
+                ship_id: 12,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+        .encode_to_vec();
+        let ship = |id| {
+            proto::Shipinfo {
+                id,
+                ..Default::default()
+            }
+            .encode_to_vec()
+        };
+        let research = crate::technology_start::TechnologyResearchState {
+            blueprint_ship: Some(ship(13)),
+            unlocked_blueprint_ships: [(1, ship(14))].into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            known_research_ships(Some(&snapshot), Some(&research)),
+            [12, 13, 14].into()
+        );
+        assert!(known_research_ships(None, None).is_empty());
+    }
 
     fn total_request(kind: u32, index: u16) -> Frame {
         crate::testkit::frame(REQUEST_PACKET_ID, index, &proto::Cs11800 { r#type: kind })
@@ -119,24 +173,16 @@ mod tests {
     }
 
     #[test]
-    fn batch_counts_templates_in_request_order_including_duplicates_and_zeros() {
+    fn batch_returns_owned_research_ship_ids_once_in_request_order() {
         let request = crate::testkit::frame(
             BATCH_REQUEST_PACKET_ID,
             456,
             &proto::Cs12212 {
-                ship_id_list: vec![1001, 1002, 1001, 9999],
+                ship_id_list: vec![3, 1, 3, 4, 9999],
             },
         );
-        let response = handle_batch(&request, &[1, 2, 3, 4], |id| match id {
-            1 | 2 => Some(1001),
-            3 => Some(1002),
-            _ => None,
-        })
-        .unwrap();
-        assert_eq!(
-            batch(&response),
-            [(1001, 2), (1002, 1), (1001, 2), (9999, 0)]
-        );
+        let response = handle_batch(&request, &[1, 2, 3, 4], |id| matches!(id, 1..=3)).unwrap();
+        assert_eq!(batch(&response), [(3, 0), (1, 0)]);
         assert_eq!(response.packet_id, BATCH_RESPONSE_PACKET_ID);
         assert_eq!(response.packet_index, 456);
     }
@@ -150,7 +196,7 @@ mod tests {
                 ship_id_list: Vec::new(),
             },
         );
-        assert!(batch(&handle_batch(&request, &[1], |_| Some(1001)).unwrap()).is_empty());
+        assert!(batch(&handle_batch(&request, &[1], |_| true).unwrap()).is_empty());
     }
 
     #[test]
@@ -159,17 +205,17 @@ mod tests {
             handle_batch(
                 &crate::testkit::payload_frame(BATCH_REQUEST_PACKET_ID, 0, vec![0xff]),
                 &[],
-                |_| None,
+                |_| false,
             )
             .is_none()
         );
         let mut wrong_marker =
             crate::testkit::frame(BATCH_REQUEST_PACKET_ID, 0, &proto::Cs12212::default());
         wrong_marker.marker = 1;
-        assert!(handle_batch(&wrong_marker, &[], |_| None).is_none());
+        assert!(handle_batch(&wrong_marker, &[], |_| false).is_none());
         let mut wrong_packet =
             crate::testkit::frame(BATCH_REQUEST_PACKET_ID, 0, &proto::Cs12212::default());
         wrong_packet.packet_id = 1;
-        assert!(handle_batch(&wrong_packet, &[], |_| None).is_none());
+        assert!(handle_batch(&wrong_packet, &[], |_| false).is_none());
     }
 }

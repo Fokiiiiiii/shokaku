@@ -34,7 +34,7 @@ pub fn evaluate(
     locked: u32,
     owned_ids: &BTreeSet<u32>,
 ) -> Option<Result<(), ShipLockError>> {
-    if locked > 1 || ship_ids.is_empty() || ship_ids.contains(&0) {
+    if locked > 1 || ship_ids.contains(&0) {
         return None;
     }
     Some(if ship_ids.iter().all(|id| owned_ids.contains(id)) {
@@ -52,7 +52,7 @@ pub fn route(
     let state = ctx.player_state?;
     let snapshot = ctx.snapshot?;
     let owned = state.read(Some(commander.0), |doc| {
-        crate::login::roster::Roster::new(snapshot, doc)
+        crate::login::roster::Roster::new(snapshot, ctx.grant, doc)
             .owned_ids()
             .clone()
     })?;
@@ -131,6 +131,32 @@ mod tests {
         assert!(called);
         assert_eq!(output.packet_id, RESPONSE_PACKET_ID);
         assert_eq!(output.packet_index, request.packet_index);
+        assert_eq!(
+            Sc12023::decode(output.payload.as_slice()).unwrap().result,
+            0
+        );
+    }
+
+    #[test]
+    fn empty_ship_list_succeeds_and_persists_empty_list() {
+        let request = crate::testkit::payload_frame(
+            REQUEST_PACKET_ID,
+            0x1234,
+            Cs12022 {
+                ship_id_list: vec![],
+                is_locked: 1,
+            }
+            .encode_to_vec(),
+        );
+        let mut called = false;
+        let output = handle(&request, &BTreeSet::new(), |ids, locked| {
+            called = true;
+            assert!(ids.is_empty());
+            assert!(locked);
+            true
+        })
+        .unwrap();
+        assert!(called);
         assert_eq!(
             Sc12023::decode(output.payload.as_slice()).unwrap().result,
             0

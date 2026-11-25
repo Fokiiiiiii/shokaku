@@ -149,6 +149,15 @@ fn group_ships(group: &[u8]) -> Option<Vec<u32>> {
     Some(ships)
 }
 
+pub fn contains_ship(groups: &[Vec<u8>], ship_id: u32) -> Option<bool> {
+    for group in groups {
+        if group_ships(group)?.contains(&ship_id) {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
 fn rewrite_group(group: &[u8], ships: Option<&[u32]>, name: Option<&str>) -> Option<Vec<u8>> {
     let original = fields(group)?;
     let mut output = Vec::with_capacity(group.len() + ships.map_or(0, |ships| ships.len() * 3));

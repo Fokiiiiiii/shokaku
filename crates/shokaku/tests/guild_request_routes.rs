@@ -1,0 +1,213 @@
+#[allow(dead_code)]
+mod common;
+use prost::Message;
+use shokaku::{
+    login::{Region, snapshot::Snapshot},
+    proto::{
+        Cs50111, Cs50113, Cs61001, Cs61003, Cs61005, Cs61007, Cs61009, Cs61011, Sc11003, Sc50112,
+        Sc50114, Sc61002, Sc61004, Sc61006, Sc61008, Sc61010, Sc61012, ShipidPos,
+    },
+    protocol::read_frame,
+};
+
+fn fixture() -> Option<(std::path::PathBuf, Snapshot)> {
+    let path = common::rewrite_fixture(100, 0, false)?;
+    let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
+    Some((path, snapshot))
+}
+
+fn launch_authenticated(
+    path: &std::path::Path,
+    state_path: &std::path::Path,
+) -> (common::Server, std::net::TcpStream) {
+    let (server, unauth, mut auth) = common::launch(path, state_path, None);
+    common::login(&mut auth);
+    drop(unauth);
+    (server, auth)
+}
+
+#[test]
+fn inform_and_theme_author_return_client_contract_responses() {
+    let Some((path, snapshot)) = fixture() else {
+        return;
+    };
+    let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
+    drop((server, unauth, auth));
+    let (server, mut auth) = launch_authenticated(&path, &state_path);
+
+    common::send(
+        &mut auth,
+        50111,
+        11,
+        &Cs50111 {
+            id: 190002,
+            info: "spam".into(),
+            content: "reported content".into(),
+        }
+        .encode_to_vec(),
+    );
+    let response = read_frame(&mut auth).unwrap().unwrap();
+    assert_eq!(
+        Sc50112::decode(response.payload.as_slice()).unwrap().result,
+        0
+    );
+    assert_eq!(response.packet_index, 11);
+
+    let self_id = Sc11003::decode(snapshot.payload(11003).unwrap())
+        .unwrap()
+        .id;
+    common::send(
+        &mut auth,
+        50113,
+        12,
+        &Cs50113 { user_id: self_id }.encode_to_vec(),
+    );
+    let response = read_frame(&mut auth).unwrap().unwrap();
+    let author = Sc50114::decode(response.payload.as_slice()).unwrap();
+    assert_eq!(author.result, 0);
+    assert_eq!(author.player.id, self_id);
+    drop((server, auth));
+    std::fs::remove_file(state_path).unwrap();
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn guild_operation_and_assault_fleet_persist_valid_changes() {
+    let Some((path, snapshot)) = fixture() else {
+        return;
+    };
+    let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
+    drop((server, unauth, auth));
+    let mut document: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    document["guild_membership"] = serde_json::json!("joined");
+    std::fs::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
+    let (server, mut auth) = launch_authenticated(&path, &state_path);
+
+    common::send(
+        &mut auth,
+        61001,
+        21,
+        &Cs61001 { chapter_id: 1 }.encode_to_vec(),
+    );
+    let response = read_frame(&mut auth).unwrap().unwrap();
+    assert_eq!(
+        Sc61002::decode(response.payload.as_slice()).unwrap().result,
+        0
+    );
+
+    let ship_id = *snapshot.owned_ship_ids().iter().next().unwrap();
+    common::send(
+        &mut auth,
+        61003,
+        22,
+        &Cs61003 {
+            ship_ids: vec![
+                ShipidPos { pos: 1, ship_id },
+                ShipidPos { pos: 2, ship_id: 0 },
+            ],
+        }
+        .encode_to_vec(),
+    );
+    let response = read_frame(&mut auth).unwrap().unwrap();
+    assert_eq!(
+        Sc61004::decode(response.payload.as_slice()).unwrap().result,
+        0
+    );
+
+    drop((server, auth));
+    let stored: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    assert_eq!(stored["guild_requests"]["operations"]["chapter_id"], 1);
+    assert_eq!(stored["guild_requests"]["operations"]["capital"], 19_000);
+    assert_eq!(
+        stored["guild_requests"]["assault_fleet"]["1"]["ship_id"],
+        ship_id
+    );
+    std::fs::remove_file(state_path).unwrap();
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn guild_event_and_assault_fleet_reads_return_client_shapes() {
+    let Some((path, snapshot)) = fixture() else {
+        return;
+    };
+    let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
+    drop((server, unauth, auth));
+    let mut document: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    document["guild_membership"] = serde_json::json!("joined");
+    std::fs::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
+    let (server, mut auth) = launch_authenticated(&path, &state_path);
+    common::send(
+        &mut auth,
+        61001,
+        31,
+        &Cs61001 { chapter_id: 1 }.encode_to_vec(),
+    );
+    read_frame(&mut auth).unwrap().unwrap();
+
+    let ship_id = *snapshot.owned_ship_ids().iter().next().unwrap();
+    common::send(
+        &mut auth,
+        61003,
+        36,
+        &Cs61003 {
+            ship_ids: vec![ShipidPos { pos: 1, ship_id }],
+        }
+        .encode_to_vec(),
+    );
+    assert_eq!(
+        Sc61004::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice())
+            .unwrap()
+            .result,
+        0
+    );
+
+    common::send(&mut auth, 61005, 32, &Cs61005 { r#type: 0 }.encode_to_vec());
+    let response =
+        Sc61006::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice()).unwrap();
+    assert_eq!(response.result, 0);
+    assert_eq!(response.operation.unwrap().base_events[0].event_id, 1_001);
+
+    common::send(
+        &mut auth,
+        61007,
+        33,
+        &Cs61007 {
+            event_tid: 1_001,
+            ship_ids: vec![ship_id],
+        }
+        .encode_to_vec(),
+    );
+    assert_eq!(
+        Sc61008::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice())
+            .unwrap()
+            .result,
+        0
+    );
+
+    common::send(&mut auth, 61009, 34, &Cs61009 { r#type: 0 }.encode_to_vec());
+    let response =
+        Sc61010::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice()).unwrap();
+    assert_eq!(response.result, 0);
+    assert_eq!(response.person_ships.len(), 1);
+    assert_eq!(response.person_ships[0].ship.id, ship_id);
+
+    common::send(&mut auth, 61011, 35, &Cs61011 { r#type: 0 }.encode_to_vec());
+    let response =
+        Sc61012::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice()).unwrap();
+    assert_eq!(response.result, 0);
+    assert_eq!(response.ships[0].ships[0].id, ship_id);
+
+    drop((server, auth));
+    let stored: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    assert_eq!(
+        stored["guild_requests"]["mission_fleets"]["1001"][0],
+        ship_id
+    );
+    std::fs::remove_file(state_path).unwrap();
+    std::fs::remove_file(path).unwrap();
+}

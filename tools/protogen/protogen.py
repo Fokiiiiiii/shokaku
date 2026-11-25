@@ -1,9 +1,9 @@
 import argparse
 import pathlib
 import re
-import shutil
 import subprocess
 import sys
+import tempfile
 
 TYPES = {1: 'double', 2: 'float', 3: 'int64', 4: 'uint64', 5: 'int32', 6: 'fixed64', 7: 'fixed32', 8: 'bool', 9: 'string', 12: 'bytes', 13: 'uint32', 15: 'sfixed32', 16: 'sfixed64', 17: 'sint32', 18: 'sint64'}
 
@@ -13,6 +13,7 @@ def snake(value):
     return re.sub(r'[^a-zA-Z0-9]+', '_', value).strip('_').lower()
 
 def pascal(value):
+    if value == 'PB_VECTOR_3': return 'PbVectorUnderscore3'
     return ''.join(part[:1].upper() + part[1:].lower() for part in re.split(r'[^A-Za-z0-9]+', value) if part)
 
 def parse_manifest(text):
@@ -25,6 +26,8 @@ def parse_manifest(text):
             roots.extend((f'CS_{parts[1]}', f'SC_{parts[2]}'))
         elif parts[0] == 'push' and len(parts) == 2 and re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*', parts[1]):
             roots.append(parts[1])
+        elif parts[0] == 'oneway' and len(parts) == 2 and re.fullmatch(r'[0-9]+', parts[1]):
+            roots.append(f'CS_{parts[1]}')
         else:
             raise ValueError(f'invalid manifest line {line_number}: {line}')
     return roots
@@ -41,6 +44,8 @@ def parse_manifest_entries(text):
             match = re.search(r'([0-9]+)$', parts[1])
             if not match: raise ValueError(f'invalid manifest line {line_number}: {line}')
             entries.append((int(match.group(1)), parts[1]))
+        elif parts[0] == 'oneway' and len(parts) == 2 and re.fullmatch(r'[0-9]+', parts[1]):
+            entries.append((int(parts[1]), f'CS_{parts[1]}'))
         else:
             raise ValueError(f'invalid manifest line {line_number}: {line}')
     return entries
@@ -67,6 +72,30 @@ def parse(lua_root):
             base = props['owner']
             if base in descriptors:
                 descriptors[base]['fields'].append(props)
+        if path.name in ('p18_pb.lua', 'p61_pb.lua') and 'RANK_INFO' in descriptors:
+            rank_name = 'RANK_INFO_' + path.stem.split('_')[0].upper()
+            descriptors[rank_name] = descriptors.pop('RANK_INFO')
+            for props in descriptors.values():
+                for field in props['fields']:
+                    if field.get('message_type') == 'RANK_INFO':
+                        field['message_type'] = rank_name
+        descriptor_by_wire = {props['wire_name'].split('.')[-1]: name for name, props in descriptors.items()}
+        direct_fields = {}
+        for slot, prop, value in re.findall(
+            r'(?m)^slot(\d+)\.(name|full_name|number|label|type|message_type) = (.+)$', text
+        ):
+            value = value.strip()
+            if value.startswith('"') and value.endswith('"'):
+                value = value[1:-1]
+            direct_fields.setdefault(slot, {})[prop] = value
+        for props in direct_fields.values():
+            fullname = props.get('full_name', '').split('.')
+            if len(fullname) < 3 or fullname[-2] not in descriptor_by_wire:
+                continue
+            base = descriptor_by_wire[fullname[-2]]
+            field = dict(props)
+            field['owner'] = base
+            descriptors[base]['fields'].append(field)
         for name, props in descriptors.items():
             props['file'] = path.name
             messages[name] = props
@@ -132,13 +161,17 @@ def main():
     entries = parse_manifest_entries(args.manifest.read_text(encoding='utf-8'))
     out_lines += ['pub struct Descriptor {', "    pub name: &'static str,", '    pub decode: fn(&[u8]) -> Option<String>,', '}', '', 'pub fn describe(packet_id: u16) -> Option<Descriptor> {', '    match packet_id {']
     for packet_id, name in entries:
-        out_lines += [f'        {packet_id} => Some(Descriptor {{ name: "{name}", decode: |bytes| {{', f'            let message = <{pascal(name)} as prost::Message>::decode(bytes).ok()?;', '            Some(format!("{message:?}"))', '        } }),']
+        out_lines += [f'        {packet_id % 65536} => Some(Descriptor {{ name: "{name}", decode: |bytes| {{', f'            let message = <{pascal(name)} as prost::Message>::decode(bytes).ok()?;', '            Some(format!("{message:?}"))', '        } }),']
     out_lines += ['        _ => None,', '    }', '}']
     args.out.mkdir(parents=True, exist_ok=True)
-    for path in args.out.iterdir():
-        if path.is_file(): path.unlink()
-    output = args.out / 'mod.rs'
-    output.write_text('\n'.join(out_lines), encoding='utf-8')
-    subprocess.run(['rustfmt', str(output)], check=True)
+    fd, temporary = tempfile.mkstemp(prefix='.mod.rs.', suffix='.tmp', dir=args.out)
+    output = pathlib.Path(temporary)
+    try:
+        with open(fd, 'w', encoding='utf-8') as stream:
+            stream.write('\n'.join(out_lines))
+        subprocess.run(['rustfmt', str(output)], check=True)
+        output.replace(args.out / 'mod.rs')
+    finally:
+        output.unlink(missing_ok=True)
 
 if __name__ == '__main__': main()

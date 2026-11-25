@@ -47,6 +47,17 @@ pub struct VersionCheckSettings {
 }
 
 impl VersionCheckSettings {
+    pub fn is_valid(&self) -> bool {
+        !self.region.is_empty()
+            && self.region.trim() == self.region
+            && !self.gateway_address.ip().is_unspecified()
+            && self.gateway_address.port() != 0
+            && !self.store_urls.is_empty()
+            && self.store_urls.iter().all(|(platform, url)| {
+                !platform.is_empty() && platform.trim() == platform && valid_store_url(url)
+            })
+    }
+
     pub fn respond(&self, frame: &crate::protocol::Frame) -> Option<crate::protocol::Frame> {
         handle(
             frame,
@@ -75,12 +86,17 @@ pub fn handle(
     }
 
     let request = Cs10996::decode(frame.payload.as_slice()).ok()?;
-    request.state?;
-    let platform = request.platform.as_deref()?;
-    if platform.is_empty() {
-        return None;
-    }
-    let url = config.store_urls.get(platform)?;
+    let platform = request.platform.as_deref().unwrap_or_default();
+    let url = config.store_urls.get(platform).or_else(|| {
+        config.store_urls.get("*").or_else(|| {
+            config
+                .store_urls
+                .iter()
+                .filter(|(_, url)| valid_store_url(url))
+                .min_by_key(|(key, _)| *key)
+                .map(|(_, url)| url)
+        })
+    })?;
     if !valid_store_url(url) {
         return None;
     }
@@ -186,14 +202,46 @@ mod tests {
     }
 
     #[test]
-    fn ignores_missing_compressed_wrong_and_malformed_request_fields() {
+    fn unknown_platform_receives_deterministic_configured_fallback() {
+        let mut urls = HashMap::from([
+            ("ios".to_owned(), "https://store.example/ios".to_owned()),
+            (
+                "android".to_owned(),
+                "https://store.example/android".to_owned(),
+            ),
+        ]);
+        let request = request(0, 10996, Some(0), Some("unknown"));
+        let response = handle(&request, &valid_config(&urls)).unwrap();
+        assert_eq!(
+            Sc10997::decode(response.payload.as_slice()).unwrap().url,
+            "https://store.example/android"
+        );
+        urls.insert("*".to_owned(), "https://store.example/default".to_owned());
+        let response = handle(&request, &valid_config(&urls)).unwrap();
+        assert_eq!(
+            Sc10997::decode(response.payload.as_slice()).unwrap().url,
+            "https://store.example/default"
+        );
+    }
+
+    #[test]
+    fn answers_optional_fields_and_ignores_invalid_frames() {
         let urls = HashMap::from([("ios".to_owned(), "https://store.example/app".to_owned())]);
         let config = valid_config(&urls);
 
         assert!(handle(&request(1, 10996, Some(0), Some("ios")), &config).is_none());
         assert!(handle(&request(0, 10995, Some(0), Some("ios")), &config).is_none());
-        assert!(handle(&request(0, 10996, None, Some("ios")), &config).is_none());
-        assert!(handle(&request(0, 10996, Some(0), None), &config).is_none());
+        for frame in [
+            request(0, 10996, None, Some("ios")),
+            request(0, 10996, Some(0), None),
+            request(0, 10996, None, Some("")),
+        ] {
+            let response = handle(&frame, &config).unwrap();
+            assert_eq!(
+                Sc10997::decode(response.payload.as_slice()).unwrap().url,
+                "https://store.example/app"
+            );
+        }
 
         let mut malformed = request(0, 10996, Some(0), Some("ios"));
         malformed.payload = vec![0xff];
