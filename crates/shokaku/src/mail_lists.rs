@@ -18,6 +18,43 @@ pub struct Mailbox {
 }
 
 impl Mailbox {
+    pub(crate) fn send_item(
+        &mut self,
+        now: u32,
+        item_id: u32,
+        item_name: &str,
+        count: u32,
+    ) -> Option<proto::Sc30001> {
+        if self.inbox.len() + self.archive.len() >= MAX_MAILS {
+            return None;
+        }
+        let id = self
+            .inbox
+            .keys()
+            .next_back()
+            .max(self.archive.keys().next_back())
+            .copied()
+            .unwrap_or(0)
+            .checked_add(1)?
+            .max(now);
+        let mail = proto::MailInfo {
+            id,
+            date: now,
+            title: format!("GM: {item_name}"),
+            content: format!("{item_name} ×{count}"),
+            attachment_list: vec![proto::Dropinfo {
+                r#type: 2,
+                id: item_id,
+                number: count,
+            }],
+            read_flag: 1,
+            attach_flag: 0,
+            imp_flag: 0,
+        };
+        self.inbox.insert(id, mail.encode_to_vec());
+        Some(self.counts())
+    }
+
     pub fn valid(&self) -> bool {
         self.inbox.len() + self.archive.len() <= MAX_MAILS
             && self.inbox.iter().all(|(id, bytes)| {
@@ -120,7 +157,15 @@ pub fn inbox(ctx: &Ctx<'_>, commander: Commander, req: proto::Cs30002) -> Option
             .as_ref()
             .into_iter()
             .flat_map(|m| m.inbox.values())
-            .filter_map(|bytes| proto::MailInfo::decode(bytes.as_slice()).ok());
+            .filter_map(|bytes| {
+                let mut mail = proto::MailInfo::decode(bytes.as_slice()).ok()?;
+                mail.attach_flag = match (mail.attachment_list.is_empty(), mail.attach_flag) {
+                    (true, _) => 0,
+                    (false, 0) => 1,
+                    (false, _) => 2,
+                };
+                Some(mail)
+            });
         let mail_list = match req.r#type {
             1 => range(mails, req.index_begin, req.index_end),
             2 => mails.filter(|m| m.imp_flag == 1).collect(),

@@ -24,6 +24,7 @@ const HELP: &str = "/help コマンド一覧
 /ship add <ID|艦名|all>　例 /ship add モロトフ
 /skin add <ID|名前|all>
 /item add <ID|名前> [数量]　例 /item add 燃料貯蔵箱（500） 5
+/mail send <ID|名前> [数量]
 /res add <ID|資源名> <数量>　例 /res add 資金 10000
 /level set <レベル>
 /chapter clear <章> [章]　例 /chapter clear 1-1 7-4
@@ -48,8 +49,8 @@ pub(crate) fn localized(ctx: &Ctx<'_>, texts: [&'static str; 5]) -> &'static str
     }]
 }
 
-fn help(ctx: &Ctx<'_>) -> &'static str {
-    localized(
+fn help(ctx: &Ctx<'_>) -> String {
+    let text = localized(
         ctx,
         [
             HELP,
@@ -58,7 +59,12 @@ fn help(ctx: &Ctx<'_>) -> &'static str {
             "/help 指令列表\n/ship add <ID|艦名|all>\n/skin add <ID|名稱|all>\n/item add <ID|名稱> [數量]\n/res add <ID|資源名> <數量> 例如 /res add 物資 10000\n/level set <等級>\n/chapter clear <關卡> [關卡] 例如 /chapter clear 1-1 7-4\n/chapter clear all\n/ship find <文字>  /skin find [文字]  /item find [文字]\n/event list <文字>　/event on <ID|名稱> [天數]　/event off <ID|名稱>\n/equip add <ID|名稱> [數量]　/equip find <文字>\n/ship max <ID|艦名|all>",
             "/help 명령 목록\n/ship add <ID|함선명|all>\n/skin add <ID|이름|all>\n/item add <ID|이름> [수량]\n/res add <ID|자원명> <수량> 예: /res add 물자 10000\n/level set <레벨>\n/chapter clear <스테이지> [스테이지] 예: /chapter clear 1-1 7-4\n/chapter clear all\n/ship find <문자>  /skin find [문자]  /item find [문자]\n/event list <문자>　/event on <ID|이름> [일수]　/event off <ID|이름>\n/equip add <ID|이름> [수량]　/equip find <문자>\n/ship max <ID|함선명|all>",
         ],
-    )
+    );
+    if matches!(region(ctx), Region::Jp) {
+        text.into()
+    } else {
+        format!("{text}\n/mail send <ID|name> [amount]")
+    }
 }
 
 pub(crate) fn invalid(ctx: &Ctx<'_>) -> &'static str {
@@ -380,10 +386,12 @@ pub(crate) fn execute(ctx: &Ctx<'_>, commander: Commander, text: &str) -> Reply<
         _ => {}
     }
 
+    let send_mail = subject == "mail" && verb == "send";
     let target = match subject.as_str() {
         "ship" => Target::Ship,
         "skin" => Target::Skin,
         "item" => Target::Item,
+        "mail" if send_mail => Target::Item,
         "res" => Target::Resource,
         _ => return response(1, invalid(ctx)),
     };
@@ -400,7 +408,7 @@ pub(crate) fn execute(ctx: &Ctx<'_>, commander: Commander, text: &str) -> Reply<
             .collect::<Vec<_>>();
         return name_matches(ctx, &matches, 0);
     }
-    if verb != "add" || args.is_empty() {
+    if (verb != "add" && !send_mail) || args.is_empty() {
         return response(1, invalid(ctx));
     }
     if args.eq_ignore_ascii_case("all") {
@@ -444,6 +452,26 @@ pub(crate) fn execute(ctx: &Ctx<'_>, commander: Commander, text: &str) -> Reply<
     change(ctx, commander, |doc| match target {
         Target::Ship => grant_ships(ctx, doc, Some(id)),
         Target::Skin => grant_skins(ctx, doc, Some(id)),
+        Target::Item if send_mail => {
+            let item = data.item(id).ok_or_else(|| invalid(ctx))?;
+            let now = ctx.clock.unix_seconds();
+            let counts = doc
+                .mailbox
+                .get_or_insert_with(Default::default)
+                .send_item(now, id, &item.name, count)
+                .ok_or_else(|| unavailable(ctx))?;
+            let sent = localized(
+                ctx,
+                [
+                    "送信しました",
+                    "Mail sent",
+                    "邮件已发送",
+                    "郵件已送出",
+                    "메일 발송 완료",
+                ],
+            );
+            Ok(response(0, format!("{sent}: {} ×{count}", item.name)).with_push(30001, &counts))
+        }
         Target::Item if data.item(id).is_some() => {
             update_inventory(ctx, doc, DropKind::Item, id, count, false)
         }

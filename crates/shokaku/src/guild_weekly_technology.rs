@@ -79,7 +79,7 @@ impl GuildWeeklyTechnologyState {
             && self.technology_changes_today <= 1
     }
 
-    fn active_task(&self, now: u32) -> bool {
+    pub(crate) fn active_task(&self, now: u32) -> bool {
         self.weekly_task_id != 0 && self.weekly_task_monday_0clock == monday_0clock(now)
     }
 }

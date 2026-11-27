@@ -4,7 +4,10 @@ mod common;
 use prost::Message;
 use shokaku::{
     login::{Region, snapshot::Snapshot},
-    proto::{Cs62013, Cs62015, Cs62020, Cs62022, Sc62014, Sc62016, Sc62018, Sc62021, Sc62023},
+    proto::{
+        Cs60001, Cs60007, Cs60033, Cs60100, Cs62013, Cs62015, Cs62020, Cs62022, Resource, Sc60000,
+        Sc60002, Sc60008, Sc60034, Sc60101, Sc62014, Sc62016, Sc62018, Sc62021, Sc62023,
+    },
     protocol::read_frame,
 };
 
@@ -26,19 +29,45 @@ struct WeeklyTask {
 
 #[test]
 fn guild_weekly_technology_packets_follow_lua_flow() {
-    let Some(path) = common::rewrite_fixture_custom(100, 0, false, |_| {}) else {
+    let Some(path) = common::rewrite_fixture_custom(100, 0, false, |player| {
+        player
+            .resource_list
+            .retain(|resource| !matches!(resource.r#type, 4 | 8 | 14));
+        player.resource_list.extend([
+            Resource {
+                r#type: 14,
+                num: 300,
+            },
+            Resource {
+                r#type: 8,
+                num: 100,
+            },
+        ]);
+    }) else {
         return;
     };
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));
-    let mut document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
-    document["guild_membership"] = serde_json::json!("joined");
-    std::fs::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
     let (server, unauth, mut auth) = common::launch(&path, &state_path, None);
     drop(unauth);
     common::login(&mut auth);
+    common::send(
+        &mut auth,
+        60001,
+        70,
+        &Cs60001 {
+            name: "Test Fleet".into(),
+            manifesto: "Ready".into(),
+            faction: 1,
+            policy: 1,
+        }
+        .encode_to_vec(),
+    );
+    let created = read_frame(&mut auth).unwrap().unwrap();
+    assert_eq!((created.packet_id, created.packet_index), (60002, 70));
+    let created = Sc60002::decode(created.payload.as_slice()).unwrap();
+    assert_eq!(created.result, 0);
 
     common::send(&mut auth, 62013, 71, &Cs62013 { id: 1 }.encode_to_vec());
     let selected =
@@ -70,6 +99,27 @@ fn guild_weekly_technology_packets_follow_lua_flow() {
     assert_eq!(progress.result, 0);
     assert_eq!(progress.progress, 0);
 
+    common::send(
+        &mut auth,
+        60007,
+        76,
+        &Cs60007 {
+            chat: "Test fleet message".into(),
+        }
+        .encode_to_vec(),
+    );
+    let message = read_frame(&mut auth).unwrap().unwrap();
+    assert_eq!((message.packet_id, message.packet_index), (60008, 76));
+    let message = Sc60008::decode(message.payload.as_slice()).unwrap().chat;
+    assert_eq!(message.content, "Test fleet message");
+    common::send(&mut auth, 60033, 77, &Cs60033 { r#type: 2 }.encode_to_vec());
+    let shop = read_frame(&mut auth).unwrap().unwrap();
+    assert_eq!((shop.packet_id, shop.packet_index), (60034, 77));
+    let shop = Sc60034::decode(shop.payload.as_slice()).unwrap();
+    assert_eq!(shop.result, 0);
+    assert_eq!(shop.info.refresh_count, 1);
+    assert!(!shop.info.good_list.is_empty());
+
     drop((server, auth));
     let stored: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
@@ -82,6 +132,44 @@ fn guild_weekly_technology_packets_follow_lua_flow() {
         stored["guild_weekly_technology"]["technology_levels"]["2"],
         2001
     );
+    let (server, unauth, mut auth) = common::launch(&path, &state_path, None);
+    common::login(&mut auth);
+    common::send(&mut auth, 60037, 75, &[8, 0]);
+    let frame = read_frame(&mut auth).unwrap().unwrap();
+    assert_eq!((frame.packet_id, frame.packet_index), (60000, 75));
+    let saved = Sc60000::decode(frame.payload.as_slice()).unwrap().guild;
+    assert_eq!(saved.base.id, created.id);
+    assert_eq!(saved.base.name, "Test Fleet");
+    assert_eq!(saved.guild_ex.technologys[0].id, 2000);
+    assert_eq!(saved.guild_ex.tech_cancel_cnt, 1);
+    let task_after_login = shokaku::player::guild::Sc60000::decode(frame.payload.as_slice())
+        .unwrap()
+        .guild
+        .guild_ex
+        .this_weekly_tasks;
+    assert_eq!(task_after_login.id, task.this_weekly_tasks.id);
+    assert_eq!(
+        task_after_login.monday_0clock,
+        task.this_weekly_tasks.monday_0clock
+    );
+    common::send(&mut auth, 60100, 78, &Cs60100 { count: 1 }.encode_to_vec());
+    let chat = read_frame(&mut auth).unwrap().unwrap();
+    assert_eq!((chat.packet_id, chat.packet_index), (60101, 78));
+    assert_eq!(
+        Sc60101::decode(chat.payload.as_slice()).unwrap().chat_list,
+        vec![message]
+    );
+    common::send(&mut auth, 60033, 79, &Cs60033 { r#type: 1 }.encode_to_vec());
+    let shop_after_login = read_frame(&mut auth).unwrap().unwrap();
+    assert_eq!(
+        (shop_after_login.packet_id, shop_after_login.packet_index),
+        (60034, 79)
+    );
+    assert_eq!(
+        Sc60034::decode(shop_after_login.payload.as_slice()).unwrap(),
+        shop
+    );
+    drop((server, unauth, auth));
     std::fs::remove_file(state_path).unwrap();
     std::fs::remove_file(path).unwrap();
 }

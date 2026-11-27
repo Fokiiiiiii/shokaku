@@ -146,6 +146,9 @@ fn upgrade_star_inner(
     let data = ctx.gamedata?;
     let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, doc);
     let mut ship = raw_ship(&roster, request.ship_id)?;
+    if let Some(academy) = &doc.academy {
+        crate::naval_academy::apply_ship_update(&mut ship, academy);
+    }
     let current_template = ship_varint(&ship, 2)?;
     let template = data.ship_template(current_template)?;
     let breakout = data.ship_breakout(current_template)?;
@@ -251,6 +254,9 @@ fn upgrade_star_inner(
     }
     doc.inventory = Some(ledger);
     doc.ship_advancement.insert(request.ship_id, ship.encode());
+    if let Some(academy) = &mut doc.academy {
+        academy.ship_updates.remove(&request.ship_id);
+    }
     Some(())
 }
 

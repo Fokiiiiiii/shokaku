@@ -204,44 +204,22 @@ fn item_exp(data: &crate::gamedata::GameData, id: u32) -> Option<u32> {
     u32::try_from(value).ok().filter(|n| *n > 0)
 }
 
-pub(crate) fn ship_from_snapshot(ctx: &Ctx<'_>, ship_id: u32) -> Option<Shipinfo> {
-    let snapshot = ctx.snapshot?;
-    for packet_id in [12010, 12001] {
-        if let Some(bytes) = snapshot.payload(packet_id) {
-            let ship = if packet_id == 12010 {
-                Sc12010::decode(bytes)
-                    .ok()?
-                    .ship_list
-                    .into_iter()
-                    .find(|ship| ship.id == ship_id)
-            } else {
-                Sc12001::decode(bytes)
-                    .ok()?
-                    .shiplist
-                    .into_iter()
-                    .find(|ship| ship.id == ship_id)
-            };
-            if ship.is_some() {
-                return ship;
-            }
-        }
-    }
-    None
-}
-
 pub(crate) fn ship_from_state(
     ctx: &Ctx<'_>,
     commander: Commander,
     ship_id: u32,
 ) -> Option<Shipinfo> {
-    let saved = ctx.player_state?.read(Some(commander.0), |doc| {
-        doc.academy
-            .as_ref()?
-            .ship_updates
-            .get(&ship_id)
-            .and_then(|bytes| Shipinfo::decode(bytes.as_slice()).ok())
-    })?;
-    saved.or_else(|| ship_from_snapshot(ctx, ship_id))
+    let snapshot = ctx.snapshot?;
+    ctx.player_state?.read(Some(commander.0), |doc| {
+        let bytes =
+            crate::login::roster::Roster::new(snapshot, ctx.grant, doc).ship_bytes(ship_id)?;
+        let bytes = crate::login::snapshot::normalize_snapshot_ship(&bytes)?;
+        let mut wire = crate::wire::WireMessage::parse(&bytes)?;
+        if let Some(academy) = &doc.academy {
+            apply_ship_update(&mut wire, academy);
+        }
+        Shipinfo::decode(wire.encode().as_slice()).ok()
+    })?
 }
 
 pub(crate) fn add_ship_exp(
@@ -485,8 +463,50 @@ pub fn router(router: Router) -> Router {
         .authed::<QuickFinishLesson, _>(quick_finish_lesson)
 }
 
-pub(crate) fn project_ship_updates(payload: &[u8], state: &AcademyState) -> Option<Vec<u8>> {
+pub(crate) fn apply_ship_update(ship: &mut crate::wire::WireMessage, state: &AcademyState) -> bool {
     use crate::wire::{WireField, WireMessage, WireValue};
+
+    let Some(update) = ship
+        .last_varint(1)
+        .and_then(|id| u32::try_from(id).ok())
+        .and_then(|id| state.ship_updates.get(&id))
+        .and_then(|bytes| Shipinfo::decode(bytes.as_slice()).ok())
+    else {
+        return false;
+    };
+    ship.set_varint(3, u64::from(update.level));
+    ship.set_varint(4, u64::from(update.exp));
+    if ship.last_varint(2) == Some(u64::from(update.template_id)) {
+        ship.fields.retain(|field| field.tag != 10);
+        ship.fields
+            .extend(update.skill_id_list.iter().map(|skill| WireField {
+                tag: 10,
+                value: WireValue::LengthDelimited(skill.encode_to_vec()),
+            }));
+        return true;
+    }
+    for field in ship.fields.iter_mut().filter(|field| field.tag == 10) {
+        let skill_id = field
+            .value
+            .as_bytes()
+            .and_then(WireMessage::parse)
+            .and_then(|skill| skill.last_varint(1));
+        if let Some(skill) = update
+            .skill_id_list
+            .iter()
+            .find(|skill| Some(u64::from(skill.skill_id)) == skill_id)
+        {
+            *field = WireField {
+                tag: 10,
+                value: WireValue::LengthDelimited(skill.encode_to_vec()),
+            };
+        }
+    }
+    true
+}
+
+pub(crate) fn project_ship_updates(payload: &[u8], state: &AcademyState) -> Option<Vec<u8>> {
+    use crate::wire::{WireMessage, WireValue};
 
     if state.ship_updates.is_empty() {
         return Some(payload.to_vec());
@@ -496,25 +516,9 @@ pub(crate) fn project_ship_updates(payload: &[u8], state: &AcademyState) -> Opti
         let Some(mut ship) = field.value.as_bytes().and_then(WireMessage::parse) else {
             continue;
         };
-        let Some(bytes) = ship
-            .last_varint(1)
-            .and_then(|id| u32::try_from(id).ok())
-            .and_then(|id| state.ship_updates.get(&id))
-        else {
-            continue;
-        };
-        let Ok(update) = Shipinfo::decode(bytes.as_slice()) else {
-            continue;
-        };
-        ship.set_varint(3, u64::from(update.level));
-        ship.set_varint(4, u64::from(update.exp));
-        ship.fields.retain(|field| field.tag != 10);
-        ship.fields
-            .extend(update.skill_id_list.iter().map(|skill| WireField {
-                tag: 10,
-                value: WireValue::LengthDelimited(skill.encode_to_vec()),
-            }));
-        field.value = WireValue::LengthDelimited(ship.encode());
+        if apply_ship_update(&mut ship, state) {
+            field.value = WireValue::LengthDelimited(ship.encode());
+        }
     }
     Some(message.encode())
 }

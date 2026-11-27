@@ -928,13 +928,18 @@ impl PlayerState {
                     .is_ok()
             }),
             60_037 => {
-                if let Some(guild) = self.store.read(|p| p.guild.clone()) {
-                    return guild::handle_created(frame, &guild);
+                let (created, weekly, membership, info) = self.store.read(|p| {
+                    (
+                        p.guild.clone(),
+                        p.guild_weekly_technology.clone(),
+                        p.guild_membership,
+                        p.guild_info.clone(),
+                    )
+                });
+                if let Some(guild) = created {
+                    let now = crate::router::Clock::unix_seconds(&crate::router::SystemClock);
+                    return guild::handle_created(frame, &guild, weekly.as_ref(), now);
                 }
-
-                let (membership, info) = self
-                    .store
-                    .read(|p| (p.guild_membership, p.guild_info.clone()));
                 let membership = match membership {
                     Membership::NotJoined => guild::GuildMembership::NotJoined,
                     Membership::Joined => guild::GuildMembership::Joined,

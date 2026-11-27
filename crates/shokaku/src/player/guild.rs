@@ -99,6 +99,8 @@ pub fn handle(
 pub fn handle_created(
     frame: &crate::protocol::Frame,
     state: &crate::player::document::GuildState,
+    weekly: Option<&crate::guild_weekly_technology::GuildWeeklyTechnologyState>,
+    now: u32,
 ) -> Option<crate::protocol::Frame> {
     if frame.marker != 0 || frame.packet_id != 60037 {
         return None;
@@ -106,12 +108,35 @@ pub fn handle_created(
     if Request::decode(frame.payload.as_slice()).ok()?.kind? != 0 {
         return None;
     }
-    let payload = crate::guild_packets::created_guild_info(state).encode_to_vec();
+    let mut response = crate::guild_packets::created_guild_info(state);
+    let expansion = &mut response.guild.guild_ex;
+    if let Some(weekly) = weekly {
+        if weekly.active_technology_id != 0 {
+            expansion.technologys[0].id = weekly.active_technology_id;
+        }
+        if weekly.technology_change_day == now / 86_400 {
+            expansion.tech_cancel_cnt = weekly.technology_changes_today;
+        }
+    }
+    let task = weekly.filter(|weekly| weekly.active_task(now)).map_or_else(
+        WeeklyTask::default,
+        |weekly| WeeklyTask {
+            id: weekly.weekly_task_id,
+            progress: weekly.weekly_task_progress,
+            monday_0clock: weekly.weekly_task_monday_0clock,
+        },
+    );
+    let mut wire_expansion = crate::wire::WireMessage::parse(&expansion.encode_to_vec())?;
+    wire_expansion.set_length_delimited(2, task.encode_to_vec());
+    let mut wire_guild = crate::wire::WireMessage::parse(&response.guild.encode_to_vec())?;
+    wire_guild.set_length_delimited(4, wire_expansion.encode());
+    let mut wire = crate::wire::WireMessage::default();
+    wire.set_length_delimited(1, wire_guild.encode());
     Some(crate::protocol::Frame {
         marker: 0,
         packet_id: 60000,
         packet_index: frame.packet_index,
-        payload,
+        payload: wire.encode(),
     })
 }
 
@@ -209,7 +234,7 @@ mod tests {
             commander_adv: String::new(),
             chat: Vec::new(),
         };
-        assert!(handle_created(&frame, &guild).is_none());
+        assert!(handle_created(&frame, &guild, None, 0).is_none());
     }
 
     #[test]

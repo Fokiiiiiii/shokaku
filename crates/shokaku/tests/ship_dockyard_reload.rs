@@ -5,7 +5,7 @@ use shokaku::{
     gamedata::GameData,
     login::{Region, snapshot::Snapshot},
     player::state::PlayerState,
-    proto::{Cs12027, Cs12029, Cs12036, Cs12038},
+    proto::{Cs12027, Cs12029, Cs12036, Cs12038, Cs22011, ItemInfo},
     router::{Commander, Ctx, FixedClock},
     ship_dockyard,
 };
@@ -38,7 +38,9 @@ fn dockyard_changes_survive_reload_and_skin_removal() {
         .unwrap();
     let mut initial_ship = shokaku::wire::WireMessage::parse(&ship_bytes).unwrap();
     let original_template = initial_ship.last_varint(2).unwrap() as u32;
-    let initial_level = initial_ship.last_varint(3).unwrap() as u32;
+    initial_ship.set_varint(3, 1);
+    initial_ship.set_varint(4, 0);
+    initial_ship.set_varint(19, 105);
     while initial_ship.repeated(5).count() < 5 {
         initial_ship.fields.push(shokaku::wire::WireField {
             tag: 5,
@@ -50,6 +52,14 @@ fn dockyard_changes_survive_reload_and_skin_removal() {
             .write(Some(commander.0), |doc| {
                 doc.ship_advancement.insert(ship_id, initial_ship.encode());
                 doc.equipment_skin_deltas.insert(3001, 1);
+                doc.inventory
+                    .get_or_insert_with(Default::default)
+                    .deltas
+                    .push(shokaku::inventory::Delta {
+                        kind: shokaku::inventory::DropKind::Item,
+                        id: 16501,
+                        amount: 1,
+                    });
                 Ok::<_, ()>(())
             })
             .unwrap()
@@ -66,7 +76,7 @@ fn dockyard_changes_survive_reload_and_skin_removal() {
                 "group_type": 10,
                 "max_level": max_level,
                 "can_get_proficency": 1,
-                "buff_list": [200],
+                "buff_list": if id == original_template { vec![200] } else { vec![200, 201] },
                 "equip_1": [42],
                 "equip_2": [42],
                 "equip_3": [42],
@@ -94,7 +104,7 @@ fn dockyard_changes_survive_reload_and_skin_removal() {
         serde_json::json!({
             original_template.to_string(): {
                 "breakout_id": target_template,
-                "level": initial_level,
+                "level": 2,
                 "use_char_num": 0,
                 "use_gold": 0,
                 "use_item": []
@@ -108,7 +118,18 @@ fn dockyard_changes_survive_reload_and_skin_removal() {
         r#"{"3001":{"equip_type":[42]}}"#,
     )
     .unwrap();
-    let levels = (105..=110)
+    fs::write(
+        data_path.join("gameset.json"),
+        r#"{"ship_exp_books":{"key_value":0,"description":[16501]}}"#,
+    )
+    .unwrap();
+    fs::write(
+        data_path.join("item_data_statistics.json"),
+        r#"{"16501":{"name":"Test EXP book","usage_arg":125}}"#,
+    )
+    .unwrap();
+    let levels = (1..=2)
+        .chain(105..=110)
         .map(|level| {
             (
                 level.to_string(),
@@ -150,6 +171,19 @@ fn dockyard_changes_survive_reload_and_skin_removal() {
     assert_eq!(query.ship_list[0].id, ship_id);
 
     assert_eq!(
+        shokaku::naval_academy::use_ship_exp_books(
+            &ctx,
+            commander,
+            Cs22011 {
+                ship_id,
+                books: vec![ItemInfo { id: 16501, num: 1 }],
+            }
+        )
+        .unwrap()
+        .result,
+        0
+    );
+    assert_eq!(
         ship_dockyard::upgrade_star(
             &ctx,
             commander,
@@ -161,6 +195,19 @@ fn dockyard_changes_survive_reload_and_skin_removal() {
         .unwrap()
         .result,
         0
+    );
+    let upgraded = state
+        .read(Some(commander.0), |doc| {
+            shokaku::wire::WireMessage::parse(&doc.ship_advancement[&ship_id]).unwrap()
+        })
+        .unwrap();
+    assert_eq!(upgraded.last_varint(3), Some(2));
+    assert_eq!(upgraded.last_varint(4), Some(25));
+    assert!(
+        upgraded
+            .repeated(10)
+            .filter_map(|value| value.as_bytes().and_then(shokaku::wire::WireMessage::parse))
+            .any(|skill| skill.last_varint(1) == Some(201))
     );
     assert_eq!(
         ship_dockyard::equip_skin(
