@@ -44,13 +44,18 @@ pub fn themes(
 
 pub fn visitor(
     ctx: &Ctx<'_>,
-    _commander: Commander,
+    commander: Commander,
     request: proto::Cs19024,
 ) -> Option<proto::Sc19025> {
     if request.r#type != 0 {
         return None;
     }
-    let dorm = proto::Sc19001::decode(ctx.snapshot?.payload(19001)?).ok()?;
+    let dorm = match ctx.player_state {
+        Some(state) => state.read(Some(commander.0), |doc| {
+            crate::backyard_ops::read_snapshot(ctx, doc)
+        })??,
+        None => proto::Sc19001::decode(ctx.snapshot?.payload(19001)?).ok()?,
+    };
     Some(proto::Sc19025 {
         furniture_put_list: dorm.furniture_put_list,
         visitor: None,

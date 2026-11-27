@@ -446,15 +446,27 @@ fn indexed(value: &Value, index: usize) -> Option<&Value> {
 }
 
 pub fn project_handbooks(payload: &[u8], state: &HandbookState) -> Option<Vec<u8>> {
+    project_handbooks_with_data(payload, Some(state), None)
+}
+
+pub(crate) fn project_handbooks_with_data(
+    payload: &[u8],
+    state: Option<&HandbookState>,
+    data: Option<&crate::gamedata::GameData>,
+) -> Option<Vec<u8>> {
     let mut message = Sc22300::decode(payload).ok()?;
     let existing: BTreeMap<_, _> = message
         .handbooks
         .drain(..)
         .map(|page| (page.id, page))
         .collect();
-    let mut page_ids: BTreeSet<_> = HANDBOOK_PAGES.iter().copied().collect();
-    page_ids.extend(existing.keys().copied());
-    page_ids.extend(state.pages.keys().copied());
+    let mut finished: BTreeSet<_> = message.finished_task_ids.into_iter().collect();
+    let mut page_ids: BTreeSet<_> = existing.keys().copied().collect();
+    if let Some(state) = state {
+        finished.extend(state.finished_task_ids.iter().copied());
+        page_ids.extend(HANDBOOK_PAGES);
+        page_ids.extend(state.pages.keys().copied());
+    }
     message.handbooks = page_ids
         .into_iter()
         .map(|id| {
@@ -464,7 +476,7 @@ pub fn project_handbooks(payload: &[u8], state: &HandbookState) -> Option<Vec<u8
                 award: 0,
                 finished_task_ids: Vec::new(),
             });
-            if let Some(page) = state.pages.get(&id) {
+            if let Some(page) = state.and_then(|state| state.pages.get(&id)) {
                 projected.pt = page.pt;
                 projected.award = page.award;
                 for task_id in &page.finished_task_ids {
@@ -473,13 +485,33 @@ pub fn project_handbooks(payload: &[u8], state: &HandbookState) -> Option<Vec<u8
                     }
                 }
             }
-            Some(projected)
+            if let Some(config) =
+                data.and_then(|data| data.world_config("tutorial_handbook_task", id))
+            {
+                let completed = projected
+                    .finished_task_ids
+                    .iter()
+                    .copied()
+                    .chain(finished.iter().copied())
+                    .collect();
+                projected.pt = handbook_points(config, &completed);
+            }
+            projected
         })
-        .collect::<Option<Vec<_>>>()?;
-    let mut finished: BTreeSet<_> = message.finished_task_ids.into_iter().collect();
-    finished.extend(state.finished_task_ids.iter().copied());
+        .collect();
     message.finished_task_ids = finished.into_iter().collect();
     Some(message.encode_to_vec())
+}
+
+fn handbook_points(config: &Value, finished: &BTreeSet<u32>) -> u32 {
+    let eligible: BTreeSet<_> = config
+        .get("task_list")
+        .into_iter()
+        .flat_map(sequence)
+        .filter_map(|row| indexed(row, 0))
+        .flat_map(array_u32)
+        .collect();
+    finished.intersection(&eligible).count() as u32
 }
 
 pub fn record_finished_tasks(
@@ -647,13 +679,7 @@ pub fn handbook_claim(ctx: &Ctx<'_>, commander: Commander, request: Cs22304) -> 
         let Some(drop_entries) = indexed(drops, page.award as usize) else {
             return Err(());
         };
-        let task_list = sequence(config.get("task_list").ok_or(())?);
-        let eligible: BTreeSet<u32> = task_list
-            .iter()
-            .filter_map(|row| indexed(row, 0))
-            .flat_map(array_u32)
-            .collect();
-        let points = page.finished_task_ids.intersection(&eligible).count() as u32;
+        let points = handbook_points(config, &page.finished_task_ids);
         if points < target {
             return Err(());
         }
@@ -794,6 +820,32 @@ mod tests {
         assert_eq!((page.pt, page.award), (3, 1));
         assert_eq!(page.finished_task_ids, vec![22012, 22011]);
         assert_eq!(projected.finished_task_ids, vec![22011, 22012]);
+    }
+
+    #[test]
+    fn handbook_projection_counts_finished_tasks_instead_of_using_the_config_pt() {
+        let Some(path) = std::env::var_os("SHOKAKU_TEST_GAMEDATA") else {
+            return;
+        };
+        let data = crate::gamedata::GameData::load(path).unwrap();
+        let base = Sc22300 {
+            handbooks: vec![Tuthandbook {
+                id: 100101,
+                pt: 68800,
+                award: 0,
+                finished_task_ids: vec![22011, 22012, 100101],
+            }],
+            finished_task_ids: vec![22011, 22012, 22013],
+        }
+        .encode_to_vec();
+        let payload = project_handbooks_with_data(&base, None, Some(&data)).unwrap();
+        let projected = Sc22300::decode(payload.as_slice()).unwrap();
+        let page = projected
+            .handbooks
+            .iter()
+            .find(|page| page.id == 100101)
+            .unwrap();
+        assert_eq!(page.pt, 3);
     }
 
     #[test]

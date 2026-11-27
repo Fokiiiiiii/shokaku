@@ -4,7 +4,7 @@ use crate::ship_grant::GrantPlan;
 use prost::Message;
 use shokaku_core::proto::Sc12201;
 use shokaku_core::wire::WireMessage;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub struct ShipView {
     pub equipment_upgrades: std::collections::BTreeMap<u32, u32>,
@@ -35,6 +35,7 @@ pub struct Roster<'a> {
     doc: &'a PlayerDocument,
     grant: Option<&'a GrantPlan>,
     owned: BTreeSet<u32>,
+    snapshot_ships: Option<BTreeMap<u32, Vec<u8>>>,
 }
 
 impl<'a> Roster<'a> {
@@ -43,10 +44,23 @@ impl<'a> Roster<'a> {
         grant: Option<&'a GrantPlan>,
         doc: &'a PlayerDocument,
     ) -> Self {
-        let mut owned = grant.map_or_else(
+        let base = grant.map_or_else(
             || snapshot.owned_ship_ids().clone(),
             |g| g.ships.iter().map(|s| s.id).collect(),
         );
+        Self {
+            snapshot,
+            grant,
+            doc,
+            owned: Self::effective_owned_ids(base, doc),
+            snapshot_ships: None,
+        }
+    }
+
+    pub(crate) fn effective_owned_ids(
+        mut owned: BTreeSet<u32>,
+        doc: &PlayerDocument,
+    ) -> BTreeSet<u32> {
         if let Some(research) = &doc.technology_research {
             owned.extend(
                 research
@@ -60,21 +74,47 @@ impl<'a> Roster<'a> {
             );
         }
         owned.extend(doc.regular_build_exchange_ships.keys().copied());
+        if let Some(gm) = &doc.gm {
+            owned.extend(gm.ships.keys().copied());
+        }
         if let Some(support_shop) = &doc.support_shop {
             owned.extend(support_shop.ships.keys().copied());
         }
-        owned.retain(|id| !doc.retired_ships.contains(id));
+        owned.extend(doc.meta_ship_updates.keys().copied());
         owned.extend(doc.ship_advancement.keys().copied());
+        owned.retain(|id| !doc.retired_ships.contains(id));
         for id in &doc.ship_advancement_removed {
             owned.remove(id);
         }
-        Self {
-            snapshot,
-            grant,
-            doc,
-            owned,
-        }
+        owned
     }
+
+    pub(crate) fn with_ship_index(mut self) -> Self {
+        let mut ships = BTreeMap::new();
+        for frame in self
+            .snapshot
+            .frames
+            .iter()
+            .filter(|frame| matches!(frame.packet_id, 12001 | 12010))
+        {
+            let Some(message) = WireMessage::parse(&frame.payload) else {
+                continue;
+            };
+            for field in message.fields {
+                if field.tag == 1
+                    && let shokaku_core::wire::WireValue::LengthDelimited(bytes) = field.value
+                    && let Some(id) = WireMessage::parse(&bytes)
+                        .and_then(|ship| ship.last_varint(1))
+                        .and_then(|id| u32::try_from(id).ok())
+                {
+                    ships.entry(id).or_insert(bytes);
+                }
+            }
+        }
+        self.snapshot_ships = Some(ships);
+        self
+    }
+
     pub fn owned_ids(&self) -> &BTreeSet<u32> {
         &self.owned
     }
@@ -93,15 +133,28 @@ impl<'a> Roster<'a> {
     pub fn is_removed(&self, id: u32) -> bool {
         self.doc.ship_advancement_removed.contains(&id)
     }
+    pub(crate) fn is_base_ship(&self, id: u32) -> bool {
+        self.grant.map_or_else(
+            || self.snapshot.owned_ship_ids().contains(&id),
+            |plan| plan.ships.iter().any(|ship| ship.id == id),
+        )
+    }
     pub fn advancement_bytes(&self, id: u32) -> Option<&[u8]> {
         self.doc.ship_advancement.get(&id).map(Vec::as_slice)
+    }
+    pub(crate) fn ship_update(&self, id: u32) -> Option<&[u8]> {
+        self.doc
+            .meta_ship_updates
+            .get(&id)
+            .map(Vec::as_slice)
+            .or_else(|| self.advancement_bytes(id))
     }
     pub fn ship_bytes(&self, id: u32) -> Option<Vec<u8>> {
         if !self.owned.contains(&id) {
             return None;
         }
-        let mut bytes = if let Some(bytes) = self.doc.ship_advancement.get(&id) {
-            bytes.clone()
+        let mut bytes = if let Some(bytes) = self.ship_update(id) {
+            bytes.to_vec()
         } else if let Some(bytes) = self
             .grant
             .and_then(|grant| grant.ships.iter().find(|ship| ship.id == id))
@@ -114,6 +167,8 @@ impl<'a> Roster<'a> {
             })
         }) {
             bytes.clone()
+        } else if let Some(bytes) = self.doc.gm.as_ref().and_then(|gm| gm.ships.get(&id)) {
+            bytes.clone()
         } else if let Some(bytes) = self.doc.regular_build_exchange_ships.get(&id) {
             bytes.clone()
         } else if let Some(bytes) = self
@@ -123,6 +178,8 @@ impl<'a> Roster<'a> {
             .and_then(|state| state.ships.get(&id))
         {
             bytes.clone()
+        } else if let Some(ships) = &self.snapshot_ships {
+            ships.get(&id)?.clone()
         } else {
             self.snapshot
                 .frames
@@ -144,7 +201,8 @@ impl<'a> Roster<'a> {
             .get(&id)
             .and_then(|bytes| crate::proto::Shipinfo::decode(bytes.as_slice()).ok())
         {
-            let mut ship = crate::proto::Shipinfo::decode(bytes.as_slice()).ok()?;
+            let base = super::snapshot::normalize_snapshot_ship(&bytes)?;
+            let mut ship = crate::proto::Shipinfo::decode(base.as_slice()).ok()?;
             ship.template_id = progress.template_id;
             ship.transform_list = progress.transform_list;
             ship.strength_list = progress.strength_list;
@@ -269,29 +327,79 @@ impl<'a> Roster<'a> {
             skin_shadow_list: shadows,
         })
     }
+    pub(crate) fn owned_ship_templates(&self) -> BTreeSet<u32> {
+        let unchanged = |id: u32| {
+            self.owned.contains(&id)
+                && !self.doc.ship_advancement.contains_key(&id)
+                && !self.doc.ship_development.contains_key(&id)
+        };
+        let (base_ids, mut templates): (BTreeSet<_>, BTreeSet<_>) = if let Some(grant) = self.grant
+        {
+            (
+                grant.ships.iter().map(|ship| ship.id).collect(),
+                grant
+                    .ships
+                    .iter()
+                    .filter(|ship| unchanged(ship.id))
+                    .map(|ship| ship.template_id)
+                    .collect(),
+            )
+        } else {
+            let templates = self
+                .snapshot
+                .frames
+                .iter()
+                .filter(|frame| matches!(frame.packet_id, 12001 | 12010))
+                .filter_map(|frame| WireMessage::parse(&frame.payload))
+                .flat_map(|frame| {
+                    frame
+                        .repeated(1)
+                        .filter_map(|field| field.as_bytes())
+                        .filter_map(WireMessage::parse)
+                        .filter_map(|ship| {
+                            let id = u32::try_from(ship.last_varint(1)?).ok()?;
+                            unchanged(id)
+                                .then(|| u32::try_from(ship.last_varint(2)?).ok())
+                                .flatten()
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            (self.snapshot.owned_ship_ids().clone(), templates)
+        };
+        templates.extend(
+            self.owned
+                .iter()
+                .copied()
+                .filter(|id| !base_ids.contains(id) || !unchanged(*id))
+                .filter_map(|id| self.ship(id).map(|ship| ship.template_id)),
+        );
+        templates
+    }
+
     pub fn ships(&self) -> impl Iterator<Item = ShipView> + '_ {
         self.owned.iter().filter_map(|id| self.ship(*id))
     }
     pub fn owned_skin_ids(&self, now: u32) -> Option<BTreeSet<u32>> {
-        if let Some(grant) = self.grant {
-            Some(
-                grant
-                    .skins
-                    .iter()
-                    .filter(|(_, time)| *time == 0 || *time > now)
-                    .map(|(id, _)| *id)
-                    .collect(),
-            )
+        let mut owned: BTreeSet<u32> = if let Some(grant) = self.grant {
+            grant
+                .skins
+                .iter()
+                .filter(|(_, time)| *time == 0 || *time > now)
+                .map(|(id, _)| *id)
+                .collect()
         } else {
-            let skins = Sc12201::decode(self.snapshot.payload(12201)?).ok()?;
-            Some(
-                skins
-                    .skin_list
-                    .iter()
-                    .filter(|s| s.time == 0 || s.time > now)
-                    .map(|s| s.id)
-                    .collect(),
-            )
+            Sc12201::decode(self.snapshot.payload(12201)?)
+                .ok()?
+                .skin_list
+                .iter()
+                .filter(|s| s.time == 0 || s.time > now)
+                .map(|s| s.id)
+                .collect()
+        };
+        if let Some(gm) = &self.doc.gm {
+            owned.extend(gm.skins.iter().copied());
         }
+        Some(owned)
     }
 }

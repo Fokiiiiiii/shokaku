@@ -19,6 +19,7 @@ pub(crate) struct Handlers {
     pub(crate) region: Region,
     pub(crate) relay: Option<shokaku::bootstrap::relay::Relay>,
     pub(crate) router: Arc<Router>,
+    pub(crate) gm: bool,
     pub(crate) grant: Arc<Option<shokaku::ship_grant::GrantPlan>>,
     pub(crate) gamedata: Arc<Option<shokaku::gamedata::GameData>>,
     pub(crate) lobby: Arc<Lobby>,
@@ -56,12 +57,16 @@ impl Handlers {
         response
     }
 
-    fn respond(&self, session: &mut Session, frame: &Frame) -> Option<Vec<u8>> {
+    pub(crate) fn with_context<R>(
+        &self,
+        authenticated: Option<u32>,
+        run: impl FnOnce(&Ctx<'_>) -> R,
+    ) -> R {
         let clock = SystemClock;
-        let created_snapshot = if self.snapshot.is_none() {
+        let mut created_snapshot = if self.snapshot.is_none() {
             self.player_state.as_ref().as_ref().and_then(|state| {
                 state
-                    .read(session.authenticated, |doc| {
+                    .read(authenticated, |doc| {
                         let creation = doc.account_creation.as_ref()?;
                         let account = NewAccount {
                             name: creation.name.clone(),
@@ -81,11 +86,23 @@ impl Handlers {
         } else {
             None
         };
+        if let Some(snapshot) = &mut created_snapshot {
+            snapshot.set_gm(self.gm);
+        }
         let snapshot = self
             .snapshot
             .as_ref()
             .as_ref()
             .or(created_snapshot.as_ref());
+        let level_snapshot = snapshot.and_then(|snapshot| {
+            let level = self
+                .player_state
+                .as_ref()
+                .as_ref()?
+                .read(authenticated, |doc| doc.gm.as_ref()?.commander_level)??;
+            snapshot.with_commander_level(level)
+        });
+        let snapshot = level_snapshot.as_ref().or(snapshot);
         let ctx = Ctx {
             grant: self.grant.as_ref().as_ref(),
             player_state: self.player_state.as_ref().as_ref(),
@@ -93,10 +110,28 @@ impl Handlers {
             gamedata: self.gamedata.as_ref().as_ref(),
             clock: &clock,
         };
+        run(&ctx)
+    }
+
+    fn respond(&self, session: &mut Session, frame: &Frame) -> Option<Vec<u8>> {
+        self.with_context(session.authenticated, |ctx| {
+            self.respond_with_context(session, frame, ctx)
+        })
+    }
+
+    fn respond_with_context(
+        &self,
+        session: &mut Session,
+        frame: &Frame,
+        ctx: &Ctx<'_>,
+    ) -> Option<Vec<u8>> {
+        let snapshot = ctx.snapshot;
         if self.router.has_handler(frame.packet_id) {
-            return self
-                .router
-                .dispatch_all(&ctx, session, frame)?
+            let responses = self.router.dispatch_all(ctx, session, frame)?;
+            if responses.iter().any(|response| response.packet_id == 10999) {
+                session.authenticated = None;
+            }
+            return responses
                 .into_iter()
                 .try_fold(Vec::new(), |mut bytes, response| {
                     bytes.extend(encode_frame(
@@ -156,7 +191,7 @@ impl Handlers {
                 .respond_fleet_with_created_snapshot(
                     frame,
                     session.authenticated,
-                    created_snapshot.as_ref(),
+                    snapshot,
                     self.grant.as_ref().as_ref(),
                 ),
             10_996 => {
@@ -178,7 +213,7 @@ impl Handlers {
                             id,
                             frame,
                             &Default::default(),
-                            shokaku::router::Clock::unix_seconds(&clock),
+                            shokaku::router::Clock::unix_seconds(ctx.clock),
                             Some(grant),
                             &shokaku::player_rename::RenameRules::from_gamedata(
                                 self.gamedata.as_ref().as_ref(),
@@ -188,7 +223,7 @@ impl Handlers {
                     }
                     return snapshot.respond(id, frame);
                 };
-                let now = shokaku::router::Clock::unix_seconds(&clock);
+                let now = shokaku::router::Clock::unix_seconds(ctx.clock);
                 state
                     .read(Some(id), |doc| {
                         shokaku::login::projection::project_with_data(

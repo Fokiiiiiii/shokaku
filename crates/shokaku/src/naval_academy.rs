@@ -486,31 +486,37 @@ pub fn router(router: Router) -> Router {
 }
 
 pub(crate) fn project_ship_updates(payload: &[u8], state: &AcademyState) -> Option<Vec<u8>> {
-    let mut message = Sc12001::decode(payload).ok()?;
-    for ship in &mut message.shiplist {
-        if let Some(update) = state
-            .ship_updates
-            .get(&ship.id)
-            .and_then(|bytes| Shipinfo::decode(bytes.as_slice()).ok())
-        {
-            *ship = update;
-        }
-    }
-    Some(message.encode_to_vec())
-}
+    use crate::wire::{WireField, WireMessage, WireValue};
 
-pub(crate) fn project_all_ship_updates(payload: &[u8], state: &AcademyState) -> Option<Vec<u8>> {
-    let mut message = Sc12010::decode(payload).ok()?;
-    for ship in &mut message.ship_list {
-        if let Some(update) = state
-            .ship_updates
-            .get(&ship.id)
-            .and_then(|bytes| Shipinfo::decode(bytes.as_slice()).ok())
-        {
-            *ship = update;
-        }
+    if state.ship_updates.is_empty() {
+        return Some(payload.to_vec());
     }
-    Some(message.encode_to_vec())
+    let mut message = WireMessage::parse(payload)?;
+    for field in message.fields.iter_mut().filter(|field| field.tag == 1) {
+        let Some(mut ship) = field.value.as_bytes().and_then(WireMessage::parse) else {
+            continue;
+        };
+        let Some(bytes) = ship
+            .last_varint(1)
+            .and_then(|id| u32::try_from(id).ok())
+            .and_then(|id| state.ship_updates.get(&id))
+        else {
+            continue;
+        };
+        let Ok(update) = Shipinfo::decode(bytes.as_slice()) else {
+            continue;
+        };
+        ship.set_varint(3, u64::from(update.level));
+        ship.set_varint(4, u64::from(update.exp));
+        ship.fields.retain(|field| field.tag != 10);
+        ship.fields
+            .extend(update.skill_id_list.iter().map(|skill| WireField {
+                tag: 10,
+                value: WireValue::LengthDelimited(skill.encode_to_vec()),
+            }));
+        field.value = WireValue::LengthDelimited(ship.encode());
+    }
+    Some(message.encode())
 }
 
 pub(crate) fn project_academy(
@@ -538,6 +544,51 @@ pub(crate) fn project_academy(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ship_update_keeps_legacy_state_and_other_ships_on_login() {
+        use crate::wire::{WireField, WireMessage, WireValue};
+
+        let original = |id| {
+            let mut ship = WireMessage::default();
+            ship.set_varint(1, id);
+            ship.set_varint(3, 1);
+            ship.set_length_delimited(7, vec![8, 1]);
+            ship.set_varint(99, 7);
+            ship.encode()
+        };
+        let message = WireMessage {
+            fields: [1, 2]
+                .into_iter()
+                .map(|id| WireField {
+                    tag: 1,
+                    value: WireValue::LengthDelimited(original(id)),
+                })
+                .collect(),
+        };
+        let state = AcademyState {
+            ship_updates: BTreeMap::from([(
+                1,
+                Shipinfo {
+                    id: 1,
+                    level: 2,
+                    exp: 300,
+                    ..Default::default()
+                }
+                .encode_to_vec(),
+            )]),
+            ..Default::default()
+        };
+        let projected = project_ship_updates(&message.encode(), &state).unwrap();
+        let projected = WireMessage::parse(&projected).unwrap();
+        let mut ships = projected.repeated(1).filter_map(WireValue::as_bytes);
+        let updated = WireMessage::parse(ships.next().unwrap()).unwrap();
+        assert_eq!(updated.varint(3), Some(2));
+        assert_eq!(updated.varint(4), Some(300));
+        assert_eq!(updated.length_delimited(7), Some(&[8, 1][..]));
+        assert_eq!(updated.varint(99), Some(7));
+        assert_eq!(ships.next().unwrap(), original(2));
+    }
 
     #[test]
     fn class_field_harvest_respects_pack_size_and_bag_cap() {

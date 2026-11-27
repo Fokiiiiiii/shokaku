@@ -1,7 +1,7 @@
-use crate::gamedata::{read_optional, value_entries_from};
+use crate::gamedata::{Catalog, value_entries_from};
 use serde::{Deserialize, Deserializer, de::DeserializeOwned};
 use serde_json::Value;
-use std::{collections::BTreeMap, io, path::Path};
+use std::{collections::BTreeMap, io};
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct IslandConfig {
@@ -561,49 +561,99 @@ fn leap(year: u32) -> bool {
 }
 
 impl IslandConfig {
-    pub(crate) fn load(dir: &Path) -> io::Result<Self> {
+    #[cfg(test)]
+    pub(crate) fn load(dir: &std::path::Path) -> io::Result<Self> {
+        Self::from_catalog(&Catalog::new(dir))
+    }
+
+    pub(crate) fn from_catalog(source: &Catalog<'_>) -> io::Result<Self> {
+        let settings: BTreeMap<String, Setting> = source.named_rows("island_set")?;
+        let (spawns, wild_objects) = if source.native {
+            let rows = source.values("island_world_objects")?;
+            let mut spawns = BTreeMap::new();
+            for key in ["initial_spawn_point", "initial_visitor_spawn_point"] {
+                let id = settings
+                    .get(key)
+                    .ok_or_else(|| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!("island_set: missing {key}"),
+                        )
+                    })?
+                    .key_value_int;
+                let row = rows.get(&id).ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("island_world_objects: missing spawn {id}"),
+                    )
+                })?;
+                let spawn = serde_json::from_value(row.clone()).map_err(|error| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("island_world_objects spawn {id}: {error}"),
+                    )
+                })?;
+                spawns.insert(id, spawn);
+            }
+            let wild_objects = rows
+                .into_iter()
+                .map(|(id, row)| serde_json::from_value(row).map(|row| (id, row)))
+                .collect::<Result<_, _>>()
+                .map_err(|error| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("island_world_objects: {error}"),
+                    )
+                })?;
+            (spawns, wild_objects)
+        } else {
+            (
+                source.rows("island_spawn_points")?,
+                source.rows("island_world_objects")?,
+            )
+        };
         Ok(Self {
-            settings: table(dir, "island_set")?,
-            levels: table(dir, "island_level")?,
-            prosperity: table(dir, "island_prosperity")?,
-            characters: table(dir, "island_chara_template")?,
-            chara_levels: table(dir, "island_chara_level")?,
-            chara_skills: table(dir, "island_chara_skill")?,
-            buffs: table(dir, "island_buff_template")?,
-            shops: table(dir, "island_shop_template")?,
-            normal_shops: table(dir, "island_shop_normal_template")?,
-            goods: table(dir, "island_shop_goods")?,
-            seasons: table(dir, "island_season")?,
-            dresses: table(dir, "island_dress_template")?,
-            dress_colors: table(dir, "island_dress_colordiff_template")?,
-            skin_colors: table(dir, "island_skin_colordiff_template")?,
-            tasks: table(dir, "island_task")?,
-            targets: table(dir, "island_task_target")?,
-            task_tickets: table(dir, "island_speedup_ticket")?,
-            task_drop_times: table(dir, "island_drop_time_set")?,
-            storage: table(dir, "island_storage_level")?,
-            items: table(dir, "island_item_data_template")?,
-            abilities: table(dir, "island_ability_template")?,
-            achievements: table(dir, "island_achievement")?,
-            book: table(dir, "island_illustrated_guide")?,
-            book_rewards: table(dir, "island_collection_reward")?,
-            fish: table(dir, "island_fish")?,
-            exchanges: table(dir, "island_exchange_template")?,
-            fish_points: table(dir, "island_fish_point")?,
-            order_prices: table(dir, "island_order_price")?,
-            order_favors: table(dir, "island_order_favor")?,
-            firm_orders: table(dir, "island_order")?,
-            order_slots: table(dir, "island_order_list")?,
-            restaurants: table(dir, "island_manage_restaurant")?,
-            assistants: table(dir, "island_manage_assistant")?,
-            manage_ranks: table(dir, "island_manage_rank")?,
-            production_slots: table(dir, "island_production_slot")?,
-            formulas: table(dir, "island_formula")?,
-            technologies: table(dir, "island_technology_template")?,
-            spawns: table(dir, "island_spawn_points")?,
-            wild_gathers: table(dir, "island_wild_gather")?,
-            wild_fragments: table(dir, "island_collect_fragment")?,
-            wild_objects: table(dir, "island_world_objects")?,
+            settings,
+            levels: source.rows("island_level")?,
+            prosperity: source.rows("island_prosperity")?,
+            characters: source.rows("island_chara_template")?,
+            chara_levels: source.rows("island_chara_level")?,
+            chara_skills: source.rows("island_chara_skill")?,
+            buffs: source.rows("island_buff_template")?,
+            shops: source.rows("island_shop_template")?,
+            normal_shops: source.rows("island_shop_normal_template")?,
+            goods: source.rows("island_shop_goods")?,
+            seasons: source.rows("island_season")?,
+            dresses: source.rows("island_dress_template")?,
+            dress_colors: source.rows("island_dress_colordiff_template")?,
+            skin_colors: source.rows("island_skin_colordiff_template")?,
+            tasks: source.rows("island_task")?,
+            targets: source.rows("island_task_target")?,
+            task_tickets: source.rows("island_speedup_ticket")?,
+            task_drop_times: source.rows("island_drop_time_set")?,
+            storage: source.rows("island_storage_level")?,
+            items: source.rows("island_item_data_template")?,
+            abilities: source.rows("island_ability_template")?,
+            achievements: source.rows("island_achievement")?,
+            book: source.rows("island_illustrated_guide")?,
+            book_rewards: source.rows("island_collection_reward")?,
+            fish: source.rows("island_fish")?,
+            exchanges: source.rows("island_exchange_template")?,
+            fish_points: source.values("island_fish_point")?,
+            order_prices: source.rows("island_order_price")?,
+            order_favors: source.rows("island_order_favor")?,
+            firm_orders: source.rows("island_order")?,
+            order_slots: source.rows("island_order_list")?,
+            restaurants: source.rows("island_manage_restaurant")?,
+            assistants: source.rows("island_manage_assistant")?,
+            manage_ranks: source.rows("island_manage_rank")?,
+            production_slots: source.rows("island_production_slot")?,
+            formulas: source.rows("island_formula")?,
+            technologies: source.rows("island_technology_template")?,
+            spawns,
+            wild_gathers: source.rows("island_wild_gather")?,
+            wild_fragments: source.rows("island_collect_fragment")?,
+            wild_objects,
         })
     }
 
@@ -631,13 +681,6 @@ impl IslandConfig {
         let spawn = self.spawns.get(&self.number("initial_spawn_point")?)?;
         (spawn.map_id == self.number("initial_scene")?).then_some(spawn)
     }
-}
-
-fn table<K: DeserializeOwned + Ord, T: DeserializeOwned>(
-    dir: &Path,
-    name: &str,
-) -> io::Result<BTreeMap<K, T>> {
-    Ok(read_optional(dir.join(format!("{name}.json")))?.unwrap_or_default())
 }
 
 fn list_from<T: DeserializeOwned>(value: Value) -> Result<Vec<T>, String> {

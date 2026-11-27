@@ -131,10 +131,23 @@ fn candidate_choices(
     {
         if template.ability_refresh_type == 1 {
             let index = cat.ability_origin.len() + cat.used_pt as usize;
+            if let Some(&id) = template.ability_show.get(index) {
+                return vec![id];
+            }
             return template
                 .ability_show
-                .get(index)
+                .iter()
                 .copied()
+                .find(|id| {
+                    let Some(offer) = data.commander_ability(*id) else {
+                        return false;
+                    };
+                    !cat.ability.iter().any(|learned| {
+                        data.commander_ability(*learned).is_some_and(|learned| {
+                            learned.group_id == offer.group_id && learned.worth >= offer.worth
+                        })
+                    })
+                })
                 .into_iter()
                 .collect();
         }

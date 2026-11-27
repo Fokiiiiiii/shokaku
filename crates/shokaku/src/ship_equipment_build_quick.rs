@@ -66,12 +66,15 @@ fn base_equipment(ctx: &Ctx<'_>) -> Option<Inventory> {
 }
 
 pub(crate) fn baseline_slots(ctx: &Ctx<'_>, ship_id: u32) -> Option<BTreeMap<u32, EquippedItem>> {
-    let message = crate::wire::WireMessage::parse(ctx.snapshot?.payload(12001)?)?;
-    let ship = message
-        .repeated(1)
-        .filter_map(|field| field.as_bytes())
-        .filter_map(crate::wire::WireMessage::parse)
-        .find(|ship| ship.last_varint(1) == Some(u64::from(ship_id)))?;
+    let snapshot = ctx.snapshot?;
+    let doc = Default::default();
+    let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, &doc);
+    let bytes = roster.ship_bytes(ship_id)?;
+    equipment_slots(&bytes)
+}
+
+fn equipment_slots(bytes: &[u8]) -> Option<BTreeMap<u32, EquippedItem>> {
+    let ship = crate::wire::WireMessage::parse(bytes)?;
     ship.repeated(5)
         .filter_map(|field| field.as_bytes())
         .filter_map(crate::wire::WireMessage::parse)
@@ -86,6 +89,32 @@ pub(crate) fn baseline_slots(ctx: &Ctx<'_>, ship_id: u32) -> Option<BTreeMap<u32
             ))
         })
         .collect::<Option<BTreeMap<_, _>>>()
+}
+
+pub(crate) fn effective_slots(
+    roster: &crate::login::roster::Roster<'_>,
+    doc: &crate::player::document::PlayerDocument,
+    ship_id: u32,
+) -> Option<BTreeMap<u32, EquippedItem>> {
+    let mut slots = equipment_slots(&roster.ship_bytes(ship_id)?)?;
+    if let Some(upgrades) = doc.ship_equipment_upgrades.get(&ship_id) {
+        for (&pos, &id) in upgrades {
+            slots.entry(pos).or_default().id = id;
+        }
+    }
+    if let Some(saved) = doc.ship_equipment.get(&ship_id) {
+        for (&pos, &id) in saved {
+            slots.entry(pos).or_default().id = id;
+        }
+    }
+    if let Some(saved) = doc
+        .ship_equipment_build
+        .as_ref()
+        .and_then(|saved| saved.ships.get(&ship_id))
+    {
+        slots.extend(saved.iter().map(|(&pos, &item)| (pos, item)));
+    }
+    Some(slots)
 }
 
 fn array(value: &Value) -> Option<Vec<u32>> {
@@ -109,7 +138,17 @@ fn can_equip(
     let Some(ship_data) = data.ship_template(template_id) else {
         return false;
     };
-    let Some(equip_data) = data.equipment_templates.get(&equip_id) else {
+    let equip_rules = |id| {
+        let row = data.equipment_templates.get(&id)?;
+        let base = row.get("base").and_then(Value::as_u64);
+        if row.get("type").is_none()
+            && let Some(base) = base.and_then(|id| u32::try_from(id).ok())
+        {
+            return data.equipment_templates.get(&base);
+        }
+        Some(row)
+    };
+    let Some(equip_data) = equip_rules(equip_id) else {
         return false;
     };
     let Some(equip_type) = equip_data.get("type").and_then(Value::as_u64) else {
@@ -148,9 +187,7 @@ fn can_equip(
         || slots.iter().all(|(&other_pos, current)| {
             other_pos == pos
                 || current.id == 0
-                || data
-                    .equipment_templates
-                    .get(&current.id)
+                || equip_rules(current.id)
                     .and_then(|row| row.get("equip_limit"))
                     .and_then(Value::as_u64)
                     .unwrap_or_default()
@@ -169,37 +206,11 @@ pub fn route_equip(ctx: &Ctx<'_>, commander: Commander, request: Cs12006) -> Opt
     {
         return Some(response);
     }
-    let owned = state.read(Some(commander.0), |doc| {
-        crate::login::roster::Roster::new(snapshot, ctx.grant, doc).ship(request.ship_id)
-    })?;
-    let Some(ship) = owned else {
-        return Some(response);
-    };
-    let Some(base_slots) = baseline_slots(ctx, request.ship_id) else {
-        return Some(response);
-    };
     let result = state.write(Some(commander.0), |doc| {
-        let mut slots = base_slots.clone();
-        if let Some(saved) = doc
-            .ship_equipment_build
-            .as_ref()
-            .and_then(|saved| saved.ships.get(&request.ship_id))
-        {
-            slots.extend(saved.iter().map(|(&pos, &item)| (pos, item)));
-        }
-        if let Some(upgrades) = doc.ship_equipment_upgrades.get(&request.ship_id) {
-            for (&pos, &id) in upgrades {
-                slots.entry(pos).or_default().id = id;
-            }
-        }
-        let mut slot = slots.get(&request.pos).copied().unwrap_or_default();
-        if let Some(upgraded) = doc
-            .ship_equipment_upgrades
-            .get(&request.ship_id)
-            .and_then(|slots| slots.get(&request.pos))
-        {
-            slot.id = *upgraded;
-        }
+        let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, doc);
+        let ship = roster.ship(request.ship_id).ok_or(())?;
+        let mut slots = effective_slots(&roster, doc, request.ship_id).ok_or(())?;
+        let slot = slots.get(&request.pos).copied().unwrap_or_default();
         if request.equip_id == 0 && slot.id == 0 {
             return Err(());
         }
@@ -230,9 +241,8 @@ pub fn route_equip(ctx: &Ctx<'_>, commander: Commander, request: Cs12006) -> Opt
         if request.equip_id == 0 && slot.id != 0 {
             let capacity = ctx
                 .snapshot
-                .and_then(|snapshot| snapshot.payload(11003))
-                .and_then(|payload| proto::Sc11003::decode(payload).ok())
-                .map(|player| u64::from(player.equip_bag_max))
+                .and_then(|snapshot| snapshot.equipment_capacity())
+                .map(u64::from)
                 .filter(|capacity| *capacity > 0)
                 .unwrap_or(u64::MAX);
             let current = counts.values().map(|count| u64::from(*count)).sum::<u64>();

@@ -1,3 +1,4 @@
+use crate::gamedata::{list_entries, list_entry};
 use crate::{
     inventory::{Cost, Drop, DropKind, Inventory, Ledger},
     proto::{Cs26126, Dropinfo, Gameroom, Sc26120, Sc26127},
@@ -59,14 +60,15 @@ pub fn month(now: u32, region: &str) -> u32 {
 }
 
 fn unlocked(room: &Value, now: u32, region: &str) -> Option<bool> {
-    let date = room.get("unlock_time")?.get("1")?;
-    let time = room.get("unlock_time")?.get("2")?;
-    let year = date.get("1")?.as_u64()?;
-    let month = date.get("2")?.as_u64()?;
-    let day = date.get("3")?.as_u64()?;
-    let hour = time.get("1")?.as_u64()?;
-    let minute = time.get("2")?.as_u64()?;
-    let second = time.get("3")?.as_u64()?;
+    let unlock_time = room.get("unlock_time")?;
+    let date = list_entry(unlock_time, 0)?;
+    let time = list_entry(unlock_time, 1)?;
+    let year = list_entry(date, 0)?.as_u64()?;
+    let month = list_entry(date, 1)?.as_u64()?;
+    let day = list_entry(date, 2)?.as_u64()?;
+    let hour = list_entry(time, 0)?.as_u64()?;
+    let minute = list_entry(time, 1)?.as_u64()?;
+    let second = list_entry(time, 2)?.as_u64()?;
     if !(1970..=2106).contains(&year)
         || !(1..=12).contains(&month)
         || hour > 23
@@ -112,11 +114,11 @@ fn reward(room: &Value, request: &Cs26126) -> Option<u32> {
     if request.times == 0 || u64::from(request.times) > max {
         return None;
     }
-    let tiers = room.get("add_num")?.as_object()?;
+    let tiers = list_entries(room.get("add_num")?).ok()?;
     let mut best = None;
-    for tier in tiers.values() {
-        let threshold = tier.get("1")?.as_u64()?;
-        let factor = tier.get("2")?.as_f64()?;
+    for tier in tiers {
+        let threshold = list_entry(tier, 0)?.as_u64()?;
+        let factor = list_entry(tier, 1)?.as_f64()?;
         if threshold <= u64::from(request.score) && best.is_none_or(|(score, _)| threshold > score)
         {
             best = Some((threshold, factor));

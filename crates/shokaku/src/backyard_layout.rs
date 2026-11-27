@@ -95,6 +95,9 @@ pub fn put_furniture(ctx: &Ctx<'_>, commander: Commander, request: Option<proto:
         let Some(mut dorm) = read_dorm(ctx, doc) else {
             return Ok::<(), ()>(());
         };
+        if let Some(data) = ctx.gamedata {
+            crate::backyard_ops::add_starter_furniture(&mut dorm, data);
+        }
         if !valid_furniture_layout(&dorm, &request) {
             return Ok::<(), ()>(());
         }
@@ -251,7 +254,12 @@ fn valid_furniture_layout(dorm: &proto::Sc19001, request: &proto::Cs19008) -> bo
             let Some(child_id) = child.id.parse::<u32>().ok().filter(|id| *id != 0) else {
                 return false;
             };
-            *placed.entry(child_id).or_insert(0u32) += 1;
+            let config_id = if owned.contains_key(&child_id) {
+                child_id
+            } else {
+                child_id / 100
+            };
+            *placed.entry(config_id).or_insert(0u32) += 1;
         }
     }
     placed

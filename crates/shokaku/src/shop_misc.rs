@@ -85,16 +85,75 @@ fn medal_shop_response(
 }
 
 pub fn purchase(
-    _ctx: &Ctx<'_>,
-    _commander: Commander,
+    ctx: &Ctx<'_>,
+    commander: Commander,
     req: proto::Cs16001,
 ) -> Option<proto::Sc16002> {
     if req.id == 0 || req.number == 0 {
         return None;
     }
-    Some(proto::Sc16002 {
-        result: SAFE_PURCHASE_FAILURE,
-        drop_list: Vec::new(),
+    Some(match buy_dorm_food(ctx, commander, req) {
+        Some(drop) => proto::Sc16002 {
+            result: 0,
+            drop_list: vec![drop],
+        },
+        None => proto::Sc16002 {
+            result: SAFE_PURCHASE_FAILURE,
+            drop_list: Vec::new(),
+        },
+    })
+}
+
+fn buy_dorm_food(
+    ctx: &Ctx<'_>,
+    commander: Commander,
+    req: proto::Cs16001,
+) -> Option<proto::Dropinfo> {
+    let data = ctx.gamedata?;
+    let goods = data.shop_template(req.id)?;
+    let id = crate::gamedata::list_entry(goods.get("effect_args")?, 0)?.as_u64()? as u32;
+    let currency = number(goods, "resource_type");
+    if number(goods, "type") != 2
+        || data.item(id)?.usage.as_deref()? != "usage_food"
+        || !matches!(currency, 1 | 2 | 14)
+    {
+        return None;
+    }
+    let count = number(goods, "num").checked_mul(req.number)?;
+    let amount = number(goods, "resource_num").checked_mul(req.number)?;
+    let snapshot = ctx.snapshot?;
+    let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
+    ctx.player_state?
+        .write(Some(commander.0), |doc| {
+            let ledger = inventory
+                .spend(
+                    &doc.inventory.clone().unwrap_or_default(),
+                    &[Cost {
+                        kind: DropKind::Resource,
+                        id: currency,
+                        count: u64::from(amount),
+                    }],
+                )
+                .map_err(|_| ())?;
+            doc.inventory = Some(
+                inventory
+                    .grant(
+                        &ledger,
+                        &[Drop {
+                            kind: DropKind::Item,
+                            id,
+                            count: u64::from(count),
+                        }],
+                    )
+                    .map_err(|_| ())?,
+            );
+            Ok::<_, ()>(())
+        })?
+        .ok()?;
+    Some(proto::Dropinfo {
+        r#type: 2,
+        id,
+        number: count,
     })
 }
 

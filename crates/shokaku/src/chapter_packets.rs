@@ -649,6 +649,29 @@ fn store_chapter(doc: &mut PlayerDocument, chapter: &CurrentChapter) -> bool {
     true
 }
 
+pub(crate) fn project_campaign_extras(
+    mut payload: Vec<u8>,
+    doc: &crate::player::document::PlayerDocument,
+    now: u32,
+) -> Option<Vec<u8>> {
+    if let Some(state) = &doc.remaster_tickets {
+        payload = crate::remaster_tickets::project(&payload, state, now, &doc.region)?;
+    }
+    if let Some(state) = &doc.chapter_auto_time {
+        payload = crate::chapter_auto_time::project(&payload, state, now, &doc.region)?;
+    }
+    if let Some(state) = &doc.chapter_auto_ops {
+        payload = crate::chapter_auto::project(&payload, state, now, &doc.region)?;
+    }
+    if let Some(state) = &doc.chapter_auto_run {
+        payload = crate::chapter_auto_run::project(&payload, state)?;
+    }
+    if let Some(state) = &doc.chapter_elite {
+        payload = crate::chapter_elite::project(&payload, state)?;
+    }
+    Some(payload)
+}
+
 pub fn tracking(
     ctx: &Ctx<'_>,
     commander: Commander,
@@ -663,29 +686,54 @@ pub fn tracking(
             current_chapter: None,
         });
     };
-    let unlocked = ctx
+    let campaign = ctx
         .snapshot
         .and_then(|snapshot| proto::Sc13001::decode(snapshot.payload(13001)?).ok())
-        .is_some_and(|login| {
-            login
-                .chapter_list
-                .iter()
-                .any(|chapter| chapter.id == request.id)
-        });
-    let unlocked = unlocked
-        || (request.id == 102
-            && ctx
-                .player_state
-                .and_then(|state| {
-                    state.read(Some(commander.0), |doc| {
+        .unwrap_or_default();
+    let unlocked = campaign
+        .chapter_list
+        .iter()
+        .any(|chapter| chapter.id == request.id)
+        || ctx
+            .player_state
+            .and_then(|state| {
+                state.read(Some(commander.0), |doc| {
+                    let cleared = |id| {
                         doc.chapter_progress
-                            .get(&101)
+                            .get(&id)
                             .and_then(|bytes| proto::Chapterinfo::decode(bytes.as_slice()).ok())
+                            .or_else(|| {
+                                campaign
+                                    .chapter_list
+                                    .iter()
+                                    .find(|chapter| chapter.id == id)
+                                    .cloned()
+                            })
                             .is_some_and(|chapter| chapter.progress >= 100)
-                    })
+                    };
+                    doc.chapter_progress.contains_key(&request.id)
+                        || (request.id == 102 && cleared(101))
+                        || (num(template, "pre_story", 0) == 0
+                            && template
+                                .get("pre_chapter")
+                                .and_then(Value::as_array)
+                                .is_some_and(|groups| {
+                                    groups.iter().filter_map(Value::as_array).any(|group| {
+                                        !group.is_empty()
+                                            && group.iter().all(|id| {
+                                                id.as_u64()
+                                                    .and_then(|id| u32::try_from(id).ok())
+                                                    .is_some_and(|id| id == 0 || cleared(id))
+                                            })
+                                    })
+                                }))
                 })
-                .unwrap_or(false));
-    if !unlocked {
+            })
+            .unwrap_or(false);
+    let event_open = ctx.player_state?.read(Some(commander.0), |doc| {
+        crate::gm_event::chapter_is_open(doc, request.id, ctx.clock.unix_seconds())
+    })?;
+    if !unlocked || !event_open {
         return Some(FleetResponse {
             result: 1,
             current_chapter: None,
@@ -754,17 +802,21 @@ fn path(
         return None;
     }
     let grids = template.get("grids")?.as_array()?;
-    let mut walkable = BTreeSet::new();
+    let mut walkable = BTreeMap::new();
     for grid in grids {
-        let g = grid.as_array()?;
-        if g.get(2)?.as_bool().unwrap_or(true) {
-            walkable.insert((
-                u32::try_from(g[0].as_u64()?).ok()?,
-                u32::try_from(g[1].as_u64()?).ok()?,
-            ));
-        }
+        let fields = grid.as_array()?;
+        let position = (
+            u32::try_from(fields.first()?.as_u64()?).ok()?,
+            u32::try_from(fields.get(1)?.as_u64()?).ok()?,
+        );
+        let forbidden = match fields.get(2) {
+            None | Some(Value::Null | Value::Bool(true)) => 0,
+            Some(Value::Number(mask)) => mask.as_u64()? & 15,
+            _ => continue,
+        };
+        walkable.insert(position, forbidden);
     }
-    if !walkable.contains(&goal) {
+    if !walkable.contains_key(&goal) {
         return None;
     }
     let mut queue = VecDeque::from([start]);
@@ -773,13 +825,15 @@ fn path(
         if at == goal {
             break;
         }
-        for next in [
-            (at.0.wrapping_sub(1), at.1),
-            (at.0 + 1, at.1),
-            (at.0, at.1.wrapping_sub(1)),
-            (at.0, at.1 + 1),
+        let forbidden = walkable.get(&at).copied().unwrap_or_default();
+        for (next, direction) in [
+            ((at.0.wrapping_sub(1), at.1), 8),
+            ((at.0 + 1, at.1), 4),
+            ((at.0, at.1.wrapping_sub(1)), 2),
+            ((at.0, at.1 + 1), 1),
         ] {
-            if !walkable.contains(&next)
+            if forbidden & direction != 0
+                || !walkable.contains_key(&next)
                 || prev.contains_key(&next)
                 || chapter
                     .main_group_list
@@ -979,26 +1033,88 @@ pub fn operation(ctx: &Ctx<'_>, commander: Commander, request: OpRequest) -> Opt
     }
 }
 
+fn battle_group<'a>(
+    chapter: &'a CurrentChapter,
+    enemy_id: u32,
+    ships: &[u32],
+) -> Option<&'a ChapterGroup> {
+    if ships.is_empty() {
+        return None;
+    }
+    chapter.main_group_list.iter().find(|group| {
+        ships
+            .iter()
+            .all(|id| group.ship_list.iter().any(|ship| ship.id == *id))
+            && chapter.cell_list.iter().any(|cell| {
+                cell.pos == group.pos
+                    && cell.item_id == Some(enemy_id)
+                    && [ENEMY, ELITE, BOSS].contains(&cell.item_type.unwrap_or(0))
+                    && cell.item_flag == Some(0)
+            })
+    })
+}
+
 pub(crate) fn battle_fleet(doc: &PlayerDocument, enemy_id: u32, ships: &[u32]) -> bool {
-    let Some(chapter) = doc
-        .chapter_session
+    doc.chapter_session
         .as_ref()
         .and_then(|bytes| CurrentChapter::decode(bytes.as_slice()).ok())
-    else {
-        return false;
+        .is_some_and(|chapter| battle_group(&chapter, enemy_id, ships).is_some())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, Deserialize)]
+pub(crate) struct ScenarioBattle {
+    chapter_id: u32,
+    chapter_start: u32,
+    fleet_id: u32,
+    enemy_id: u32,
+    row: u32,
+    column: u32,
+}
+
+pub(crate) fn battle_oil(
+    doc: &PlayerDocument,
+    enemy_id: u32,
+    ships: &[u32],
+    config: &crate::gamedata::GameData,
+    ship_cost: impl Fn(u32) -> (u64, u64),
+) -> Option<(ScenarioBattle, u64, u64)> {
+    let chapter = CurrentChapter::decode(doc.chapter_session.as_ref()?.as_slice()).ok()?;
+    let group = battle_group(&chapter, enemy_id, ships)?;
+    let battle = ScenarioBattle {
+        chapter_id: chapter.id,
+        chapter_start: chapter.start_time,
+        fleet_id: group.id,
+        enemy_id,
+        row: group.pos.row,
+        column: group.pos.column,
     };
-    !ships.is_empty()
-        && chapter.main_group_list.iter().any(|group| {
-            ships
-                .iter()
-                .all(|id| group.ship_list.iter().any(|ship| ship.id == *id))
-                && chapter.cell_list.iter().any(|cell| {
-                    cell.pos == group.pos
-                        && cell.item_id == Some(enemy_id)
-                        && [ENEMY, ELITE, BOSS].contains(&cell.item_type.unwrap_or(0))
-                        && cell.item_flag == Some(0)
-                })
-        })
+    let template = config.world_config("chapter_template", chapter.id);
+    if template.is_some_and(|row| num(row, "model", 0) == 5) {
+        return Some((battle, 0, 0));
+    }
+    let (start, end) = group
+        .ship_list
+        .iter()
+        .filter(|ship| ship.hp_rant > 0)
+        .map(|ship| ship_cost(ship.id))
+        .fold((0u64, 0u64), |(start, end), (a, b)| (start + a, end + b));
+    let limit = if chapter.loop_flag == Some(1) {
+        let boss = config
+            .expedition(enemy_id)
+            .is_some_and(|row| matches!(row.kind, Some(94 | 99)));
+        template
+            .and_then(|row| row.get("use_oil_limit"))
+            .and_then(|limits| {
+                limits
+                    .get(usize::from(boss))
+                    .or_else(|| limits.get(if boss { "2" } else { "1" }))
+            })
+            .and_then(Value::as_u64)
+            .unwrap_or(9999)
+    } else {
+        9999
+    };
+    Some((battle, start, end.min(limit.saturating_sub(start))))
 }
 
 pub(crate) fn battle_is_boss(doc: &PlayerDocument, enemy_id: u32) -> bool {
@@ -1026,6 +1142,14 @@ pub(crate) fn battle_flagship(doc: &PlayerDocument, enemy_id: u32) -> Option<u32
         .ship_list
         .first()
         .map(|ship| ship.id)
+}
+
+pub(crate) fn active_chapter_id(doc: &PlayerDocument) -> Option<u32> {
+    Some(
+        CurrentChapter::decode(doc.chapter_session.as_deref()?)
+            .ok()?
+            .id,
+    )
 }
 
 pub(crate) fn settle_battle(
@@ -1673,6 +1797,24 @@ mod tests {
                 .unwrap()
                 .id,
             101
+        );
+    }
+
+    #[test]
+    fn chapter_path_respects_restored_grid_flags() {
+        let chapter = CurrentChapter::default();
+        let legacy = serde_json::json!({"grids": [[0,0,null,1],[0,1,null,0],[0,2,null,6]]});
+        let blocked = serde_json::json!({"grids": [[0,0,true,1],[0,1,false,0],[0,2,true,6]]});
+        let oriented = serde_json::json!({"grids": [[0,0,true,1],[0,1,1,0],[0,2,true,6]]});
+        assert_eq!(
+            path(&chapter, (0, 0), (0, 2), &legacy),
+            Some(vec![(0, 1), (0, 2)])
+        );
+        assert_eq!(path(&chapter, (0, 0), (0, 2), &blocked), None);
+        assert_eq!(path(&chapter, (0, 0), (0, 2), &oriented), None);
+        assert_eq!(
+            path(&chapter, (0, 2), (0, 0), &oriented),
+            Some(vec![(0, 1), (0, 0)])
         );
     }
 

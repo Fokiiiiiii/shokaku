@@ -136,8 +136,12 @@ packet!(NewEducateSelectMind, Cs29090, Sc29091, 29090);
 packet!(NewEducateRefresh, Cs29092, Sc29093, 29092);
 packet!(NewEducateGiveUpChoice, Cs29101, Sc29102, 29101);
 
-#[rustfmt::skip]
 pub fn router() -> Router {
+    router_with_gm(true)
+}
+
+#[rustfmt::skip]
+pub fn router_with_gm(gm_enabled: bool) -> Router {
     let router = crate::tactical_lessons::router(crate::naval_academy::router(crate::activity_permanent::router(Router::new())))
         .public::<crate::tracking_packets::PackageIndex, _>(crate::tracking_packets::package_index)
         .authed_silent::<crate::tracking_packets::Tracking, _>(crate::tracking_packets::tracking)
@@ -166,11 +170,17 @@ pub fn router() -> Router {
         .authed_silent::<crate::survey_packets::MainSceneTracking, _>(
             crate::survey_packets::tracking,
         )
-        .authed::<crate::survey_packets::GmCommand, _>(crate::survey_packets::gm_command)
+        .authed_with_pushes::<crate::survey_packets::GmCommand, _>(move |ctx, commander, request| {
+            if gm_enabled {
+                crate::gm::command(ctx, commander, request)
+            } else {
+                crate::survey_packets::gm_command(ctx, commander, request).map(Reply::from)
+            }
+        })
         .authed::<crate::battle_quit::Quit, _>(crate::battle_quit::route)
         .authed::<LoveLetterMailRepair, _>(crate::battle_packets::love_letter_repair)
         .authed::<BattleBegin, _>(crate::battle_packets::battle_begin)
-        .authed::<BattleFinish, _>(crate::battle_packets::battle_finish)
+        .authed_with_pushes::<BattleFinish, _>(crate::battle_packets::battle_finish_with_tasks)
         .authed::<DailyQuickBattle, _>(crate::battle_packets::daily_quick_battle)
         .authed::<RegularBuildExchange, _>(crate::build_exchange::route)
         .authed::<ShipEquip, _>(crate::ship_equipment_build_quick::route_equip)
@@ -363,21 +373,65 @@ pub fn router() -> Router {
         .authed::<crate::public_guild::PublicGuildTechnology, _>(crate::public_guild::route)
         .authed::<crate::public_guild_user::PublicGuildUserInfo, _>(crate::public_guild_user::route)
         .authed::<crate::chat_room::ChangeChatRoom, _>(crate::chat_room::route)
-        .authed::<crate::friend_social::Search, _>(crate::friend_social::search)
-        .authed::<crate::friend_social::SendRequest, _>(crate::friend_social::send_request)
+        .authed::<crate::friend_social::Search, _>(move |ctx, commander, request| {
+            if gm_enabled && match request.r#type {
+                0 => request.keyword.trim().parse::<u32>().ok() == Some(crate::gm_friend::ID),
+                1 => request.keyword.trim() == crate::gm_friend::NAME,
+                _ => false,
+            } {
+                Some(Sc50002 { result: 0, player: Some(crate::gm_friend::profile(crate::gm::region(ctx))) })
+            } else {
+                crate::friend_social::search(ctx, commander, request)
+            }
+        })
+        .authed::<crate::friend_social::SendRequest, _>(move |ctx, commander, request| {
+            if gm_enabled && request.id == crate::gm_friend::ID {
+                Some(Sc50004 { result: 1 })
+            } else {
+                crate::friend_social::send_request(ctx, commander, request)
+            }
+        })
         .authed::<crate::friend_social::AcceptRequest, _>(crate::friend_social::accept_request)
         .authed::<crate::friend_social::RejectRequest, _>(crate::friend_social::reject_request)
-        .authed::<crate::friend_social_extra::Delete, _>(crate::friend_social_extra::delete)
+        .authed::<crate::friend_social_extra::Delete, _>(move |ctx, commander, request| {
+            if gm_enabled && request.id == crate::gm_friend::ID {
+                Some(Sc50012 { result: 0 })
+            } else {
+                crate::friend_social_extra::delete(ctx, commander, request)
+            }
+        })
         .authed::<crate::friend_social_extra::Candidates, _>(crate::friend_social_extra::candidates)
         .authed::<crate::friend_social_extra::Blacklist, _>(crate::friend_social_extra::blacklist)
         .authed_silent_with_pushes::<crate::social_chat::PublicMessage, _>(
             crate::social_chat::public_message,
         )
-        .authed::<crate::social_chat::FriendMessage, _>(crate::social_chat::friend_message)
+        .authed_with_pushes::<crate::social_chat::FriendMessage, _>(move |ctx, commander, request| {
+            if gm_enabled && request.id == crate::gm_friend::ID {
+                Some(crate::gm_friend::message(ctx, commander, request))
+            } else {
+                crate::social_chat::friend_message(ctx, commander, request).map(Reply::from)
+            }
+        })
         .authed::<crate::social_chat::RemoveBlacklist, _>(crate::social_chat::remove_blacklist)
-        .authed::<crate::social_chat::AddBlacklist, _>(crate::social_chat::add_blacklist)
+        .authed::<crate::social_chat::AddBlacklist, _>(move |ctx, commander, request| {
+            if gm_enabled && request.id == crate::gm_friend::ID {
+                Some(Sc50110 { result: 9 })
+            } else {
+                crate::social_chat::add_blacklist(ctx, commander, request)
+            }
+        })
         .authed::<crate::friend_social_extra::BatchProfiles, _>(
-            crate::friend_social_extra::batch_profiles,
+            move |ctx, commander, mut request| {
+                let gm = gm_enabled && request.user_id_list.contains(&crate::gm_friend::ID);
+                if gm {
+                    request.user_id_list.retain(|id| *id != crate::gm_friend::ID);
+                }
+                let mut reply = crate::friend_social_extra::batch_profiles(ctx, commander, request)?;
+                if gm {
+                    reply.user_list.push(crate::gm_friend::friend(crate::gm::region(ctx)));
+                }
+                Some(reply)
+            },
         )
         .authed::<crate::guild_requests::Inform, _>(crate::guild_requests::inform)
         .authed::<crate::guild_requests::ThemeAuthor, _>(crate::guild_requests::theme_author)
@@ -661,7 +715,9 @@ pub fn router() -> Router {
         .authed::<crate::island_trade::Price, _>(crate::island_trade::price)
         .authed::<crate::island_trade::Invite, _>(crate::island_trade::invite)
         .authed::<crate::island_trade::Access, _>(crate::island_trade::access)
-        .authed::<crate::island_snapshot::IslandSnapshot, _>(crate::island_snapshot::route)
+        .authed_many::<crate::island_snapshot::IslandSnapshot, _>(|ctx, commander, request| {
+            Some(crate::island_snapshot::route(ctx, commander, request).into_iter().collect())
+        })
         .authed::<crate::island_ticket_expiry::RemoveExpiredTickets, _>(
             crate::island_ticket_expiry::route,
         )
@@ -922,7 +978,9 @@ pub fn router() -> Router {
         );
     let router = router
         .authed::<crate::world_state::WorldActivate, _>(crate::world_state::activate)
-        .authed::<crate::world_state::WorldMapOp, _>(crate::world_state::map_op)
+        .authed::<crate::world_state::WorldMapOp, _>(move |ctx, commander, request| {
+            crate::world_state::map_op(ctx, commander, request, gm_enabled)
+        })
         .authed::<crate::world_state::WorldMapReq, _>(crate::world_state::map_request)
         .authed::<crate::world_state::WorldStaminaExchange, _>(
             crate::world_state::stamina_exchange,
@@ -1258,10 +1316,13 @@ fn total(ctx: &Ctx<'_>, c: Commander, req: Cs11800) -> Option<Sc11801> {
     }
     let snapshot = ctx.snapshot?;
     snapshot.authenticated_profile(c.0)?;
-    let document = crate::player::document::PlayerDocument::default();
-    let count = Roster::new(snapshot, ctx.grant, &document)
-        .owned_ids()
-        .len();
+    let count = |doc: &crate::player::document::PlayerDocument| {
+        Roster::new(snapshot, ctx.grant, doc).owned_ids().len()
+    };
+    let count = match ctx.player_state {
+        Some(state) => state.read(Some(c.0), count)?,
+        None => count(&Default::default()),
+    };
     let count = count.try_into().ok()?;
     Some(Sc11801 { ship_count: count })
 }

@@ -321,7 +321,7 @@ fn sdk_real_gamedata_grant_login_sync() {
             _ => {}
         }
     }
-    assert_eq!((ships, skins), (902, 1491));
+    assert_eq!((ships, skins), (906, 1496));
     drop(stream);
     drop(server);
     std::fs::remove_dir_all(base).unwrap();

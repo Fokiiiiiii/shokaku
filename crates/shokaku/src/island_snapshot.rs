@@ -2,12 +2,15 @@ use prost::Message;
 use serde::{Deserialize, Serialize};
 
 use crate::proto::{
-    Cs21200, PbIsland, PbIslandPrivate, PbIslandPublic, PbPlayerPosRecord, PbVector3, Sc21201,
+    Cs21200, PbIsland, PbIslandAppointArea, PbIslandBuild, PbIslandBuildCollect, PbIslandDressUser,
+    PbIslandPrivate, PbIslandPublic, PbPlayerPosRecord, PbVector3, Sc21201,
 };
 
 const INITIAL_LEVEL: u32 = 1;
 const INITIAL_SCENE: u32 = 1004;
 const INITIAL_SEASON: u32 = 5;
+const TECHNOLOGY_SITE: u32 = 702;
+const INITIAL_TECHNOLOGY_SLOT: u32 = 70201;
 const MAX_SNAPSHOT_BYTES: usize = 262_144;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -90,7 +93,46 @@ pub fn route(
                 Some(saved) => Sc21201::decode(saved.snapshot.as_slice()).map_err(|_| ())?,
                 None => initial(commander.0, ctx.gamedata),
             };
+            let buildings = &mut snapshot.island.public_data.build_list;
+            if !buildings
+                .iter()
+                .any(|building| building.id == TECHNOLOGY_SITE)
+            {
+                buildings.push(PbIslandBuild {
+                    id: TECHNOLOGY_SITE,
+                    appoint_list: vec![PbIslandAppointArea {
+                        id: INITIAL_TECHNOLOGY_SLOT,
+                        ..Default::default()
+                    }],
+                    build_collect: Some(PbIslandBuildCollect::default()),
+                    ..Default::default()
+                });
+            }
             if let Some(data) = ctx.gamedata {
+                if let Some(private) = snapshot.island.private_data.as_mut() {
+                    let dress = &mut private.user_dress;
+                    let colors = data.island.ids("initial_dress_colordiff");
+                    for id in data.island.ids("initial_dress") {
+                        if dress.had_dress.iter().any(|item| item.id == id) {
+                            continue;
+                        }
+                        dress.had_dress.push(PbIslandDressUser {
+                            id,
+                            state: 1,
+                            color: 0,
+                            color_list: colors
+                                .iter()
+                                .copied()
+                                .filter(|color| {
+                                    data.island
+                                        .dress_colors
+                                        .get(color)
+                                        .is_some_and(|row| row.belongto_dress == id)
+                                })
+                                .collect(),
+                        });
+                    }
+                }
                 crate::island_order_manage::refresh(&mut snapshot, &data.island);
                 crate::island_order_submit::refresh(
                     &mut snapshot,
@@ -116,6 +158,16 @@ pub fn route(
                 snapshot: snapshot.encode_to_vec(),
             });
             Ok::<_, ()>(snapshot)
-        })?
-        .ok()
+        })
+        .and_then(|result| match result {
+            Ok(snapshot) => Some(snapshot),
+            Err(crate::player::store::StoreError::Persist(error)) => {
+                eprintln!("island snapshot save failed: {error}");
+                state.read(Some(commander.0), |doc| {
+                    let saved = doc.island.as_ref()?;
+                    Sc21201::decode(saved.snapshot.as_slice()).ok()
+                })?
+            }
+            Err(crate::player::store::StoreError::Rejected(())) => None,
+        })
 }

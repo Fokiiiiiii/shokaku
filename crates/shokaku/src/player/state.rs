@@ -168,6 +168,13 @@ impl PlayerState {
         {
             return Err(invalid());
         }
+        if document
+            .gm_event
+            .as_ref()
+            .is_some_and(|event| !event.valid())
+        {
+            return Err(invalid());
+        }
         if document.atelier.as_ref().is_some_and(|s| !s.valid()) {
             return Err(invalid());
         }
@@ -255,6 +262,9 @@ impl PlayerState {
                     })
             })
         {
+            return Err(invalid());
+        }
+        if document.gm.as_ref().is_some_and(|gm| !gm.valid()) {
             return Err(invalid());
         }
         if document.regular_build_exchange_ships.len() > 256
@@ -813,15 +823,17 @@ impl PlayerState {
                     && rival.name.len() <= 256
             });
         }
-        document
-            .ship_locks
-            .retain(|id, _| owned_ship_ids.contains(id));
+        document.regular_build_exchange_ships.retain(|id, _| {
+            !document.retired_ships.contains(id) && !document.ship_advancement_removed.contains(id)
+        });
+        let effective_owned =
+            crate::login::roster::Roster::effective_owned_ids(owned_ship_ids.clone(), &document);
+        let owns_ship = |id: &u32| owned_ship_ids.contains(id) || effective_owned.contains(id);
+        document.ship_locks.retain(|id, _| owns_ship(id));
         document
             .ship_preferences
-            .retain(|id, flag| owned_ship_ids.contains(id) && *flag <= 1);
-        document
-            .ship_names
-            .retain(|id, _| owned_ship_ids.contains(id));
+            .retain(|id, flag| owns_ship(id) && *flag <= 1);
+        document.ship_names.retain(|id, _| owns_ship(id));
         if document.fleet_groups.is_none() {
             document.fleet_groups = snapshot_fleet_groups.map(|groups| groups.to_vec());
         }
@@ -996,6 +1008,42 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     const STATE: &str = r#"{"region":"JP","account_id":190001,"commander_id":190001,"exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]},"guild_membership":"not_joined"}"#;
+
+    #[test]
+    fn reload_keeps_overrides_for_newly_acquired_ships() {
+        let path = path();
+        let mut document: PlayerStateDocument = serde_json::from_str(STATE).unwrap();
+        let ship = crate::proto::Shipinfo {
+            id: 3,
+            template_id: 301051,
+            ..Default::default()
+        };
+        document
+            .regular_build_exchange_ships
+            .insert(3, ship.encode_to_vec());
+        document.ship_locks.insert(3, true);
+        document.ship_preferences.insert(3, 1);
+        document.ship_names.insert(
+            3,
+            crate::player::document::ShipProgress {
+                name: "Renamed".into(),
+                rename_time: 42,
+            },
+        );
+        fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+        let state =
+            PlayerState::load(&path, Region::Jp, profile(), &BTreeSet::from([1, 2])).unwrap();
+        state
+            .read(Some(190001), |doc| {
+                assert_eq!(doc.ship_locks.get(&3), Some(&true));
+                assert_eq!(doc.ship_preferences.get(&3), Some(&1));
+                assert_eq!(doc.ship_names.get(&3).unwrap().name, "Renamed");
+            })
+            .unwrap();
+        drop(state);
+        fs::remove_file(&path).unwrap();
+        fs::remove_file(path.with_extension("lock")).unwrap();
+    }
 
     fn path() -> PathBuf {
         static NEXT: AtomicU64 = AtomicU64::new(0);

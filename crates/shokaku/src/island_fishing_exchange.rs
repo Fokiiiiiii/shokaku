@@ -1,3 +1,5 @@
+use prost::Message;
+
 use crate::proto::*;
 use crate::router::{Commander, Ctx};
 
@@ -120,7 +122,7 @@ pub fn exchange(ctx: &Ctx<'_>, commander: Commander, req: Cs21066) -> Option<Sc2
     })
 }
 
-pub fn enter(_ctx: &Ctx<'_>, commander: Commander, req: Cs21202) -> Option<Sc21203> {
+pub fn enter(ctx: &Ctx<'_>, commander: Commander, req: Cs21202) -> Option<Sc21203> {
     let own = req.island_id == commander.0
         && req
             .code
@@ -128,9 +130,52 @@ pub fn enter(_ctx: &Ctx<'_>, commander: Commander, req: Cs21202) -> Option<Sc212
             .is_none_or(|code| code.is_empty() || code == "0");
     Some(Sc21203 {
         result: u32::from(!own),
-        player_list: vec![],
+        player_list: own
+            .then(|| entering_player(ctx, commander))
+            .into_iter()
+            .collect(),
         island_id: req.island_id,
         pos: 0,
         cd: 0,
     })
+}
+
+fn entering_player(ctx: &Ctx<'_>, commander: Commander) -> PbPlayer {
+    let profile = ctx
+        .snapshot
+        .and_then(|snapshot| Sc11003::decode(snapshot.payload(11003)?).ok())
+        .unwrap_or_default();
+    let (name, dress) = ctx
+        .player_state
+        .and_then(|state| {
+            state.read(Some(commander.0), |doc| {
+                let name = doc.commander.as_ref().and_then(|data| data.name.clone());
+                let dress = doc.island.as_ref().and_then(|saved| {
+                    let island = Sc21201::decode(saved.snapshot.as_slice()).ok()?.island;
+                    Some(island.private_data?.user_dress)
+                });
+                (name, dress)
+            })
+        })
+        .unwrap_or_default();
+    let dress = dress.unwrap_or_default();
+    let dress_color = dress
+        .had_dress
+        .iter()
+        .filter(|item| item.color != 0 && dress.cur_dress.iter().any(|worn| worn.id == item.id))
+        .map(|item| PbDressColor {
+            id: item.id,
+            color: item.color,
+        })
+        .collect();
+    PbPlayer {
+        id: commander.0,
+        state: 1,
+        name: name.unwrap_or(profile.name),
+        level: profile.level,
+        display: profile.display.unwrap_or_default(),
+        map_id: 0,
+        cur_dress: dress.cur_dress,
+        dress_color,
+    }
 }

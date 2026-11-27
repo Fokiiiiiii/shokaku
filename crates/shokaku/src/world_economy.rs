@@ -44,21 +44,11 @@ fn number(row: &Value, key: &str) -> Option<u32> {
 
 fn json_array(row: &Value, key: &str) -> Vec<u32> {
     row.get(key)
-        .and_then(Value::as_object)
-        .map(|values| {
-            let mut values = values
-                .iter()
-                .filter_map(|(key, value)| {
-                    Some((
-                        key.parse::<usize>().ok()?,
-                        value.as_u64().and_then(|n| u32::try_from(n).ok())?,
-                    ))
-                })
-                .collect::<Vec<_>>();
-            values.sort_by_key(|(index, _)| *index);
-            values.into_iter().map(|(_, value)| value).collect()
-        })
-        .unwrap_or_default()
+        .and_then(|value| crate::gamedata::list_entries(value).ok())
+        .into_iter()
+        .flatten()
+        .filter_map(|value| u32::try_from(value.as_u64()?).ok())
+        .collect()
 }
 
 fn world_drop(row: &Value, count: u32) -> Option<proto::Dropinfo> {
@@ -111,16 +101,12 @@ fn selected_drop(config: &Value, selected: &[u32]) -> Option<proto::Dropinfo> {
     if selected.len() != 3 {
         return None;
     }
-    let choices = config.get("usage_arg")?.as_object()?;
-    choices.values().find_map(|choice| {
-        let choice = choice.as_object()?;
-        let values = (1..=3)
-            .map(|index| {
-                choice
-                    .get(&index.to_string())?
-                    .as_u64()
-                    .and_then(|value| u32::try_from(value).ok())
-            })
+    let choices = crate::gamedata::list_entries(config.get("usage_arg")?).ok()?;
+    choices.into_iter().find_map(|choice| {
+        let values = crate::gamedata::list_entries(choice)
+            .ok()?
+            .into_iter()
+            .map(|value| u32::try_from(value.as_u64()?).ok())
             .collect::<Option<Vec<_>>>()?;
         (values == selected).then(|| proto::Dropinfo {
             r#type: values[0],

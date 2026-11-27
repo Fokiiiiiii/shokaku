@@ -26,7 +26,8 @@ pub fn route(
 ) -> Option<Sc13006> {
     let snapshot = ctx.snapshot?;
     let events = Sc13002::decode(snapshot.payload(13002)?).ok()?;
-    let Some(config) = ctx.gamedata?.commissions.get(&request.id) else {
+    let data = ctx.gamedata?;
+    let Some(config) = data.commission(request.id) else {
         return Some(failed());
     };
     if config.r#type == 0 {
@@ -99,24 +100,24 @@ pub fn route(
         .iter()
         .map(|event| event.id)
         .collect();
-    let offer = ctx
-        .gamedata?
-        .commissions
-        .iter()
-        .find_map(|(id, candidate)| {
-            (*id != request.id
-                && candidate.r#type == config.r#type
-                && candidate.time == 0
-                && !existing.contains(id)
-                && !finished.contains(id)
-                && !offered.contains(id))
-            .then_some(crate::proto::Collectioninfo {
+    let offer = data.collection_templates.keys().find_map(|id| {
+        if *id == request.id
+            || existing.contains(id)
+            || finished.contains(id)
+            || offered.contains(id)
+        {
+            return None;
+        }
+        let candidate = data.commission(*id)?;
+        (candidate.r#type == config.r#type && candidate.time == 0).then_some(
+            crate::proto::Collectioninfo {
                 id: *id,
                 finish_time: 0,
                 over_time: 0,
                 ship_id_list: Vec::new(),
-            })
-        });
+            },
+        )
+    });
     let resources = ctx.snapshot?.payload(11003)?;
     let items = ctx.snapshot?.payload(15001)?;
     let state = ctx.player_state?;

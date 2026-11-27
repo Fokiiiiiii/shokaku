@@ -1,8 +1,8 @@
 use crate::protocol::{Frame, read_frame};
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -33,6 +33,17 @@ pub fn serve_many<H>(
 where
     H: FnMut(Frame) -> Option<Vec<u8>> + Send + 'static,
 {
+    serve_many_with_pushes(listeners, stop, move |peer, _| handle(peer))
+}
+
+pub fn serve_many_with_pushes<H>(
+    listeners: Vec<TcpListener>,
+    stop: Receiver<()>,
+    handle: impl Fn(SocketAddr, Arc<Mutex<TcpStream>>) -> H + Send + Sync + 'static,
+) -> io::Result<()>
+where
+    H: FnMut(Frame) -> Option<Vec<u8>> + Send + 'static,
+{
     if listeners.is_empty() {
         return Err(io::Error::new(ErrorKind::InvalidInput, "no listeners"));
     }
@@ -51,9 +62,10 @@ where
                     Ok((stream, peer)) if connections.len() < MAX_CONNECTIONS => {
                         stream.set_nonblocking(false)?;
                         let socket = stream.try_clone()?;
+                        let writer = Arc::new(Mutex::new(stream.try_clone()?));
                         let handle = Arc::clone(&handle);
                         let worker = thread::Builder::new().spawn(move || {
-                            let _ = receive(stream, handle(peer));
+                            let _ = receive(stream, &writer, handle(peer, Arc::clone(&writer)));
                         })?;
                         connections.push(Connection { socket, worker });
                         accepted = true;
@@ -136,6 +148,7 @@ impl Read for DeadlineReader<'_> {
 
 fn receive(
     mut stream: TcpStream,
+    writer: &Mutex<TcpStream>,
     mut handle: impl FnMut(Frame) -> Option<Vec<u8>>,
 ) -> io::Result<()> {
     loop {
@@ -148,8 +161,11 @@ fn receive(
         let Some(frame) = read_frame(&mut reader)? else {
             break;
         };
+        let mut writer = writer
+            .lock()
+            .map_err(|_| io::Error::other("game writer poisoned"))?;
         if let Some(reply) = handle(frame) {
-            stream.write_all(&reply)?;
+            writer.write_all(&reply)?;
         }
     }
     Ok(())

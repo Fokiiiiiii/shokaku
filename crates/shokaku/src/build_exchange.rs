@@ -30,6 +30,9 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs12047) -> Option<Sc
             doc.regular_build_exchange_count.unwrap_or(snapshot_count),
             doc.regular_build_exchange_ships
                 .keys()
+                .chain(&doc.retired_ships)
+                .chain(&doc.ship_advancement_removed)
+                .chain(doc.gm.iter().flat_map(|gm| gm.ships.keys()))
                 .copied()
                 .max()
                 .unwrap_or(0),
@@ -75,6 +78,9 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs12047) -> Option<Sc
         return Some(response(INVALID, None));
     }
     let saved = state.write(Some(commander.0), |doc| {
+        doc.regular_build_exchange_ships.retain(|id, _| {
+            !doc.retired_ships.contains(id) && !doc.ship_advancement_removed.contains(id)
+        });
         let current = doc.regular_build_exchange_count.unwrap_or(snapshot_count);
         if current < EXCHANGE_COST || doc.regular_build_exchange_ships.len() >= 256 {
             return Err(());

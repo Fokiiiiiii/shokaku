@@ -175,6 +175,25 @@ impl Inventory {
         merge_changes(self, ledger, changes)
     }
 
+    pub(crate) fn set_count(
+        &self,
+        ledger: &Ledger,
+        kind: DropKind,
+        id: u32,
+        count: u32,
+    ) -> Result<Ledger, InventoryError> {
+        let effective = self.effective(ledger);
+        let balances = match kind {
+            DropKind::Resource => &effective.resources,
+            DropKind::Item => &effective.items,
+            DropKind::Unsupported(_) => return Err(InventoryError::Unsupported { kind, id }),
+        };
+        let have = balances.get(&id).copied().unwrap_or(0);
+        let amount =
+            i64::from(count) - i64::try_from(have).map_err(|_| InventoryError::Overflow)?;
+        merge_changes(self, ledger, vec![Delta { kind, id, amount }])
+    }
+
     pub fn grant(&self, ledger: &Ledger, drops: &[Drop]) -> Result<Ledger, InventoryError> {
         let mut aggregated = BTreeMap::<(DropKind, u32), u64>::new();
         for drop in drops {

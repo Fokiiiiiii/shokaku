@@ -111,12 +111,6 @@ pub fn action(
     request: proto::Cs11701,
 ) -> Option<proto::Sc11702> {
     let now = ctx.clock.unix_seconds();
-    let Some(mut message) = message(ctx, request.id, now) else {
-        return Some(proto::Sc11702 {
-            result: INVALID,
-            data: None,
-        });
-    };
     if !matches!(request.cmd, 1 | 3..=5) {
         return Some(proto::Sc11702 {
             result: INVALID,
@@ -124,6 +118,12 @@ pub fn action(
         });
     }
     let config = &ctx.gamedata?.instagram;
+    let Some(mut message) = message(ctx, request.id, now) else {
+        return Some(proto::Sc11702 {
+            result: INVALID,
+            data: None,
+        });
+    };
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let state = doc.instagram_posts.get_or_insert_with(PostState::default);
         if !state.posts.contains_key(&request.id) && state.posts.len() >= MAX_POSTS {

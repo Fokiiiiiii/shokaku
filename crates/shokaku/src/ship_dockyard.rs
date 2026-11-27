@@ -87,7 +87,7 @@ fn equip_skin_count(
     u32::try_from(i64::from(count) + doc.equipment_skin_deltas.get(&id).copied().unwrap_or(0)).ok()
 }
 
-fn adjust_equip_skin(
+pub(crate) fn adjust_equip_skin(
     doc: &mut crate::player::document::PlayerDocument,
     id: u32,
     delta: i64,

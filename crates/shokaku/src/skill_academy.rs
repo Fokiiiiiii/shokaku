@@ -144,7 +144,58 @@ pub(crate) fn ship_bytes(
         return Some(bytes.clone());
     }
     let roster = Roster::new(ctx.snapshot?, ctx.grant, document);
-    roster.ship_bytes(ship_id)
+    let bytes = roster.ship_bytes(ship_id)?;
+    let bytes = crate::login::snapshot::normalize_snapshot_ship(&bytes)?;
+    match ctx.gamedata {
+        Some(data) => project_missing_skills(&bytes, data),
+        None => Some(bytes),
+    }
+}
+
+pub(crate) fn project_missing_skills(
+    bytes: &[u8],
+    data: &crate::gamedata::GameData,
+) -> Option<Vec<u8>> {
+    let mut wire = crate::wire::WireMessage::parse(bytes)?;
+    let Some(template) = wire
+        .last_varint(2)
+        .and_then(|id| data.ship_template(id as u32))
+    else {
+        return Some(bytes.to_vec());
+    };
+    let unlocked = data.ship_trans(template.group_type).and_then(|trans| {
+        wire.repeated(9)
+            .filter_map(|entry| crate::wire::WireMessage::parse(entry.as_bytes()?))
+            .any(|entry| entry.last_varint(1) == Some(u64::from(trans.skill_id)))
+            .then(|| data.transform_template(trans.skill_id))
+            .flatten()
+            .map(|node| node.skill_id)
+    });
+    let mut known: std::collections::BTreeSet<_> = wire
+        .repeated(10)
+        .filter_map(|entry| crate::wire::WireMessage::parse(entry.as_bytes()?)?.last_varint(1))
+        .collect();
+    for id in template
+        .buff_list_display
+        .iter()
+        .copied()
+        .filter(|id| *id != 0 && (template.buff_list.contains(id) || unlocked == Some(*id)))
+    {
+        if known.insert(u64::from(id)) {
+            wire.fields.push(crate::wire::WireField {
+                tag: 10,
+                value: crate::wire::WireValue::LengthDelimited(
+                    crate::proto::Shipskill {
+                        skill_id: id,
+                        skill_lv: 1,
+                        skill_exp: 0,
+                    }
+                    .encode_to_vec(),
+                ),
+            });
+        }
+    }
+    Some(wire.encode())
 }
 
 fn add_ship_exp(ship: &mut Shipinfo, amount: u32, ctx: &Ctx<'_>) -> Option<()> {

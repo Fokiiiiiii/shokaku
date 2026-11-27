@@ -7,10 +7,13 @@ use crate::{
 use prost::Message;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const QUICK_TICKET: u32 = 15013;
 const MAX_TASKS: usize = 100_000;
+const DAILY_BATTLE_WIN: u32 = 7201;
+pub(crate) const DAILY_CHALLENGE_WIN: u32 = 7204;
+const LAST_SCENARIO_BEFORE_DAILY_TASKS: u32 = 4;
 
 macro_rules! task_packet {
     ($name:ident, $req:ty, $res:ty, $id:expr) => {
@@ -163,7 +166,138 @@ fn awards(row: &Value) -> Vec<Dropinfo> {
         .collect()
 }
 fn initial(ctx: &Ctx<'_>) -> Option<Sc20001> {
-    Sc20001::decode(ctx.snapshot?.payload(20001)?).ok()
+    let snapshot = ctx.snapshot?;
+    let mut base = Sc20001::decode(snapshot.payload(20001)?).ok()?;
+    expire_daily_battle_win(&mut base, ctx.clock.unix_seconds(), snapshot.region());
+    Some(base)
+}
+
+fn same_task_day(accepted: u32, now: u32, region: crate::login::Region) -> bool {
+    let anchor = i64::from(crate::login::monday_reference(region));
+    let day = |time| (i64::from(time) - anchor).div_euclid(86_400);
+    day(accepted) == day(now)
+}
+
+fn expire_daily_battle_win(message: &mut Sc20001, now: u32, region: crate::login::Region) {
+    message.info.retain(|entry| {
+        !matches!(entry.id, DAILY_BATTLE_WIN | DAILY_CHALLENGE_WIN)
+            || same_task_day(entry.accept_time, now, region)
+    });
+}
+
+pub(crate) fn project_at(
+    payload: &[u8],
+    state: Option<&TaskState>,
+    now: u32,
+    region: crate::login::Region,
+) -> Option<Vec<u8>> {
+    let mut payload =
+        state.map_or_else(|| Some(payload.to_vec()), |state| project(payload, state))?;
+    if let Ok(mut message) = Sc20001::decode(payload.as_slice()) {
+        let count = message.info.len();
+        expire_daily_battle_win(&mut message, now, region);
+        if message.info.len() != count {
+            payload = message.encode_to_vec();
+        }
+    }
+    Some(payload)
+}
+
+pub(crate) fn record_daily_battle_win(
+    ctx: &Ctx<'_>,
+    doc: &mut crate::player::document::PlayerDocument,
+    challenge: bool,
+) -> Option<DailyBattleWin> {
+    let snapshot = ctx.snapshot?;
+    let data = ctx.gamedata?;
+    let (id, subtype) = if challenge {
+        (DAILY_CHALLENGE_WIN, 186)
+    } else {
+        (DAILY_BATTLE_WIN, 20)
+    };
+    let row = data.tasks.get(&id)?;
+    let target = number(row, "target_num");
+    if number(row, "sub_type") != subtype || target == 0 {
+        return None;
+    }
+    let base = Sc20001::decode(snapshot.payload(20001)?).ok()?;
+    let state = doc.tasks.get_or_insert_with(TaskState::default);
+    if !challenge
+        && (1..=LAST_SCENARIO_BEFORE_DAILY_TASKS).any(|id| {
+            data.tasks
+                .get(&id)
+                .is_some_and(|row| number(row, "type") == 1)
+                && state
+                    .get(id, &base)
+                    .is_some_and(|entry| entry.submit_time == 0)
+        })
+    {
+        return None;
+    }
+    let now = ctx.clock.unix_seconds();
+    let previous = state.get(id, &base);
+    let current = previous
+        .as_ref()
+        .filter(|entry| same_task_day(entry.accept_time, now, snapshot.region()));
+    if current.is_some_and(|entry| entry.submit_time != 0 || entry.progress >= target) {
+        return None;
+    }
+    let entry = TaskEntry {
+        progress: current.map_or(1, |entry| entry.progress + 1),
+        accept_time: current.map_or(now, |entry| entry.accept_time),
+        submit_time: 0,
+    };
+    let update = if current.is_some() {
+        DailyBattleWin::Progress(TaskProgress {
+            id,
+            progress: entry.progress,
+        })
+    } else {
+        DailyBattleWin::Added {
+            task: task_add(id, &entry),
+            replace: previous.is_some(),
+        }
+    };
+    state.entries.insert(id, entry);
+    Some(update)
+}
+
+pub(crate) enum DailyBattleWin {
+    Progress(TaskProgress),
+    Added { task: TaskAdd, replace: bool },
+}
+
+impl DailyBattleWin {
+    pub(crate) fn with_pushes(self, reply: Reply<Sc40004>) -> Reply<Sc40004> {
+        match self {
+            Self::Progress(progress) => reply.with_push(
+                20002,
+                &Sc20002 {
+                    info: vec![progress],
+                },
+            ),
+            Self::Added { task, replace } => {
+                let mut reply = reply;
+                if replace {
+                    let mut remove = crate::wire::WireMessage::default();
+                    remove.set_varint(1, u64::from(task.id));
+                    reply.pushes.push(crate::router::Push {
+                        packet_id: 20004,
+                        payload: remove.encode(),
+                    });
+                }
+                reply.with_push(20003, &Sc20003 { info: vec![task] })
+            }
+        }
+    }
+}
+
+fn claimable_today(id: u32, state: &TaskState, now: u32, region: crate::login::Region) -> bool {
+    !matches!(id, DAILY_BATTLE_WIN | DAILY_CHALLENGE_WIN)
+        || state
+            .entries
+            .get(&id)
+            .is_none_or(|entry| same_task_day(entry.accept_time, now, region))
 }
 fn inv(ctx: &Ctx<'_>) -> Option<Inventory> {
     let s = ctx.snapshot?;
@@ -336,11 +470,15 @@ fn apply_drops(
 pub fn submit_one(ctx: &Ctx<'_>, commander: Commander, request: Cs20005) -> Option<Reply<Sc20006>> {
     let data = ctx.gamedata?;
     let base = initial(ctx)?;
+    let region = ctx.snapshot?.region();
     let inventory = inv(ctx)?;
     let now = ctx.clock.unix_seconds();
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let row = data.tasks.get(&request.id).ok_or(())?;
         let mut state = doc.tasks.clone().unwrap_or_default();
+        if !claimable_today(request.id, &state, now, region) {
+            return Err(());
+        }
         let mut ledger = doc.inventory.clone().unwrap_or_default();
         match number(row, "sub_type") {
             1000 | 1002 => {
@@ -410,12 +548,19 @@ pub fn submit_one(ctx: &Ctx<'_>, commander: Commander, request: Cs20005) -> Opti
 pub fn submit(ctx: &Ctx<'_>, commander: Commander, request: Cs20011) -> Option<Reply<Sc20012>> {
     let data = ctx.gamedata?;
     let base = initial(ctx)?;
+    let region = ctx.snapshot?.region();
     let inventory = inv(ctx)?;
     let now = ctx.clock.unix_seconds();
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let mut state = doc.tasks.clone().unwrap_or_default();
+        let ids: Vec<_> = request
+            .id_list
+            .iter()
+            .copied()
+            .filter(|id| claimable_today(*id, &state, now, region))
+            .collect();
         let mut ledger = doc.inventory.clone().unwrap_or_default();
-        for id in &request.id_list {
+        for id in &ids {
             let Some(row) = data.tasks.get(id) else {
                 continue;
             };
@@ -439,8 +584,7 @@ pub fn submit(ctx: &Ctx<'_>, commander: Commander, request: Cs20011) -> Option<R
             entry.progress = number(row, "target_num");
             state.entries.insert(*id, entry);
         }
-        let (ids, mut drops, added) =
-            claim(&mut state, &base, &data.tasks, &request.id_list, now, false);
+        let (ids, mut drops, added) = claim(&mut state, &base, &data.tasks, &ids, now, false);
         if let Some(reflux) = doc.reflux.as_mut() {
             drops.extend(crate::reflux::claim_task_rewards(data, reflux, &ids, now));
         }
@@ -578,6 +722,22 @@ mod tests {
     }
 
     #[test]
+    fn daily_battle_win_task_expires_at_the_region_day_boundary() {
+        let region = crate::login::Region::Jp;
+        let midnight = crate::login::monday_reference(region);
+        let base = Sc20001::default().encode_to_vec();
+        let mut state = TaskState::default();
+        state.manual_insert(DAILY_BATTLE_WIN, 3, midnight - 1, 0);
+        let visible = |now| {
+            let projected = project_at(&base, Some(&state), now, region).unwrap();
+            Sc20001::decode(projected.as_slice()).unwrap().info
+        };
+        assert_eq!(visible(midnight - 1)[0].progress, 3);
+        assert!(visible(midnight).is_empty());
+        assert!(!claimable_today(DAILY_BATTLE_WIN, &state, midnight, region));
+    }
+
+    #[test]
     fn selectable_task_award_must_match_a_configured_option() {
         let row = serde_json::json!({
             "award_choice": [[[2, 10, 1], [1, 3, 50]], [[2, 11, 2]]]
@@ -683,6 +843,47 @@ pub fn project_weekly(
         message.info.reward_lv = weekly.reward_lv;
     }
     Some(message.encode_to_vec())
+}
+
+pub(crate) fn record_chapter_clears(
+    ctx: &Ctx<'_>,
+    doc: &mut crate::player::document::PlayerDocument,
+    stages: &BTreeSet<u32>,
+) -> Vec<TaskProgress> {
+    const CLEAR_STAGE: u32 = 1020;
+    let (Some(data), Some(base)) = (ctx.gamedata, initial(ctx)) else {
+        return Vec::new();
+    };
+    if stages.is_empty() {
+        return Vec::new();
+    }
+    let state = doc.tasks.get_or_insert_with(TaskState::default);
+    let ids: BTreeSet<_> = base
+        .info
+        .iter()
+        .map(|task| task.id)
+        .chain(state.entries.keys().copied())
+        .collect();
+    let mut updated = Vec::new();
+    for id in ids {
+        let Some(row) = data.tasks.get(&id) else {
+            continue;
+        };
+        if number(row, "sub_type") == CLEAR_STAGE
+            && stages.contains(&number(row, "target_id"))
+            && let Some(mut entry) = state.get(id, &base)
+            && entry.submit_time == 0
+            && entry.progress < number(row, "target_num")
+        {
+            entry.progress += 1;
+            updated.push(TaskProgress {
+                id,
+                progress: entry.progress,
+            });
+            state.entries.insert(id, entry);
+        }
+    }
+    updated
 }
 
 pub fn event(ctx: &Ctx<'_>, commander: Commander, request: Cs20016) -> Option<Sc20017> {

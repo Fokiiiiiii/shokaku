@@ -97,8 +97,8 @@ pub fn unlock(
         return None;
     }
     let config = &ctx.gamedata?.instagram;
-    let snapshot = ctx.snapshot?;
     let now = ctx.clock.unix_seconds();
+    let snapshot = ctx.snapshot?;
     let mut groups = BTreeMap::new();
     if let Some(collection) = snapshot
         .payload(17001)

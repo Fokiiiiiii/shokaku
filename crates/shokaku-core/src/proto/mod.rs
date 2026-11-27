@@ -8836,6 +8836,22 @@ impl crate::packet::Required for FleetChange {
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
+pub struct FleetGroupinfo {
+    #[prost(uint32, required, tag = "1")]
+    pub id: u32,
+    #[prost(string, required, tag = "2")]
+    pub name: String,
+    #[prost(uint32, repeated, tag = "3", packed = "false")]
+    pub ship_list: Vec<u32>,
+    #[prost(message, repeated, tag = "4")]
+    pub commanders: Vec<Commandersinfo>,
+}
+
+impl crate::packet::Required for FleetGroupinfo {
+    const REQUIRED: &'static [u32] = &[1, 2];
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
 pub struct FleetInfo {
     #[prost(uint32, required, tag = "1")]
     pub id: u32,
@@ -13050,18 +13066,6 @@ impl crate::packet::Required for Sc12048 {
 pub struct Sc12101 {
     #[prost(message, repeated, tag = "1")]
     pub group_list: Vec<FleetGroupinfo>,
-}
-
-#[derive(Clone, PartialEq, prost::Message)]
-pub struct FleetGroupinfo {
-    #[prost(uint32, required, tag = "1")]
-    pub id: u32,
-    #[prost(string, required, tag = "2")]
-    pub name: String,
-    #[prost(uint32, repeated, tag = "3", packed = "false")]
-    pub ship_list: Vec<u32>,
-    #[prost(message, repeated, tag = "4")]
-    pub commanders: Vec<Commandersinfo>,
 }
 
 impl crate::packet::Required for Sc12101 {
@@ -19149,6 +19153,16 @@ impl crate::packet::Required for Sc50101 {
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
+pub struct Sc50104 {
+    #[prost(message, required, tag = "1")]
+    pub msg: MsgInfo,
+}
+
+impl crate::packet::Required for Sc50104 {
+    const REQUIRED: &'static [u32] = &[1];
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
 pub struct Sc50106 {
     #[prost(uint32, required, tag = "1")]
     pub result: u32,
@@ -25124,6 +25138,13 @@ pub fn describe(packet_id: u16) -> Option<Descriptor> {
             name: "SC_50101",
             decode: |bytes| {
                 let message = <Sc50101 as prost::Message>::decode(bytes).ok()?;
+                Some(format!("{message:?}"))
+            },
+        }),
+        50104 => Some(Descriptor {
+            name: "SC_50104",
+            decode: |bytes| {
+                let message = <Sc50104 as prost::Message>::decode(bytes).ok()?;
                 Some(format!("{message:?}"))
             },
         }),

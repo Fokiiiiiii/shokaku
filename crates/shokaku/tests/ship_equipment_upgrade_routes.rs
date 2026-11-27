@@ -147,3 +147,126 @@ fn ship_equipment_upgrade_spends_and_survives_login() {
     let _ = fs::remove_file(state);
     let _ = fs::remove_dir_all(dir);
 }
+
+#[test]
+fn paginated_ship_returns_its_replacement_equipment_after_upgrade() {
+    use shokaku::login::new_account::{NewAccount, generate_created_without_data};
+    use shokaku::player::{document::PlayerDocument, state::PlayerState};
+    use shokaku::router::{Commander, Ctx, FixedClock};
+
+    let account = NewAccount {
+        name: "Commander".into(),
+        ship_id: 301051,
+        account_id: 190001,
+        now: 1_700_000_000,
+    };
+    let original = generate_created_without_data(account, Region::Jp).unwrap();
+    let mut initial = Sc12001::decode(original.payload(12001).unwrap()).unwrap();
+    let mut ship = initial.shiplist.remove(1);
+    ship.equip_info_list = vec![EquipskinInfo {
+        id: 500,
+        skin_id: 0,
+    }];
+    let (ship_id, template) = (ship.id, ship.template_id);
+    let data = common::gamedata_dir();
+    fs::write(
+        data.join("ship_data_template.json"),
+        format!(r#"{{"{template}":{{"group_type":10,"equip_1":[1]}}}}"#),
+    )
+    .unwrap();
+    fs::write(
+        data.join("equip_data_template.json"),
+        r#"{"501":{"type":1,"next":502,"trans_use_gold":50},"502":{"type":1}}"#,
+    )
+    .unwrap();
+    let fixture = data.join("snapshot.frames");
+    let mut output = Vec::new();
+    for frame in original.frames() {
+        let payload = match frame.packet_id {
+            12001 => initial.encode_to_vec(),
+            12010 => Sc12010 {
+                ship_list: vec![ship.clone()],
+            }
+            .encode_to_vec(),
+            14001 => Sc14001 {
+                equip_list: vec![Equipinfo { id: 501, count: 1 }],
+                ..Default::default()
+            }
+            .encode_to_vec(),
+            _ => frame.payload.clone(),
+        };
+        output.extend(encode_frame(frame.packet_id, frame.packet_index, &payload).unwrap());
+    }
+    fs::write(&fixture, output).unwrap();
+    let snapshot = Snapshot::load(&fixture, Region::Jp, 190001).unwrap();
+    let profile = snapshot.authenticated_profile(190001).unwrap();
+    let path = data.join("player.json");
+    let doc = PlayerDocument {
+        region: "JP".into(),
+        account_id: 190001,
+        commander_id: profile.commander_id,
+        ..Default::default()
+    };
+    fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    let state = PlayerState::load(&path, Region::Jp, profile, snapshot.owned_ship_ids()).unwrap();
+    let gamedata = shokaku::gamedata::GameData::load(&data).unwrap();
+    let ctx = Ctx {
+        snapshot: Some(&snapshot),
+        gamedata: Some(&gamedata),
+        player_state: Some(&state),
+        grant: None,
+        clock: &FixedClock(1_700_000_000),
+    };
+    let commander = Commander(190001);
+    assert_eq!(
+        shokaku::ship_equipment_build_quick::route_equip(
+            &ctx,
+            commander,
+            Cs12006 {
+                ship_id,
+                equip_id: 501,
+                pos: 1,
+                r#type: 0
+            },
+        )
+        .unwrap()
+        .result,
+        0
+    );
+    assert_eq!(
+        shokaku::ship_equipment_upgrade::route(
+            &ctx,
+            commander,
+            Cs14002 {
+                ship_id,
+                pos: 1,
+                lv: 1
+            },
+        )
+        .unwrap()
+        .result,
+        0
+    );
+    assert_eq!(
+        shokaku::ship_build_retire::retire(
+            &ctx,
+            commander,
+            Cs12004 {
+                ship_id_list: vec![ship_id]
+            },
+        )
+        .unwrap()
+        .result,
+        0
+    );
+    state
+        .read(Some(190001), |doc| {
+            let counts = &doc.equipment.as_ref().unwrap().counts;
+            assert_eq!(counts[&500], 1);
+            assert_eq!(counts[&501], 0);
+            assert_eq!(counts[&502], 1);
+        })
+        .unwrap();
+    drop(state);
+    fs::remove_dir_all(data).unwrap();
+}

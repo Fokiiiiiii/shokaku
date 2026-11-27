@@ -52,7 +52,7 @@ pub fn route(
     let events = proto::Sc13002::decode(snapshot.payload(13002)?).ok()?;
     let ships = proto::Sc12001::decode(snapshot.payload(12001)?).ok()?;
     let owned: BTreeSet<u32> = ships.shiplist.iter().map(|ship| ship.id).collect();
-    let Some(config) = ctx.gamedata?.commissions.get(&request.id) else {
+    let Some(config) = ctx.gamedata?.commission(request.id) else {
         return Some(proto::Sc13004 { result: 1 });
     };
     let mut ship_ids = BTreeSet::new();

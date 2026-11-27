@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 
 const INVALID: u32 = 1;
 const MAX_CHARACTERS: usize = 2;
-const NAME_MIN_CHARS: usize = 4;
-const NAME_MAX_CHARS: usize = 14;
+const NAME_MIN_WIDTH: usize = 4;
+const NAME_MAX_WIDTH: usize = 14;
 const EVENT_SYSTEM: u32 = 1;
 const ASSESS_SYSTEM: u32 = 6;
 const TOPIC_SYSTEM: u32 = 3;
@@ -590,9 +590,13 @@ pub fn set_call(
     commander: crate::router::Commander,
     request: proto::Cs29009,
 ) -> Option<proto::Sc29010> {
-    let name_chars = request.name.chars().count();
+    let name_width: usize = request
+        .name
+        .chars()
+        .map(|c| if c.is_ascii() { 1 } else { 2 })
+        .sum();
     if !CHARACTER_IDS.contains(&request.id)
-        || !(NAME_MIN_CHARS..=NAME_MAX_CHARS).contains(&name_chars)
+        || !(NAME_MIN_WIDTH..=NAME_MAX_WIDTH).contains(&name_width)
         || request.name.chars().any(char::is_control)
     {
         return Some(proto::Sc29010 { result: INVALID });
@@ -1122,6 +1126,46 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn set_call_accepts_and_persists_the_japanese_default() {
+        let temp = TempDir::new();
+        let path = temp.0.join("state.json");
+        fs::write(&path, r#"{"region":"JP","account_id":77,"commander_id":77,"exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]},"guild_membership":"not_joined"}"#).unwrap();
+        let player = PlayerState::load(
+            &path,
+            crate::login::Region::Jp,
+            AuthenticatedProfile {
+                account_id: 77,
+                commander_id: 77,
+                level: 1,
+            },
+            &Default::default(),
+        )
+        .unwrap();
+        let context = crate::router::Ctx {
+            player_state: Some(&player),
+            grant: None,
+            snapshot: None,
+            gamedata: None,
+            clock: &FixedClock(100),
+        };
+        let commander = crate::router::Commander(77);
+        let load = || request(&context, commander, proto::Cs29001 { id: 2 }).unwrap();
+
+        assert!(load().tb.name.is_empty());
+        let result = set_call(
+            &context,
+            commander,
+            proto::Cs29009 {
+                id: 2,
+                name: "指揮官".to_owned(),
+            },
+        )
+        .unwrap();
+        assert_eq!(result.result, 0);
+        assert_eq!(load().tb.name, "指揮官");
     }
 
     #[test]

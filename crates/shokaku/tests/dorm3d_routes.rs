@@ -131,3 +131,64 @@ fn tcp_dorm3d_room_unlock_persists_through_restart_and_login_sync() {
     let _ = fs::remove_file(state_path.with_extension("json.lock"));
     let _ = fs::remove_dir_all(data_path);
 }
+
+#[test]
+fn tcp_dorm3d_room_unlock_retries_return_the_unlocked_room() {
+    let Some(snapshot_path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
+        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
+        return;
+    };
+    let snapshot_path = PathBuf::from(snapshot_path);
+    let snapshot = Snapshot::load(&snapshot_path, Region::Jp, 190001).unwrap();
+    let profile = snapshot.authenticated_profile(190001).unwrap();
+    let temp = std::env::temp_dir().join(format!("shokaku-dorm3d-retry-{}", std::process::id()));
+    fs::create_dir_all(&temp).unwrap();
+    let state_path = temp.join("state.json");
+    fs::write(
+        &state_path,
+        serde_json::json!({
+            "region":"JP", "account_id":190001, "commander_id":profile.commander_id,
+            "exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]},
+            "guild_membership":"not_joined"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    for name in [
+        "gameset.json",
+        "ship_data_statistics.json",
+        "ship_skin_template.json",
+        "item_data_statistics.json",
+    ] {
+        fs::write(temp.join(name), "{}").unwrap();
+    }
+    fs::write(
+        temp.join("dorm3d_rooms.json"),
+        r#"{"1":{"id":1,"type":2,"unlock_item":{},"character":{"1":20220}}}"#,
+    )
+    .unwrap();
+    {
+        let (_server, _unauth, mut auth) = common::launch(&snapshot_path, &state_path, Some(&temp));
+        common::login(&mut auth);
+        common::send(&mut auth, 11001, 3, &[8, 1]);
+        loop {
+            if read_frame(&mut auth).unwrap().unwrap().packet_id == 11002 {
+                break;
+            }
+        }
+        let request = Cs28001 { room_id: 1 }.encode_to_vec();
+        let unlock = |auth: &mut std::net::TcpStream, index| {
+            common::send(auth, 28001, index, &request);
+            let frame = read_frame(auth).unwrap().unwrap();
+            assert_eq!((frame.packet_id, frame.packet_index), (28002, index));
+            Sc28002::decode(frame.payload.as_slice()).unwrap()
+        };
+        let first = unlock(&mut auth, 9);
+        assert_eq!((first.result, first.room.id), (0, 1));
+        assert!(first.ins.iter().any(|record| record.ship_group == 20220));
+        let saved = fs::read(&state_path).unwrap();
+        assert_eq!(unlock(&mut auth, 10), first);
+        assert_eq!(fs::read(&state_path).unwrap(), saved);
+    }
+    fs::remove_dir_all(temp).unwrap();
+}

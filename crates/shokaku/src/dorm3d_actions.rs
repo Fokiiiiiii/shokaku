@@ -33,12 +33,23 @@ fn table<'a>(ctx: &'a Ctx<'_>, name: &str, id: u32) -> Option<&'a Value> {
 fn number(row: &Value, key: &str) -> Option<u32> {
     row.get(key)?.as_u64().and_then(|v| u32::try_from(v).ok())
 }
-fn costs(row: &Value, key: &str) -> Option<Vec<Cost>> {
-    row.get(key)?
-        .as_array()?
+fn list(value: &Value) -> Option<Vec<&Value>> {
+    if let Some(values) = value.as_array() {
+        return Some(values.iter().collect());
+    }
+    let mut values = value
+        .as_object()?
         .iter()
+        .map(|(key, value)| Some((key.parse::<usize>().ok()?, value)))
+        .collect::<Option<Vec<_>>>()?;
+    values.sort_unstable_by_key(|(key, _)| *key);
+    Some(values.into_iter().map(|(_, value)| value).collect())
+}
+fn costs(row: &Value, key: &str) -> Option<Vec<Cost>> {
+    list(row.get(key)?)?
+        .into_iter()
         .map(|entry| {
-            let values = entry.as_array()?;
+            let values = list(entry)?;
             Some(Cost {
                 kind: DropKind::from_lua(u32::try_from(values.first()?.as_u64()?).ok()?),
                 id: u32::try_from(values.get(1)?.as_u64()?).ok()?,
@@ -75,6 +86,15 @@ pub(crate) fn owned_ship(ctx: &Ctx<'_>, state: &Dorm3dState, group: u32) -> Opti
             })
     })
 }
+fn owned_room(ctx: &Ctx<'_>, state: &Dorm3dState, id: u32) -> Option<ApartmentRoom> {
+    decode(state.rooms.get(&id)).or_else(|| {
+        ctx.snapshot
+            .and_then(|snapshot| snapshot.frame(28000))
+            .and_then(|frame| Sc28000::decode(frame.payload.as_slice()).ok())
+            .and_then(|snapshot| snapshot.rooms.into_iter().find(|room| room.id == id))
+    })
+}
+
 fn favor_total(ctx: &Ctx<'_>, ship: &ApartmentShip) -> Option<(u32, u32)> {
     let rows = ctx.gamedata?.dorm3d_rows("favor")?;
     let max_level = ctx.gamedata?.dorm3d_setting("favor_level")?;
@@ -171,50 +191,65 @@ pub(crate) fn apply_favor(
     Ok(())
 }
 
+fn update_ins(ins: &mut BTreeMap<u32, ApartmentIns>, state: &Dorm3dState) {
+    ins.extend(
+        state
+            .ins
+            .values()
+            .filter_map(|bytes| ApartmentIns::decode(bytes.as_slice()).ok())
+            .map(|item| (item.ship_group, item)),
+    );
+}
+
 pub fn room_unlock(ctx: &Ctx<'_>, commander: Commander, req: Cs28001) -> Option<Sc28002> {
-    let row = table(ctx, "rooms", req.room_id);
-    let costs = row.and_then(|r| costs(r, "unlock_item"));
+    let baseline = ctx
+        .snapshot
+        .and_then(|snapshot| snapshot.frame(28000))
+        .and_then(|frame| Sc28000::decode(frame.payload.as_slice()).ok())
+        .unwrap_or_default();
     let result = ctx.player_state.and_then(|store| {
         store.write(Some(commander.0), |doc| {
-            let Some(row) = row else {
-                return Err(StoreError::Rejected(()));
-            };
-            let Some(costs) = costs.as_ref() else {
-                return Err(StoreError::Rejected(()));
-            };
             let mut state = doc.dorm3d.clone().unwrap_or_default();
-            let baseline_has_room = ctx
-                .snapshot
-                .and_then(|s| s.frame(28000))
-                .and_then(|f| Sc28000::decode(f.payload.as_slice()).ok())
-                .is_some_and(|s| s.rooms.iter().any(|r| r.id == req.room_id));
-            if baseline_has_room {
-                return Err(StoreError::Rejected(()));
+            let mut ins: BTreeMap<_, _> = baseline
+                .ins
+                .iter()
+                .cloned()
+                .map(|item| (item.ship_group, item))
+                .collect();
+            if let Some(room) = decode(state.rooms.get(&req.room_id)).or_else(|| {
+                baseline
+                    .rooms
+                    .iter()
+                    .find(|room| room.id == req.room_id)
+                    .cloned()
+            }) {
+                update_ins(&mut ins, &state);
+                return Ok((room, ins.into_values().collect()));
             }
-            if state.rooms.contains_key(&req.room_id) {
-                return Err(StoreError::Rejected(()));
-            }
+            let row = table(ctx, "rooms", req.room_id).ok_or(StoreError::Rejected(()))?;
+            let costs = costs(row, "unlock_item").ok_or(StoreError::Rejected(()))?;
             let Some(base) = inventory(ctx, commander.0, doc) else {
                 return Err(StoreError::Rejected(()));
             };
             let ledger = doc.inventory.clone().unwrap_or_default();
             let next = base
-                .spend(&ledger, costs)
+                .spend(&ledger, &costs)
                 .map_err(|_| StoreError::Rejected(()))?;
             let room = ApartmentRoom {
                 id: req.room_id,
                 ..Default::default()
             };
             if number(row, "type") == Some(2)
-                && let Some(groups) = row.get("character").and_then(Value::as_array)
+                && let Some(groups) = row.get("character").and_then(list)
             {
                 for group in groups
-                    .iter()
+                    .into_iter()
                     .filter_map(Value::as_u64)
                     .filter_map(|v| u32::try_from(v).ok())
                 {
-                    if let std::collections::btree_map::Entry::Vacant(entry) =
-                        state.ships.entry(group)
+                    if owned_ship(ctx, &state, group).is_none()
+                        && let std::collections::btree_map::Entry::Vacant(entry) =
+                            state.ships.entry(group)
                     {
                         let ship = ApartmentShip {
                             ship_group: group,
@@ -251,25 +286,7 @@ pub fn room_unlock(ctx: &Ctx<'_>, commander: Commander, req: Cs28001) -> Option<
             if !crate::dorm3d::valid_state(&state) {
                 return Err(StoreError::Rejected(()));
             }
-            let mut ins = ctx
-                .snapshot
-                .and_then(|snapshot| snapshot.frame(28000))
-                .and_then(|frame| Sc28000::decode(frame.payload.as_slice()).ok())
-                .map(|snapshot| {
-                    snapshot
-                        .ins
-                        .into_iter()
-                        .map(|item| (item.ship_group, item))
-                        .collect::<BTreeMap<_, _>>()
-                })
-                .unwrap_or_default();
-            ins.extend(
-                state
-                    .ins
-                    .values()
-                    .filter_map(|bytes| ApartmentIns::decode(bytes.as_slice()).ok())
-                    .map(|item| (item.ship_group, item)),
-            );
+            update_ins(&mut ins, &state);
             doc.dorm3d = Some(state);
             doc.inventory = Some(next);
             Ok((room, ins.into_values().collect()))
@@ -283,8 +300,11 @@ pub fn room_unlock(ctx: &Ctx<'_>, commander: Commander, req: Cs28001) -> Option<
 }
 
 fn advance_weekly_task(ctx: &Ctx<'_>, state: &mut Dorm3dState, now: u32) -> Option<TaskProgress> {
-    let task_id = ctx.gamedata?.dorm3d_setting("drom3d_weekly_task")?;
-    let task = ctx.gamedata?.dorm3d("task_data_template", task_id)?;
+    let data = ctx.gamedata?;
+    let task_id = data.dorm3d_setting("drom3d_weekly_task")?;
+    let task = data
+        .dorm3d("task_data_template", task_id)
+        .or_else(|| data.tasks.get(&task_id))?;
     if number(task, "sub_type") != Some(500) {
         return None;
     }
@@ -386,13 +406,14 @@ pub fn level_up(ctx: &Ctx<'_>, commander: Commander, req: Cs28005) -> Option<Sc2
         let mut drops = Vec::new();
         for value in row
             .get("levelup_item")
-            .and_then(Value::as_array)
+            .and_then(list)
             .ok_or(StoreError::Rejected(()))?
         {
-            let entry = value.as_array().ok_or(StoreError::Rejected(()))?;
+            let entry = list(value).ok_or(StoreError::Rejected(()))?;
             let kind = u32::try_from(
                 entry
                     .first()
+                    .copied()
                     .and_then(Value::as_u64)
                     .ok_or(StoreError::Rejected(()))?,
             )
@@ -400,6 +421,7 @@ pub fn level_up(ctx: &Ctx<'_>, commander: Commander, req: Cs28005) -> Option<Sc2
             let id = u32::try_from(
                 entry
                     .get(1)
+                    .copied()
                     .and_then(Value::as_u64)
                     .ok_or(StoreError::Rejected(()))?,
             )
@@ -407,6 +429,7 @@ pub fn level_up(ctx: &Ctx<'_>, commander: Commander, req: Cs28005) -> Option<Sc2
             let count = u32::try_from(
                 entry
                     .get(2)
+                    .copied()
                     .and_then(Value::as_u64)
                     .ok_or(StoreError::Rejected(()))?,
             )
@@ -416,23 +439,19 @@ pub fn level_up(ctx: &Ctx<'_>, commander: Commander, req: Cs28005) -> Option<Sc2
             }
             match kind {
                 26 => {
-                    let current = state
-                        .furniture
-                        .get(&id)
-                        .copied()
-                        .or_else(|| {
-                            ctx.snapshot
-                                .and_then(|s| s.frame(28000))
-                                .and_then(|f| Sc28000::decode(f.payload.as_slice()).ok())
-                                .and_then(|s| {
-                                    s.furniture_permanent
-                                        .into_iter()
-                                        .find(|x| x.gift_id == id)
-                                        .map(|x| x.count)
-                                })
-                        })
-                        .unwrap_or(0);
-                    state.furniture.insert(id, current.saturating_add(count));
+                    let room_id = table(ctx, "furniture_template", id)
+                        .and_then(|row| number(row, "room_id"))
+                        .ok_or(StoreError::Rejected(()))?;
+                    let mut room =
+                        owned_room(ctx, &state, room_id).ok_or(StoreError::Rejected(()))?;
+                    for _ in 0..count {
+                        room.furnitures
+                            .push(shokaku_core::proto::ApartmentFurniture {
+                                furniture_id: id,
+                                slot_id: 0,
+                            });
+                    }
+                    state.rooms.insert(room_id, room.encode_to_vec());
                 }
                 27 => {
                     let current = state
@@ -496,67 +515,59 @@ pub fn level_up(ctx: &Ctx<'_>, commander: Commander, req: Cs28005) -> Option<Sc2
 pub fn replace_furniture(ctx: &Ctx<'_>, commander: Commander, req: Cs28007) -> Option<Sc28008> {
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let mut state = doc.dorm3d.clone().unwrap_or_default();
-        let mut room: ApartmentRoom = decode(state.rooms.get(&req.room_id))
-            .or_else(|| {
-                ctx.snapshot
-                    .and_then(|snapshot| snapshot.frame(28000))
-                    .and_then(|frame| Sc28000::decode(frame.payload.as_slice()).ok())
-                    .and_then(|snapshot| {
-                        snapshot
-                            .rooms
-                            .into_iter()
-                            .find(|room| room.id == req.room_id)
-                    })
-            })
-            .ok_or(StoreError::Rejected(()))?;
-        let mut slots = BTreeSet::new();
-        let mut furniture = BTreeSet::new();
+        let mut room = owned_room(ctx, &state, req.room_id).ok_or(StoreError::Rejected(()))?;
         for item in &req.furnitures {
-            let f = table(ctx, "furniture_template", item.furniture_id)
+            let slot = table(ctx, "furniture_slot_template", item.slot_id)
                 .ok_or(StoreError::Rejected(()))?;
-            let s = table(ctx, "furniture_slot_template", item.slot_id)
+            if number(slot, "room_id") != Some(req.room_id) {
+                return Err(StoreError::Rejected(()));
+            }
+            if let Some(piece) = room
+                .furnitures
+                .iter_mut()
+                .find(|piece| piece.slot_id == item.slot_id)
+            {
+                piece.slot_id = 0;
+            }
+            if item.furniture_id == 0 {
+                continue;
+            }
+            let furniture = table(ctx, "furniture_template", item.furniture_id)
                 .ok_or(StoreError::Rejected(()))?;
-            let targets = f
+            let targets = furniture
                 .get("target_slots")
-                .and_then(Value::as_array)
-                .is_some_and(|values| {
-                    values
-                        .iter()
-                        .any(|v| v.as_u64() == Some(u64::from(item.slot_id)))
-                });
-            if number(s, "room_id") != Some(req.room_id)
-                || number(f, "room_id") != Some(req.room_id)
-                || !targets
-                || !slots.insert(item.slot_id)
-                || !furniture.insert(item.furniture_id)
+                .and_then(list)
+                .unwrap_or_default();
+            if !targets
+                .iter()
+                .any(|value| value.as_u64() == Some(u64::from(item.slot_id)))
             {
                 return Err(StoreError::Rejected(()));
             }
-            let slot_type = number(s, "type").ok_or(StoreError::Rejected(()))?;
-            if number(f, "type") != Some(slot_type) {
-                return Err(StoreError::Rejected(()));
-            }
-            let owned = state
-                .furniture
-                .get(&item.furniture_id)
-                .copied()
-                .unwrap_or_default()
-                > 0
-                || ctx
-                    .snapshot
-                    .and_then(|snap| snap.frame(28000))
-                    .and_then(|fr| Sc28000::decode(fr.payload.as_slice()).ok())
-                    .is_some_and(|snap| {
-                        snap.furniture_permanent
-                            .iter()
-                            .chain(&snap.furniture_daily)
-                            .any(|v| v.gift_id == item.furniture_id)
-                    });
-            if !owned {
-                return Err(StoreError::Rejected(()));
+            if let Some(piece) = room
+                .furnitures
+                .iter_mut()
+                .find(|piece| piece.furniture_id == item.furniture_id && piece.slot_id == 0)
+            {
+                piece.slot_id = item.slot_id;
+            } else {
+                let count = room
+                    .furnitures
+                    .iter()
+                    .filter(|piece| piece.furniture_id == item.furniture_id)
+                    .count();
+                if count
+                    >= state
+                        .furniture
+                        .get(&item.furniture_id)
+                        .copied()
+                        .unwrap_or(0) as usize
+                {
+                    return Err(StoreError::Rejected(()));
+                }
+                room.furnitures.push(item.clone());
             }
         }
-        room.furnitures = req.furnitures.clone();
         state.rooms.insert(req.room_id, room.encode_to_vec());
         doc.dorm3d = Some(state);
         Ok(())

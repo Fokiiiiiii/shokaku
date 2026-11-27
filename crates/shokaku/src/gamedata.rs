@@ -1,9 +1,9 @@
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, ErrorKind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct GameSetEntry {
@@ -87,6 +87,10 @@ pub struct ShipTemplate {
     #[serde(default)]
     pub energy: Option<u32>,
     #[serde(default)]
+    pub oil_at_start: Option<u32>,
+    #[serde(default)]
+    pub oil_at_end: Option<u32>,
+    #[serde(default)]
     pub equip_id_1: Option<Value>,
     #[serde(default)]
     pub equip_id_2: Option<Value>,
@@ -145,7 +149,7 @@ pub struct ShipGroup {
     pub share_group_id: Option<Value>,
     #[serde(default)]
     pub hide: Option<u32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present_value")]
     pub description: Option<Value>,
 }
 
@@ -201,6 +205,8 @@ pub struct TransformTemplate {
     #[serde(skip)]
     pub id: u32,
     #[serde(default)]
+    pub skill_id: u32,
+    #[serde(default)]
     pub level: Option<u32>,
     #[serde(default)]
     pub ship_id: Option<Value>,
@@ -232,6 +238,8 @@ pub struct TransformTemplate {
 pub struct ShipDataTrans {
     #[serde(skip)]
     pub id: u32,
+    #[serde(default)]
+    pub skill_id: u32,
     #[serde(default)]
     #[serde(deserialize_with = "transform_stages")]
     pub transform_list: Vec<Vec<(u32, u32)>>,
@@ -295,6 +303,8 @@ pub struct ShipLevel {
     #[serde(default)]
     pub exp: Option<u32>,
     #[serde(default)]
+    pub fight_oil_ratio: Option<u32>,
+    #[serde(default)]
     pub exp_ur: Option<u32>,
     #[serde(default)]
     pub level_limit: Option<u32>,
@@ -349,6 +359,18 @@ pub struct ItemStatistics {
     pub usage: Option<String>,
     #[serde(default)]
     pub max_num: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub(crate) struct Expedition {
+    #[serde(default, deserialize_with = "unsigned_value")]
+    id: Option<u64>,
+    #[serde(default, deserialize_with = "unsigned_value")]
+    pub(crate) exp: Option<u64>,
+    #[serde(rename = "type", default, deserialize_with = "unsigned_value")]
+    pub(crate) kind: Option<u64>,
+    #[serde(default, deserialize_with = "present_value")]
+    pub(crate) award_display: Option<Value>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -406,6 +428,12 @@ pub struct CommanderTalentTemplate {
     pub nationality: u32,
 }
 
+#[derive(Clone, Debug)]
+struct CommanderDataRow {
+    template: CommanderTemplate,
+    talent: CommanderTalentTemplate,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct CommanderAbilityTemplate {
     pub id: u32,
@@ -432,8 +460,7 @@ pub struct GameData {
     breakouts: Option<BTreeMap<u32, ShipBreakout>>,
     equip_skin_templates: Option<BTreeMap<u32, EquipSkinTemplate>>,
     commander_materials: BTreeMap<u32, CommanderCreateMaterial>,
-    commander_templates: BTreeMap<u32, CommanderTemplate>,
-    commander_talent_templates: BTreeMap<u32, CommanderTalentTemplate>,
+    commander_templates: BTreeMap<u32, CommanderDataRow>,
     commander_abilities: BTreeMap<u32, CommanderAbilityTemplate>,
     commander_ability_groups: BTreeMap<u32, CommanderAbilityGroup>,
     cartoons: Option<BTreeMap<u32, Value>>,
@@ -452,8 +479,7 @@ pub struct GameData {
     blueprints: Option<BTreeMap<u32, ShipBlueprint>>,
     blueprint_strengthens: Option<BTreeMap<u32, BlueprintStrengthen>>,
     meta_repairs: Option<BTreeMap<u32, MetaRepair>>,
-    meta_strengthens: Option<BTreeMap<u32, Value>>,
-    task_templates: Option<BTreeMap<u32, TaskTemplate>>,
+    meta_strengthens: BTreeMap<u32, Value>,
     meta_breakout: Option<BTreeMap<u32, u32>>,
     meta_breakout_rows: Option<BTreeMap<u32, Value>>,
     meta_skill_tasks: Option<BTreeMap<u32, Value>>,
@@ -463,6 +489,7 @@ pub struct GameData {
     ships: BTreeMap<u32, ShipStatistics>,
     skins: BTreeMap<u32, SkinTemplate>,
     items: BTreeMap<u32, ItemStatistics>,
+    expeditions: BTreeMap<u32, Expedition>,
     pub(crate) tasks: BTreeMap<u32, Value>,
     pub(crate) handbook_pages: BTreeMap<u32, Value>,
     pub(crate) weekly_tasks: BTreeMap<u32, Value>,
@@ -500,7 +527,6 @@ pub struct GameData {
     pub(crate) chapter_auto_statistics: BTreeMap<u32, Value>,
     pub(crate) chapter_templates: BTreeMap<u32, Value>,
     pub(crate) world_auto_statistics: BTreeMap<u32, Value>,
-    pub(crate) commissions: BTreeMap<u32, CommissionConfig>,
     #[allow(dead_code)]
     pub(crate) island: crate::island_config::IslandConfig,
 }
@@ -534,22 +560,17 @@ fn page_link(value: &Option<Value>, page: u32) -> bool {
 
 impl GameData {
     pub fn load(dir: impl AsRef<Path>) -> io::Result<GameData> {
-        let dir = dir.as_ref();
-        let gamesets = read_json(dir.join("gameset.json"))?;
-        let game_rooms = read_optional(dir.join("game_room_template.json"))?.unwrap_or_default();
-        let game_room_shop =
-            read_optional(dir.join("gameroom_shop_template.json"))?.unwrap_or_default();
-        let activity_map_event_list =
-            read_optional(dir.join("activity_map_event_list.json"))?.unwrap_or_default();
-        let shops = read_optional(dir.join("shop_template.json"))?.unwrap_or_default();
-        let shopping_street = read_optional(dir.join("navalacademy_shoppingstreet_template.json"))?
-            .unwrap_or_default();
-        let medal_goods =
-            read_optional(dir.join("honormedal_goods_list.json"))?.unwrap_or_default();
-        let medal_templates = read_optional(dir.join("medal_template.json"))?.unwrap_or_default();
-        let mut mini_games = read_optional(dir.join("mini_game.json"))?.unwrap_or_default();
-        let mut arena_shops: BTreeMap<u32, ArenaShopConfig> =
-            read_optional(dir.join("arena_data_shop.json"))?.unwrap_or_default();
+        let source = Catalog::new(dir.as_ref());
+        let gamesets = source.map("gameset")?;
+        let game_rooms = source.values("game_room_template")?;
+        let game_room_shop = source.values("gameroom_shop_template")?;
+        let activity_map_event_list = source.values("activity_map_event_list")?;
+        let shops = source.values("shop_template")?;
+        let shopping_street = source.values("navalacademy_shoppingstreet_template")?;
+        let medal_goods = source.values("honormedal_goods_list")?;
+        let medal_templates = source.values("medal_template")?;
+        let mut mini_games = source.rows("mini_game")?;
+        let mut arena_shops: BTreeMap<u32, ArenaShopConfig> = source.rows("arena_data_shop")?;
         let mut city_rebuild_tables = BTreeMap::new();
         for name in [
             "activity_ninja_building",
@@ -559,27 +580,19 @@ impl GameData {
             "extraenemy_series_template",
             "extraenemy_template",
         ] {
-            city_rebuild_tables.insert(
-                name.to_string(),
-                read_optional(dir.join(format!("{name}.json")))?.unwrap_or_default(),
-            );
+            city_rebuild_tables.insert(name.to_string(), source.values(name)?);
         }
-        let mini_game_hubs = read_optional(dir.join("mini_game_hub.json"))?.unwrap_or_default();
-        let activity_task_permanent =
-            read_optional(dir.join("activity_task_permanent.json"))?.unwrap_or_default();
-        let activity_templates =
-            read_optional(dir.join("activity_template.json"))?.unwrap_or_default();
-        let activity_re = read_optional(dir.join("activity_re.json"))?.unwrap_or_default();
-        let activity_re_timer =
-            read_optional(dir.join("activity_re_timer.json"))?.unwrap_or_default();
-        let party_invitations =
-            read_optional(dir.join("activity_partyinvitation_template.json"))?.unwrap_or_default();
+        let mini_game_hubs = source.values("mini_game_hub")?;
+        let activity_task_permanent = source.values("activity_task_permanent")?;
+        let activity_templates = source.values("activity_template")?;
+        let activity_re = source.values("activity_re")?;
+        let activity_re_timer = source.values("activity_re_timer")?;
+        let party_invitations = source.values("activity_partyinvitation_template")?;
         let mut ships: BTreeMap<u32, ShipStatistics> =
-            read_json(dir.join("ship_data_statistics.json"))?;
-        let mut skins: BTreeMap<u32, SkinTemplate> =
-            read_json(dir.join("ship_skin_template.json"))?;
+            source.required_rows("ship_data_statistics")?;
+        let mut skins: BTreeMap<u32, SkinTemplate> = source.required_rows("ship_skin_template")?;
         let mut items: BTreeMap<u32, ItemStatistics> =
-            read_json(dir.join("item_data_statistics.json"))?;
+            source.required_rows("item_data_statistics")?;
         let mut dorm3d = BTreeMap::new();
         for name in [
             "ins_unlock",
@@ -595,109 +608,68 @@ impl GameData {
             "gift",
             "furniture_template",
             "furniture_slot_template",
-            "task_data_template",
         ] {
-            let filename = format!("dorm3d_{name}.json");
-            if let Some(rows) = read_optional::<BTreeMap<String, Value>>(dir.join(filename))? {
-                let rows = rows
-                    .into_iter()
-                    .map(|(id, row)| {
-                        id.parse::<u32>().map(|id| (id, row)).map_err(|_| {
-                            io::Error::new(ErrorKind::InvalidData, "invalid Dorm3d row id")
-                        })
-                    })
-                    .collect::<io::Result<BTreeMap<_, _>>>()?;
+            let filename = format!("dorm3d_{name}");
+            if let Some(rows) = source.optional_values(&filename)? {
                 dorm3d.insert(name.to_owned(), rows);
             }
         }
-        let dorm3d_settings = read_optional(dir.join("dorm3d_set.json"))?.unwrap_or_default();
-        let world_tasks =
-            read_optional::<BTreeMap<String, Value>>(dir.join("world_task_data.json"))?
-                .unwrap_or_default()
-                .into_iter()
-                .map(|(id, row)| {
-                    id.parse::<u32>().map(|id| (id, row)).map_err(|_| {
-                        io::Error::new(ErrorKind::InvalidData, "invalid world task row id")
-                    })
-                })
-                .collect::<io::Result<BTreeMap<_, _>>>()?;
+        if !source.native
+            && let Some(rows) = source.optional_values("dorm3d_task_data_template")?
+        {
+            dorm3d.insert("task_data_template".to_owned(), rows);
+        }
+        let dorm3d_settings = source.named_rows("dorm3d_set")?;
+        let world_tasks = source.values("world_task_data")?;
         let mut world_tables = BTreeMap::new();
         for name in [
             "technology_data_template",
             "skill_need_exp",
             "benefit_buff_template",
-            "tutorial_handbook_task",
             "world_item_data_template",
             "world_goods_data",
             "world_newshop_data",
             "world_port_data",
-            "ship_strengthen_meta",
             "world_target_data",
-            "world_auto_statistics",
-            "expedition_data_template",
             "expedition_daily_template",
             "item_virtual_data_statistics",
-            "chapter_template",
+            "equip_data_statistics",
             "world_chapter_colormask",
             "spweapon_data_statistics",
             "spweapon_upgrade",
             "spweapon_type",
             "equip_upgrade_data",
-            "item_data_statistics",
             "soundstory_template",
             "storeup_data_template",
             "activity_shop_template",
             "month_shop_template",
             "quota_shop_template",
             "mail_storeroom",
-            "activity_template",
             "battlepass_task_group",
             "survey_data_template",
             "activity_event_worldboss",
             "activity_event_pt",
+            "expedition_data_by_map",
             "re_map_template",
             "activity_vote",
-            "activity_partyinvitation_template",
-            "activity_ryza_recipe",
-            "activity_ryza_item",
-            "activity_ryza_recipe_circle",
-            "activity_ninja_buff",
-            "newserver_shop_template",
             "blackfriday_shop_template",
             "ship_data_create_material",
-            "ship_data_group",
             "ship_data_by_type",
             "ship_data_by_star",
             "return_sign_template",
             "return_pt_template",
             "return_task_template",
         ] {
-            let rows = read_optional::<BTreeMap<String, Value>>(dir.join(format!("{name}.json")))?
-                .unwrap_or_default()
-                .into_iter()
-                .map(|(id, row)| {
-                    id.parse::<u32>().map(|id| (id, row)).map_err(|_| {
-                        io::Error::new(ErrorKind::InvalidData, "invalid world config row id")
-                    })
-                })
-                .collect::<io::Result<BTreeMap<_, _>>>()?;
+            let rows = source.values(name)?;
             world_tables.insert(name.to_owned(), rows);
         }
         let mut backyard_tables = BTreeMap::new();
         for name in [
-            "furniture_shop_template",
             "furniture_data_template",
             "dorm_data_template",
+            "furniture_init_data_template",
         ] {
-            let rows = read_optional::<BTreeMap<String, Value>>(dir.join(format!("{name}.json")))?
-                .unwrap_or_default()
-                .into_iter()
-                .map(|(id, row)| {
-                    id.parse::<u32>().map(|id| (id, row)).map_err(|_| {
-                        io::Error::new(ErrorKind::InvalidData, "invalid backyard config row id")
-                    })
-                })
-                .collect::<io::Result<BTreeMap<_, _>>>()?;
+            let rows = source.values(name)?;
             backyard_tables.insert(name.to_owned(), rows);
         }
         for (id, row) in &mut ships {
@@ -710,25 +682,38 @@ impl GameData {
             row.id = *id;
         }
         assign_ids(&mut arena_shops);
-        let mut templates = read_optional(dir.join("ship_data_template.json"))?.unwrap_or_default();
-        let mut breakouts = load_rows(dir, "ship_data_breakout.json")?;
-        let mut equip_skin_templates = load_rows(dir, "equip_skin_template.json")?;
-        let mut groups = load_rows(dir, "ship_data_group.json")?;
-        let mut skills = load_rows(dir, "skill_data_template.json")?;
-        let mut strengthens = load_rows(dir, "ship_data_strengthen.json")?;
-        let mut transforms = load_rows(dir, "ship_transform.json")?;
-        let mut transform_templates = load_rows(dir, "transform_data_template.json")?;
-        let mut intimacies = load_rows(dir, "intimacy_template.json")?;
-        let mut ship_levels = load_rows(dir, "ship_level.json")?;
-        let mut ship_trans = load_rows(dir, "ship_data_trans.json")?;
-        let mut blueprints = load_rows(dir, "ship_data_blueprint.json")?;
-        let mut blueprint_strengthens = load_rows(dir, "ship_strengthen_blueprint.json")?;
-        let mut meta_repairs = load_rows(dir, "ship_meta_repair.json")?;
-        let meta_strengthens = read_optional(dir.join("ship_strengthen_meta.json"))?;
-        let mut task_templates = load_rows(dir, "task_data_template.json")?;
-        let meta_breakout = read_optional(dir.join("ship_meta_breakout.json"))?;
-        let meta_breakout_rows = read_optional(dir.join("ship_meta_breakout_rows.json"))?;
-        let meta_skill_tasks = read_optional(dir.join("ship_meta_skilltask.json"))?;
+        let mut templates = source.rows("ship_data_template")?;
+        let mut breakouts = source.optional_rows("ship_data_breakout")?;
+        let mut equip_skin_templates = source.optional_rows("equip_skin_template")?;
+        let mut groups = source.optional_rows("ship_data_group")?;
+        let mut skills = source.optional_rows("skill_data_template")?;
+        let mut strengthens = source.optional_rows("ship_data_strengthen")?;
+        let mut transforms = source.optional_rows("ship_transform")?;
+        let mut transform_templates = source.optional_rows("transform_data_template")?;
+        let mut intimacies = source.optional_rows("intimacy_template")?;
+        let mut ship_levels = source.optional_rows("ship_level")?;
+        let mut ship_trans = source.optional_rows("ship_data_trans")?;
+        let mut blueprints = source.optional_rows("ship_data_blueprint")?;
+        let mut blueprint_strengthens = source.optional_rows("ship_strengthen_blueprint")?;
+        let mut meta_repairs = source.optional_rows("ship_meta_repair")?;
+        let meta_strengthens = source.values("ship_strengthen_meta")?;
+        let tasks = source.validated_values::<TaskTemplate>("task_data_template")?;
+        let (meta_breakout, meta_breakout_rows) = if source.native {
+            let rows = source.values("ship_meta_breakout")?;
+            let ids = rows
+                .keys()
+                .copied()
+                .enumerate()
+                .map(|(index, id)| (index as u32 + 1, id))
+                .collect();
+            (Some(ids), Some(rows))
+        } else {
+            (
+                source.optional(read_json(source.path("ship_meta_breakout")))?,
+                source.optional_values("ship_meta_breakout_rows")?,
+            )
+        };
+        let meta_skill_tasks = source.optional_values("ship_meta_skilltask")?;
         assign_ids(&mut templates);
         assign_ids_optional(&mut breakouts);
         assign_ids_optional(&mut equip_skin_templates);
@@ -744,31 +729,20 @@ impl GameData {
         assign_ids_optional(&mut blueprints);
         assign_ids_optional(&mut blueprint_strengthens);
         assign_ids_optional(&mut meta_repairs);
-        assign_ids_optional(&mut task_templates);
-        let cartoons = read_optional(dir.join("cartoon.json"))?;
+        let cartoons = source.optional_values("cartoon")?;
         Ok(GameData {
-            equipment_compositions: read_optional(dir.join("compose_data_template.json"))?
-                .unwrap_or_default(),
-            equipment_templates: read_optional(dir.join("equip_data_template.json"))?
-                .unwrap_or_default(),
+            equipment_compositions: source.values("compose_data_template")?,
+            equipment_templates: source.values("equip_data_template")?,
             breakouts,
             equip_skin_templates,
-            commander_materials: read_optional(dir.join("commander_data_create_material.json"))?
-                .unwrap_or_default(),
-            commander_templates: read_optional(dir.join("commander_data_template.json"))?
-                .unwrap_or_default(),
-            commander_talent_templates: load_rows(dir, "commander_data_template.json")?
-                .unwrap_or_default(),
-            commander_abilities: load_rows(dir, "commander_ability_template.json")?
-                .unwrap_or_default(),
-            commander_ability_groups: load_rows(dir, "commander_ability_group.json")?
-                .unwrap_or_default(),
+            commander_materials: source.rows("commander_data_create_material")?,
+            commander_templates: source.commander_templates()?,
+            commander_abilities: source.rows("commander_ability_template")?,
+            commander_ability_groups: source.rows("commander_ability_group")?,
             cartoons,
-            gallery_config: read_optional(dir.join("gallery_config.json"))?.unwrap_or_default(),
-            music_collect_config: read_optional(dir.join("music_collect_config.json"))?
-                .unwrap_or_default(),
-            furniture_shop: read_optional(dir.join("furniture_shop_template.json"))?
-                .unwrap_or_default(),
+            gallery_config: source.values("gallery_config")?,
+            music_collect_config: source.values("music_collect_config")?,
+            furniture_shop: source.values("furniture_shop_template")?,
             templates,
             groups,
             skills,
@@ -782,19 +756,19 @@ impl GameData {
             blueprint_strengthens,
             meta_repairs,
             meta_strengthens,
-            task_templates,
             meta_breakout,
             meta_breakout_rows,
             meta_skill_tasks,
             gamesets,
-            user_levels: read_optional(dir.join("user_level.json"))?.unwrap_or_default(),
-            player_resources: read_optional(dir.join("player_resource.json"))?.unwrap_or_default(),
+            user_levels: source.values("user_level")?,
+            player_resources: source.values("player_resource")?,
             ships,
             skins,
             items,
-            tasks: load_rows(dir, "task_data_template.json")?.unwrap_or_default(),
-            handbook_pages: load_rows(dir, "tutorial_handbook_task.json")?.unwrap_or_default(),
-            weekly_tasks: load_rows(dir, "weekly_task_template.json")?.unwrap_or_default(),
+            expeditions: source.expeditions()?,
+            tasks,
+            handbook_pages: source.values("tutorial_handbook_task")?,
+            weekly_tasks: source.values("weekly_task_template")?,
             dorm3d,
             dorm3d_settings,
             world_tasks,
@@ -803,8 +777,7 @@ impl GameData {
             mini_games,
             arena_shops,
             mini_game_hubs,
-            child2_site_normal: read_optional(dir.join("child2_site_normal.json"))?
-                .unwrap_or_default(),
+            child2_site_normal: source.values("child2_site_normal")?,
             game_rooms,
             game_room_shop,
             activity_map_event_list,
@@ -814,41 +787,31 @@ impl GameData {
             activity_templates,
             party_invitations,
             shops,
-            newserver_shop: read_optional(dir.join("newserver_shop_template.json"))?
-                .unwrap_or_default(),
-            atelier_items: read_optional(dir.join("activity_ryza_item.json"))?.unwrap_or_default(),
-            atelier_recipes: read_optional(dir.join("activity_ryza_recipe.json"))?
-                .unwrap_or_default(),
-            atelier_circles: read_optional(dir.join("activity_ryza_recipe_circle.json"))?
-                .unwrap_or_default(),
+            newserver_shop: source.values("newserver_shop_template")?,
+            atelier_items: source.values("activity_ryza_item")?,
+            atelier_recipes: source.values("activity_ryza_recipe")?,
+            atelier_circles: source.values("activity_ryza_recipe_circle")?,
             city_rebuild_tables,
             shopping_street,
             medal_goods,
             medal_templates,
-            instagram: crate::instagram_posts::PostConfig::load(dir)?,
-            love_letter_rewards: read_optional(dir.join("lover_reward.json"))?.unwrap_or_default(),
-            love_letter_content: read_optional(dir.join("lover_letter_content.json"))?
-                .unwrap_or_default(),
-            love_letter_characters: read_optional(dir.join("lover_character_template.json"))?
-                .unwrap_or_default(),
-            collection_templates: read_optional(dir.join("collection_template.json"))?
-                .unwrap_or_default(),
-            chapter_auto_statistics: read_optional(dir.join("chapter_auto_statistics.json"))?
-                .unwrap_or_default(),
-            chapter_templates: read_optional::<BTreeMap<u32, Value>>(
-                dir.join("chapter_template.json"),
-            )?
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(id, mut row)| {
-                normalize_chapter_arrays(&mut row);
-                (id, row)
-            })
-            .collect(),
-            world_auto_statistics: read_optional(dir.join("world_auto_statistics.json"))?
-                .unwrap_or_default(),
-            commissions: read_optional(dir.join("collection_template.json"))?.unwrap_or_default(),
-            island: crate::island_config::IslandConfig::load(dir)?,
+            instagram: crate::instagram_posts::PostConfig::load(&source)?,
+            love_letter_rewards: source.values("lover_reward")?,
+            love_letter_content: source.rows("lover_letter_content")?,
+            love_letter_characters: source.rows("lover_character_template")?,
+            collection_templates: source
+                .validated_values::<CommissionConfig>("collection_template")?,
+            chapter_auto_statistics: source.values("chapter_auto_statistics")?,
+            chapter_templates: source
+                .values("chapter_template")?
+                .into_iter()
+                .map(|(id, mut row)| {
+                    normalize_chapter_grids(&mut row);
+                    (id, row)
+                })
+                .collect(),
+            world_auto_statistics: source.values("world_auto_statistics")?,
+            island: crate::island_config::IslandConfig::from_catalog(&source)?,
         })
     }
 
@@ -872,6 +835,16 @@ impl GameData {
     pub fn ship_level_rows(&self) -> Option<impl Iterator<Item = &ShipLevel>> {
         Some(self.ship_levels.as_ref()?.values())
     }
+    pub(crate) fn shop_template(&self, id: u32) -> Option<&Value> {
+        self.shops.get(&id)
+    }
+
+    pub(crate) fn starter_furniture(&self) -> impl Iterator<Item = u32> + '_ {
+        self.backyard_tables["furniture_init_data_template"]
+            .keys()
+            .copied()
+    }
+
     pub(crate) fn shop_templates(&self) -> impl Iterator<Item = (&u32, &Value)> {
         self.shops.iter()
     }
@@ -889,10 +862,10 @@ impl GameData {
         self.commander_materials.get(&id)
     }
     pub fn commander_templates(&self) -> impl Iterator<Item = &CommanderTemplate> {
-        self.commander_templates.values()
+        self.commander_templates.values().map(|row| &row.template)
     }
     pub fn commander_talent_template(&self, id: u32) -> Option<&CommanderTalentTemplate> {
-        self.commander_talent_templates.get(&id)
+        self.commander_templates.get(&id).map(|row| &row.talent)
     }
     pub fn commander_ability(&self, id: u32) -> Option<&CommanderAbilityTemplate> {
         self.commander_abilities.get(&id)
@@ -1021,26 +994,14 @@ impl GameData {
         Some(&self.blueprints.as_ref()?.get(&group)?.gain_item_id)
     }
     pub fn blueprint_task_ids(&self, group: u32) -> Vec<u32> {
-        let Some(Value::Object(tasks)) = self
-            .blueprints
+        self.blueprints
             .as_ref()
             .and_then(|rows| rows.get(&group)?.unlock_task.as_ref())
-        else {
-            return Vec::new();
-        };
-        let mut entries: Vec<_> = tasks
-            .iter()
-            .filter_map(|(index, pair)| {
-                let index = index.parse::<u32>().ok()?;
-                let task_id = pair
-                    .get("1")?
-                    .as_u64()
-                    .and_then(|id| u32::try_from(id).ok())?;
-                Some((index, task_id))
-            })
-            .collect();
-        entries.sort_by_key(|(index, _)| *index);
-        entries.into_iter().map(|(_, id)| id).collect()
+            .and_then(|tasks| list_entries(tasks).ok())
+            .into_iter()
+            .flatten()
+            .filter_map(|pair| u32::try_from(list_entry(pair, 0)?.as_u64()?).ok())
+            .collect()
     }
     pub fn blueprint_speedup_exp(&self, group: u32, item_id: u32) -> Option<u32> {
         let version = self.blueprints.as_ref()?.get(&group)?.blueprint_version?;
@@ -1057,9 +1018,8 @@ impl GameData {
             .flatten()
     }
     pub fn task_target(&self, task_id: u32) -> Option<u32> {
-        self.task_templates
-            .as_ref()?
-            .get(&task_id)
+        TaskTemplate::deserialize(self.tasks.get(&task_id)?)
+            .ok()
             .map(|task| task.target_num)
     }
     pub fn blueprint_price(&self, group: u32) -> Option<u32> {
@@ -1102,7 +1062,7 @@ impl GameData {
         self.meta_repairs.as_ref()?.get(&id)
     }
     pub fn meta_unlock_ship(&self, id: u32) -> Option<u32> {
-        let row = self.meta_strengthens.as_ref()?.get(&id)?;
+        let row = self.meta_strengthens.get(&id)?;
         if row.get("type")?.as_u64()? != 1 {
             return None;
         }
@@ -1120,11 +1080,7 @@ impl GameData {
         })
     }
     pub fn meta_repair_is_next(&self, template_id: u32, done: &[u32], repair_id: u32) -> bool {
-        let Some(config) = self
-            .meta_strengthens
-            .as_ref()
-            .and_then(|rows| rows.get(&(template_id / 10)))
-        else {
+        let Some(config) = self.meta_strengthens.get(&(template_id / 10)) else {
             return false;
         };
         [
@@ -1217,6 +1173,9 @@ impl GameData {
     pub fn item(&self, id: u32) -> Option<&ItemStatistics> {
         self.items.get(&id)
     }
+    pub(crate) fn items(&self) -> impl Iterator<Item = &ItemStatistics> {
+        self.items.values()
+    }
     pub fn ship_exp_book_ids(&self) -> Vec<u32> {
         self.gameset("ship_exp_books")
             .and_then(|entry| entry.description.as_ref())
@@ -1233,8 +1192,29 @@ impl GameData {
     pub fn dorm3d_rows(&self, table: &str) -> Option<&BTreeMap<u32, Value>> {
         self.dorm3d.get(table)
     }
+    pub(crate) fn expedition(&self, id: u32) -> Option<&Expedition> {
+        self.expeditions.get(&id)
+    }
+
+    pub(crate) fn commission(&self, id: u32) -> Option<CommissionConfig> {
+        CommissionConfig::deserialize(self.collection_templates.get(&id)?).ok()
+    }
+
     pub(crate) fn world_table(&self, table: &str) -> Option<&BTreeMap<u32, Value>> {
-        self.world_tables.get(table)
+        match table {
+            "chapter_template" => Some(&self.chapter_templates),
+            "tutorial_handbook_task" => Some(&self.handbook_pages),
+            "world_auto_statistics" => Some(&self.world_auto_statistics),
+            "activity_template" => Some(&self.activity_templates),
+            "activity_partyinvitation_template" => Some(&self.party_invitations),
+            "activity_ryza_recipe" => Some(&self.atelier_recipes),
+            "activity_ryza_item" => Some(&self.atelier_items),
+            "activity_ryza_recipe_circle" => Some(&self.atelier_circles),
+            "activity_ninja_buff" => self.city_rebuild_tables.get(table),
+            "newserver_shop_template" => Some(&self.newserver_shop),
+            "ship_strengthen_meta" => Some(&self.meta_strengthens),
+            _ => self.world_tables.get(table),
+        }
     }
     pub fn dorm3d_setting(&self, key: &str) -> Option<u32> {
         self.dorm3d_settings
@@ -1249,11 +1229,15 @@ impl GameData {
     }
 
     pub fn world_config(&self, table: &str, id: u32) -> Option<&Value> {
-        self.world_tables.get(table)?.get(&id)
+        self.world_table(table)?.get(&id)
     }
 
     pub(crate) fn backyard_config(&self, table: &str, id: u32) -> Option<&Value> {
-        self.backyard_tables.get(table)?.get(&id)
+        let rows = match table {
+            "furniture_shop_template" => &self.furniture_shop,
+            _ => self.backyard_tables.get(table)?,
+        };
+        rows.get(&id)
     }
 
     pub(crate) fn gameset_number(&self, key: &str) -> Option<u32> {
@@ -1261,8 +1245,7 @@ impl GameData {
     }
 
     pub fn world_configs(&self, table: &str) -> impl Iterator<Item = (u32, &Value)> {
-        self.world_tables
-            .get(table)
+        self.world_table(table)
             .into_iter()
             .flat_map(|rows| rows.iter().map(|(id, row)| (*id, row)))
     }
@@ -1366,13 +1349,6 @@ impl GameData {
     }
 }
 
-fn load_rows<T: for<'de> Deserialize<'de>>(
-    dir: &Path,
-    name: &str,
-) -> io::Result<Option<BTreeMap<u32, T>>> {
-    read_optional(dir.join(name))
-}
-
 trait CatalogId {
     fn set_id(&mut self, id: u32);
 }
@@ -1400,11 +1376,23 @@ catalog_id!(
     ShipBlueprint,
     BlueprintStrengthen,
     MetaRepair,
-    TaskTemplate,
-    CommanderTalentTemplate,
     CommanderAbilityTemplate,
     CommanderAbilityGroup
 );
+
+fn present_value<'de, D>(deserializer: D) -> Result<Option<Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Value::deserialize(deserializer).map(Some)
+}
+
+fn unsigned_value<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Value::deserialize(deserializer).map(|value| value.as_u64())
+}
 
 fn value_entries<'de, D>(deserializer: D) -> Result<Vec<Value>, D::Error>
 where
@@ -1496,39 +1484,253 @@ fn assign_ids_optional<T: CatalogId>(rows: &mut Option<BTreeMap<u32, T>>) {
     }
 }
 
-fn normalize_chapter_arrays(value: &mut Value) {
-    match value {
-        Value::Object(map) => {
-            for child in map.values_mut() {
-                normalize_chapter_arrays(child);
-            }
-            if !map.is_empty() && (1..=map.len()).all(|index| map.contains_key(&index.to_string()))
+fn normalize_chapter_grids(row: &mut Value) {
+    if let Some(grids) = row.get_mut("grids").and_then(Value::as_array_mut) {
+        for grid in grids {
+            if let Value::Object(fields) = grid
+                && fields.len() == 3
+                && fields.contains_key("1")
+                && fields.contains_key("2")
+                && fields.contains_key("4")
             {
-                let values = (1..=map.len())
-                    .filter_map(|index| map.remove(&index.to_string()))
-                    .collect();
-                *value = Value::Array(values);
+                *grid = Value::Array(vec![
+                    fields.remove("1").unwrap(),
+                    fields.remove("2").unwrap(),
+                    Value::Null,
+                    fields.remove("4").unwrap(),
+                ]);
             }
         }
-        Value::Array(values) => values.iter_mut().for_each(normalize_chapter_arrays),
+    }
+}
+
+fn normalize_legacy_lists(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            map.values_mut().for_each(normalize_legacy_lists);
+            if (1..=map.len()).all(|index| map.contains_key(&index.to_string())) {
+                *value = Value::Array(
+                    (1..=map.len())
+                        .map(|index| map.remove(&index.to_string()).unwrap())
+                        .collect(),
+                );
+            } else {
+                let integral_keys: Vec<_> = map
+                    .keys()
+                    .filter_map(|key| {
+                        let integer = key.strip_suffix(".0")?.parse::<i64>().ok()?;
+                        Some((key.clone(), integer.to_string()))
+                    })
+                    .collect();
+                for (old, new) in integral_keys {
+                    let value = map.remove(&old).unwrap();
+                    map.insert(new, value);
+                }
+            }
+        }
+        Value::Array(values) => values.iter_mut().for_each(normalize_legacy_lists),
         _ => {}
     }
 }
 
-pub(crate) fn read_optional<T: for<'de> Deserialize<'de>>(
-    path: impl AsRef<Path>,
-) -> io::Result<Option<T>> {
-    match read_json(path) {
-        Ok(value) => Ok(Some(value)),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
+pub(crate) fn list_entry(value: &Value, index: usize) -> Option<&Value> {
+    match value {
+        Value::Array(values) => values.get(index),
+        Value::Object(values) => values.get(&(index + 1).to_string()),
+        _ => None,
+    }
+}
+
+pub(crate) fn list_entries(value: &Value) -> Result<Vec<&Value>, String> {
+    match value {
+        Value::Array(values) => Ok(values.iter().collect()),
+        Value::Object(values) => {
+            let mut entries = values
+                .iter()
+                .map(|(key, value)| key.parse::<u32>().map(|index| (index, value)))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| error.to_string())?;
+            entries.sort_unstable_by_key(|(index, _)| *index);
+            Ok(entries.into_iter().map(|(_, value)| value).collect())
+        }
+        _ => Err("expected array or numeric-keyed object".to_owned()),
+    }
+}
+
+pub(crate) struct Catalog<'a> {
+    root: &'a Path,
+    pub(crate) native: bool,
+}
+
+impl<'a> Catalog<'a> {
+    pub(crate) fn new(root: &'a Path) -> Self {
+        Self {
+            root,
+            native: root.join("ShareCfg").is_dir() || root.join("sharecfgdata").is_dir(),
+        }
+    }
+
+    fn path(&self, table: &str) -> PathBuf {
+        let name = format!("{table}.json");
+        if self.native {
+            let shared = self.root.join("ShareCfg").join(&name);
+            if shared.exists() {
+                return shared;
+            }
+            self.root.join("sharecfgdata").join(name)
+        } else {
+            self.root.join(name)
+        }
+    }
+
+    pub(crate) fn map<T: DeserializeOwned>(&self, name: &str) -> io::Result<BTreeMap<String, T>> {
+        let path = self.path(name);
+        if self.native {
+            return read_json(&path);
+        }
+        read_json::<BTreeMap<String, Value>>(&path)?
+            .into_iter()
+            .map(|(id, mut row)| {
+                normalize_legacy_lists(&mut row);
+                Self::decode_row(&path, &id, row).map(|row| (id, row))
+            })
+            .collect()
+    }
+
+    pub(crate) fn named_rows<T: DeserializeOwned>(
+        &self,
+        name: &str,
+    ) -> io::Result<BTreeMap<String, T>> {
+        Ok(self.optional(self.map(name))?.unwrap_or_default())
+    }
+
+    pub(crate) fn required_rows<T: DeserializeOwned>(
+        &self,
+        name: &str,
+    ) -> io::Result<BTreeMap<u32, T>> {
+        let path = self.path(name);
+        self.indexed_rows(&path, |id, row| Self::decode_row(&path, id, row))
+    }
+
+    pub(crate) fn values(&self, name: &str) -> io::Result<BTreeMap<u32, Value>> {
+        Ok(self.optional_values(name)?.unwrap_or_default())
+    }
+
+    fn optional_values(&self, name: &str) -> io::Result<Option<BTreeMap<u32, Value>>> {
+        let path = self.path(name);
+        self.optional(self.indexed_rows(&path, |_, row| Ok(row)))
+    }
+
+    fn validated_values<T: DeserializeOwned>(
+        &self,
+        name: &str,
+    ) -> io::Result<BTreeMap<u32, Value>> {
+        let path = self.path(name);
+        let rows = self.indexed_rows(&path, |id, row| {
+            Self::decode_row::<T>(&path, id, &row)?;
+            Ok(row)
+        });
+        Ok(self.optional(rows)?.unwrap_or_default())
+    }
+
+    fn commander_templates(&self) -> io::Result<BTreeMap<u32, CommanderDataRow>> {
+        let path = self.path("commander_data_template");
+        let rows = self.indexed_rows(&path, |id, row| {
+            let template = Self::decode_row(&path, id, &row)?;
+            let talent = Self::decode_row(&path, id, row)?;
+            Ok(CommanderDataRow { template, talent })
+        });
+        Ok(self.optional(rows)?.unwrap_or_default())
+    }
+
+    fn expeditions(&self) -> io::Result<BTreeMap<u32, Expedition>> {
+        let path = self.path("expedition_data_template");
+        if self.native {
+            return read_json::<Vec<Expedition>>(&path)?
+                .into_iter()
+                .map(|row| Ok((Self::row_id(&path, row.id)?, row)))
+                .collect();
+        }
+        let rows = self.indexed_rows(&path, |id, row| {
+            if row.is_object() {
+                Self::decode_row(&path, id, row)
+            } else {
+                Ok(Expedition::default())
+            }
+        });
+        Ok(self.optional(rows)?.unwrap_or_default())
+    }
+
+    fn row_id(path: &Path, id: Option<u64>) -> io::Result<u32> {
+        id.and_then(|id| u32::try_from(id).ok()).ok_or_else(|| {
+            io::Error::new(
+                ErrorKind::InvalidData,
+                format!("{}: missing or invalid row id", path.display()),
+            )
+        })
+    }
+
+    fn indexed_rows<T>(
+        &self,
+        path: &Path,
+        decode: impl Fn(u32, Value) -> io::Result<T>,
+    ) -> io::Result<BTreeMap<u32, T>> {
+        if self.native {
+            read_json::<Vec<Value>>(path)?
+                .into_iter()
+                .map(|row| {
+                    let id = Self::row_id(path, row.get("id").and_then(Value::as_u64))?;
+                    decode(id, row).map(|row| (id, row))
+                })
+                .collect()
+        } else {
+            read_json::<BTreeMap<u32, Value>>(path)?
+                .into_iter()
+                .map(|(id, mut row)| {
+                    normalize_legacy_lists(&mut row);
+                    decode(id, row).map(|row| (id, row))
+                })
+                .collect()
+        }
+    }
+
+    pub(crate) fn rows<T: DeserializeOwned>(&self, name: &str) -> io::Result<BTreeMap<u32, T>> {
+        Ok(self.optional_rows(name)?.unwrap_or_default())
+    }
+
+    fn optional_rows<T: DeserializeOwned>(
+        &self,
+        name: &str,
+    ) -> io::Result<Option<BTreeMap<u32, T>>> {
+        self.optional(self.required_rows(name))
+    }
+
+    fn optional<T>(&self, result: io::Result<T>) -> io::Result<Option<T>> {
+        match result {
+            Ok(value) => Ok(Some(value)),
+            Err(error) if !self.native && error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn decode_row<'de, T: DeserializeOwned>(
+        path: &Path,
+        id: impl std::fmt::Display,
+        row: impl serde::Deserializer<'de, Error = serde_json::Error>,
+    ) -> io::Result<T> {
+        T::deserialize(row).map_err(|error| {
+            io::Error::new(
+                ErrorKind::InvalidData,
+                format!("{} row {id}: {error}", path.display()),
+            )
+        })
     }
 }
 
 fn numbered_entries<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
-    T: serde::de::DeserializeOwned,
+    T: DeserializeOwned,
 {
     value_entries_from(Value::deserialize(deserializer)?)
         .map_err(serde::de::Error::custom)?
@@ -1624,7 +1826,8 @@ fn ordered_u32_values(value: &Value) -> Vec<u32> {
 
 fn read_json<T: for<'de> Deserialize<'de>>(path: impl AsRef<Path>) -> io::Result<T> {
     let path = path.as_ref();
-    let metadata = fs::metadata(path)?;
+    let metadata = fs::metadata(path)
+        .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))?;
     if metadata.len() > 64 * 1024 * 1024 {
         return Err(io::Error::new(
             ErrorKind::InvalidData,
@@ -1665,6 +1868,50 @@ mod tests {
             let _ = fs::remove_dir_all(&self.0);
         }
     }
+    #[test]
+    fn expedition_rows_match_value_loader() {
+        let dir = TempDir::new();
+        dir.write(
+            "expedition_data_template.json",
+            r#"{"1":{"id":5,"exp":12,"type":94,"award_display":{"1":{"1":2,"2":42,"3":1}}},"2":{"exp":"12","type":null,"award_display":null},"3":[]}"#,
+        );
+        assert_expeditions_match(&Catalog::new(&dir.0));
+
+        if let Some(root) = std::env::var_os("SHOKAKU_TEST_GAMEDATA") {
+            assert_expeditions_match(&Catalog::new(Path::new(&root)));
+        }
+    }
+
+    fn assert_expeditions_match(source: &Catalog<'_>) {
+        let raw = source.values("expedition_data_template").unwrap();
+        let typed = source.expeditions().unwrap();
+        assert!(!raw.is_empty());
+        assert_eq!(typed.len(), raw.len());
+        for (id, row) in raw {
+            let expedition = &typed[&id];
+            assert_eq!(
+                expedition.id,
+                row.get("id").and_then(Value::as_u64),
+                "row {id}"
+            );
+            assert_eq!(
+                expedition.exp,
+                row.get("exp").and_then(Value::as_u64),
+                "row {id}"
+            );
+            assert_eq!(
+                expedition.kind,
+                row.get("type").and_then(Value::as_u64),
+                "row {id}"
+            );
+            assert_eq!(
+                expedition.award_display.as_ref(),
+                row.get("award_display"),
+                "row {id}"
+            );
+        }
+    }
+
     fn fixture() -> TempDir {
         let dir = TempDir::new();
         dir.write(
@@ -1762,7 +2009,7 @@ mod tests {
         let data = GameData::load(&dir.0).unwrap();
         let goods = data.game_room_shop(1).unwrap();
         assert_eq!(goods["price"], 7500);
-        assert_eq!(goods["goods"]["1"], 201221);
+        assert_eq!(goods["goods"][0], 201221);
         assert!(data.game_room_shop(2).is_none());
     }
     #[test]
@@ -1776,7 +2023,7 @@ mod tests {
         let hub = data.mini_game_hub(3).unwrap();
         assert_eq!(hub["reborn_times"], 2);
         assert_eq!(hub["reward_need"], 7);
-        assert_eq!(hub["reward_display"]["2"], 42);
+        assert_eq!(hub["reward_display"][1], 42);
         assert!(data.mini_game_hub(4).is_none());
     }
     #[test]
@@ -1806,7 +2053,7 @@ mod tests {
         assert!(data.transform_node(101).unwrap().edit_trans.is_empty());
         assert_eq!(data.transform_node(102).unwrap().edit_trans, vec![101]);
         assert_eq!(
-            data.transform_node(102).unwrap().ship_id.as_ref().unwrap()["1"],
+            data.transform_node(102).unwrap().ship_id.as_ref().unwrap()[0],
             20
         );
         assert!(data.is_meta(10));

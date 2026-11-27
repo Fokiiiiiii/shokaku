@@ -121,25 +121,10 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs14002) -> Option<Sc
             return Err(());
         }
         let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, doc);
-        if !roster.owned_ids().contains(&request.ship_id) {
-            return Err(());
-        }
-        let bytes = roster.ship_bytes(request.ship_id).ok_or(())?;
-        let ship = WireMessage::parse(&bytes).ok_or(())?;
-        let equip = ship
-            .repeated(5)
-            .nth((request.pos - 1) as usize)
-            .and_then(|v| v.as_bytes())
-            .and_then(WireMessage::parse)
-            .and_then(|v| v.last_varint(1))
-            .and_then(|v| u32::try_from(v).ok())
-            .ok_or(())?;
-        let current = doc
-            .ship_equipment_upgrades
-            .get(&request.ship_id)
-            .and_then(|slots| slots.get(&request.pos))
-            .copied()
-            .unwrap_or(equip);
+        let slots =
+            crate::ship_equipment_build_quick::effective_slots(&roster, doc, request.ship_id)
+                .ok_or(())?;
+        let current = slots.get(&request.pos).ok_or(())?.id;
         let (target, ledger) = upgrade(
             current,
             request.lv,
@@ -148,15 +133,30 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs14002) -> Option<Sc
             &doc.inventory.clone().unwrap_or_default(),
         )
         .ok_or(())?;
-        let mut state = doc.ship_equipment_upgrades.clone();
-        state
-            .entry(request.ship_id)
-            .or_default()
-            .insert(request.pos, target);
-        if !valid(&state) {
-            return Err(());
+        if let Some(slot) = doc
+            .ship_equipment_build
+            .as_mut()
+            .and_then(|state| state.ships.get_mut(&request.ship_id))
+            .and_then(|slots| slots.get_mut(&request.pos))
+        {
+            slot.id = target;
+        } else if let Some(slot) = doc
+            .ship_equipment
+            .get_mut(&request.ship_id)
+            .and_then(|slots| slots.get_mut(&request.pos))
+        {
+            *slot = target;
+        } else {
+            let mut state = doc.ship_equipment_upgrades.clone();
+            state
+                .entry(request.ship_id)
+                .or_default()
+                .insert(request.pos, target);
+            if !valid(&state) {
+                return Err(());
+            }
+            doc.ship_equipment_upgrades = state;
         }
-        doc.ship_equipment_upgrades = state;
         doc.inventory = Some(ledger);
         Ok::<_, ()>(())
     })?;

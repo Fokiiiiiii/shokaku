@@ -26,10 +26,52 @@ fn invalid() -> io::Error {
 }
 
 use crate::router::Clock;
-use crate::wire::WireMessage;
+use crate::wire::{WireMessage, WireValue};
 
 fn value(payload: &[u8], tag: u32) -> Option<u64> {
     WireMessage::parse(payload)?.last_varint(tag)
+}
+
+fn normalize_ship_state(ship: &mut WireMessage) -> Option<bool> {
+    let Some(field) = ship
+        .fields
+        .iter_mut()
+        .find(|field| field.tag == 7 && matches!(field.value, WireValue::LengthDelimited(_)))
+    else {
+        return Some(false);
+    };
+    let state = WireMessage::parse(field.value.as_bytes()?)?.varint(1)?;
+    field.value = WireValue::Varint(u64::from(u32::try_from(state).ok()?));
+    Some(true)
+}
+
+pub(crate) fn normalize_snapshot_ship(bytes: &[u8]) -> Option<Vec<u8>> {
+    use prost::Message;
+    if crate::proto::Shipinfo::decode(bytes).is_ok() {
+        return Some(bytes.to_vec());
+    }
+    let mut ship = WireMessage::parse(bytes)?;
+    normalize_ship_state(&mut ship)?;
+    let bytes = ship.encode();
+    crate::proto::Shipinfo::decode(bytes.as_slice()).ok()?;
+    Some(bytes)
+}
+
+pub(super) fn normalize_snapshot_ship_list(payload: Vec<u8>) -> Option<Vec<u8>> {
+    let mut message = WireMessage::parse(&payload)?;
+    let mut changed = false;
+    for field in &mut message.fields {
+        if field.tag == 1
+            && let WireValue::LengthDelimited(bytes) = &mut field.value
+        {
+            let mut ship = WireMessage::parse(bytes)?;
+            if normalize_ship_state(&mut ship)? {
+                *bytes = ship.encode();
+                changed = true;
+            }
+        }
+    }
+    Some(if changed { message.encode() } else { payload })
 }
 
 impl Snapshot {
@@ -82,18 +124,17 @@ impl Snapshot {
             }
             if frame.packet_id == 12001 || frame.packet_id == 12010 {
                 let ship_fields = WireMessage::parse(&frame.payload).ok_or_else(invalid)?;
-                let ships_in_frame = ship_fields
-                    .fields
-                    .iter()
-                    .filter(|field| field.tag == 1 && field.value.as_bytes().is_some())
-                    .count();
-                ships = ships.checked_add(ships_in_frame).ok_or_else(invalid)?;
-                for ship_bytes in ship_fields
-                    .fields
-                    .iter()
-                    .filter_map(|field| (field.tag == 1).then(|| field.value.as_bytes()).flatten())
-                {
-                    let ship_id = value(ship_bytes, 1)
+                for field in &ship_fields.fields {
+                    let WireValue::LengthDelimited(ship_bytes) = &field.value else {
+                        continue;
+                    };
+                    if field.tag != 1 {
+                        continue;
+                    }
+                    ships += 1;
+                    let ship = WireMessage::parse(ship_bytes).ok_or_else(invalid)?;
+                    let ship_id = ship
+                        .last_varint(1)
                         .and_then(|value| u32::try_from(value).ok())
                         .filter(|value| *value != 0)
                         .ok_or_else(invalid)?;
@@ -103,8 +144,9 @@ impl Snapshot {
                     ship_rename_info.insert(
                         ship_id,
                         crate::ship_rename::ShipRenameInfo {
-                            proposed: value(ship_bytes, 16) == Some(1),
-                            rename_time: value(ship_bytes, 18)
+                            proposed: ship.last_varint(16) == Some(1),
+                            rename_time: ship
+                                .last_varint(18)
                                 .and_then(|time| u32::try_from(time).ok())
                                 .unwrap_or_default(),
                         },
@@ -137,6 +179,50 @@ impl Snapshot {
             frames,
             owned_ship_ids,
             ship_rename_info,
+        })
+    }
+
+    pub(crate) fn gm_enabled(&self) -> bool {
+        self.payload(11003).and_then(|payload| value(payload, 12)) == Some(1)
+    }
+
+    pub fn set_gm(&mut self, enabled: bool) {
+        if self.gm_enabled() == enabled {
+            return;
+        }
+        if let Some(player) = self
+            .frames
+            .iter_mut()
+            .find(|frame| frame.packet_id == 11003)
+            && let Some(mut wire) = WireMessage::parse(&player.payload)
+        {
+            wire.set_varint(12, u64::from(enabled));
+            player.payload = wire.encode();
+        }
+    }
+
+    pub fn with_commander_level(&self, level: u32) -> Option<Self> {
+        let player = crate::gm::project_level(self.payload(11003)?, level)?;
+        let frames = self
+            .frames
+            .iter()
+            .map(|frame| Frame {
+                marker: frame.marker,
+                packet_id: frame.packet_id,
+                packet_index: frame.packet_index,
+                payload: if frame.packet_id == 11003 {
+                    player.clone()
+                } else {
+                    frame.payload.clone()
+                },
+            })
+            .collect();
+        Some(Self {
+            region: self.region,
+            id: self.id,
+            frames,
+            owned_ship_ids: self.owned_ship_ids.clone(),
+            ship_rename_info: self.ship_rename_info.clone(),
         })
     }
 
@@ -178,6 +264,18 @@ impl Snapshot {
             .iter()
             .find(|frame| frame.packet_id == packet_id)
             .map(|frame| frame.payload.as_slice())
+    }
+
+    pub(crate) fn equipment_capacity(&self) -> Option<u32> {
+        use prost::Message;
+        let capacity = value(self.payload(11003)?, 11)?.try_into().ok()?;
+        let bag = crate::proto::Sc14001::decode(self.payload(14001)?).ok()?;
+        let occupied = bag.equip_list.iter().map(|row| row.count).sum::<u32>();
+        Some(if capacity == 300 && occupied > capacity {
+            occupied + capacity
+        } else {
+            capacity
+        })
     }
 
     pub fn fleet_groups(&self) -> Option<Vec<Vec<u8>>> {

@@ -5,6 +5,10 @@ use std::collections::{BTreeMap, VecDeque};
 const WORLD_UNLOCK_LEVEL: u32 = 60;
 pub(crate) const WORLD_MAX_STAMINA: u32 = 200;
 const WORLD_INITIAL_TEMPLATE_ID: u32 = 2000;
+pub(crate) const TUTORIAL_MAP: u32 = 200;
+const TUTORIAL_ENEMY: u32 = 314001;
+const TUTORIAL_ENEMY_POSITION: (u32, u32) = (2, 8);
+pub(crate) const SYSTEM_WORLD: u32 = 51;
 const WORLD_EXCHANGE_COSTS: [u32; 5] = [1000, 1000, 2000, 2000, 4000];
 const WORLD_EXCHANGE_VALUES: [u32; 5] = [100, 100, 200, 200, 400];
 const WORLD_RESOURCE_OIL: u32 = 2;
@@ -79,6 +83,8 @@ pub struct WorldProgress {
     pub stronghold_spawned: u32,
     #[serde(default)]
     pub stronghold_pending: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tutorial_enemy_defeated: bool,
 }
 
 impl WorldProgress {
@@ -255,6 +261,53 @@ impl WorldProgress {
         self.world_fleets.contains_key(&id) || (self.world_fleets.is_empty() && id == 1)
     }
 
+    fn tutorial_enemy_present(&self) -> bool {
+        self.map_id == TUTORIAL_MAP && !self.tutorial_enemy_defeated
+    }
+
+    pub(crate) fn tutorial_battle(&self, enemy: u32, ships: &[u32]) -> bool {
+        self.tutorial_enemy_present()
+            && enemy == TUTORIAL_ENEMY
+            && !ships.is_empty()
+            && self.world_fleets.iter().any(|(&id, fleet)| {
+                self.fleet_position(id) == TUTORIAL_ENEMY_POSITION
+                    && ships.iter().all(|ship| fleet.contains(ship))
+            })
+    }
+
+    pub(crate) fn settle_tutorial_battle(
+        &mut self,
+        enemy: u32,
+        score: u32,
+        stats: &[proto::Statisticsinfo],
+    ) -> Option<proto::Sc40004> {
+        let ships = stats.iter().map(|stat| stat.ship_id).collect::<Vec<_>>();
+        if !self.tutorial_battle(enemy, &ships) {
+            return None;
+        }
+        for stat in stats {
+            self.ship_hp
+                .insert(stat.ship_id, stat.hp_rest.clamp(1, 10000));
+        }
+        let mut response = proto::Sc40004 {
+            mvp: stats
+                .iter()
+                .max_by_key(|stat| stat.damage_cause)
+                .map_or(0, |stat| stat.ship_id),
+            ..Default::default()
+        };
+        if score > 1 {
+            self.tutorial_enemy_defeated = true;
+            *self.world_items.entry(100).or_default() += 20;
+            response.drop_info.push(proto::Dropinfo {
+                r#type: 12,
+                id: 100,
+                number: 20,
+            });
+        }
+        Some(response)
+    }
+
     fn map(&self) -> proto::Mapinfo {
         let cell_list = (0..=MAP_MAX_ROW)
             .flat_map(|row| {
@@ -295,6 +348,18 @@ impl WorldProgress {
                             buff_list: Vec::new(),
                             boss_hp: None,
                             effect_list: Vec::new(),
+                        });
+                }
+                if self.tutorial_enemy_present() {
+                    cells
+                        .entry(TUTORIAL_ENEMY_POSITION)
+                        .or_default()
+                        .push(proto::Worlditeminfo {
+                            item_type: 6,
+                            item_id: Some(TUTORIAL_ENEMY),
+                            item_flag: Some(0),
+                            item_data: Some(1),
+                            ..Default::default()
                         });
                 }
                 cells
@@ -464,6 +529,15 @@ fn response(commander_level: u32, progress: Option<&WorldProgress>) -> proto::Sc
     }
 }
 
+pub(crate) fn login_state(level: u32, progress: Option<&WorldProgress>) -> proto::Sc33114 {
+    proto::Sc33114 {
+        is_world_open: u32::from(level >= WORLD_UNLOCK_LEVEL),
+        ship_id_list: progress.map_or_else(Vec::new, |world| world.ship_ids.clone()),
+        cmd_id_list: Vec::new(),
+        progress: progress.map_or(0, |world| world.progress),
+    }
+}
+
 fn recover_world(ctx: &crate::router::Ctx<'_>, world: &mut WorldProgress) {
     let interval = ctx
         .gamedata
@@ -486,8 +560,8 @@ pub fn route(
     commander: crate::router::Commander,
     _request: proto::Cs33000,
 ) -> Option<proto::Sc33001> {
-    let level = ctx.snapshot?.authenticated_profile(commander.0)?.level;
-    let (progress, delegated_maps) = ctx
+    let base_level = ctx.snapshot?.authenticated_profile(commander.0)?.level;
+    let (level, progress, delegated_maps) = ctx
         .player_state?
         .write(Some(commander.0), |document| {
             if let Some(world) = document.world.as_mut() {
@@ -505,6 +579,11 @@ pub fn route(
                 }
             }
             Ok::<_, ()>((
+                document
+                    .gm
+                    .as_ref()
+                    .and_then(|gm| gm.commander_level)
+                    .unwrap_or(base_level),
                 document.world.clone(),
                 document
                     .chapter_auto_ops
@@ -526,21 +605,30 @@ pub fn activate(
     commander: crate::router::Commander,
     request: proto::Cs33101,
 ) -> Option<proto::Sc33102> {
-    let profile = ctx.snapshot?.authenticated_profile(commander.0)?;
+    let snapshot = ctx.snapshot?;
+    let base_level = snapshot.authenticated_profile(commander.0)?.level;
     let count = ctx.player_state?.write(Some(commander.0), |document| {
+        let level = document
+            .gm
+            .as_ref()
+            .and_then(|gm| gm.commander_level)
+            .unwrap_or(base_level);
+        let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, document);
         let ship_ids = request
             .elite_fleet_list
             .iter()
             .flat_map(|fleet| fleet.ship_id_list.iter().copied())
             .collect::<Vec<_>>();
-        if profile.level < WORLD_UNLOCK_LEVEL
+        if level < WORLD_UNLOCK_LEVEL
             || request.id == 0
             || request.enter_map_id == 0
             || ship_ids.is_empty()
-            || ship_ids.len() > 6
-            || ship_ids
+            || ship_ids.len() > 24
+            || request
+                .elite_fleet_list
                 .iter()
-                .any(|id| !ctx.snapshot.unwrap().owned_ship_ids().contains(id))
+                .any(|fleet| fleet.ship_id_list.len() > 6)
+            || ship_ids.iter().any(|id| !roster.owned_ids().contains(id))
             || ship_ids
                 .iter()
                 .copied()
@@ -570,6 +658,7 @@ pub fn activate(
             .map(|(index, fleet)| (index as u32 + 1, fleet.ship_id_list.clone()))
             .collect();
         world.active_fleet = 1;
+        world.tutorial_enemy_defeated = false;
         world.fleet_positions = world
             .world_fleets
             .keys()
@@ -625,6 +714,7 @@ pub fn map_op(
     ctx: &crate::router::Ctx<'_>,
     commander: crate::router::Commander,
     request: proto::Cs33103,
+    gm_enabled: bool,
 ) -> Option<proto::Sc33104> {
     let mut response = proto::Sc33104 {
         result: 1,
@@ -673,7 +763,11 @@ pub fn map_op(
                 if path.is_empty() || path.len() > 30 {
                     return Ok(false);
                 }
-                let cost = u32::try_from(path.len()).unwrap_or(u32::MAX);
+                let cost = if world.map_id == TUTORIAL_MAP {
+                    0
+                } else {
+                    u32::try_from(path.len()).unwrap_or(u32::MAX)
+                };
                 if world.action_power.saturating_add(world.action_power_extra) < cost {
                     return Ok(false);
                 }
@@ -778,6 +872,54 @@ pub fn map_op(
                 }
                 Ok(true)
             }
+            14 => {
+                let id = request.group_id;
+                let (row, column) = TUTORIAL_ENEMY_POSITION;
+                if !world.tutorial_enemy_present()
+                    || !world.fleet_exists(id)
+                    || world.fleet_position(id) != (row, column)
+                {
+                    return Ok(false);
+                }
+                let Some((end_row, end_column)) = [
+                    (row, column - 1),
+                    (row - 1, column),
+                    (row + 1, column),
+                    (row, column + 1),
+                ]
+                .into_iter()
+                .find(|&(r, c)| {
+                    tutorial_cell_exists(r, c)
+                        && !world.fleet_positions.values().any(|&pos| pos == (r, c))
+                }) else {
+                    return Ok(false);
+                };
+                world.fleet_positions.insert(id, (end_row, end_column));
+                if world.active_fleet == id {
+                    world.row = end_row;
+                    world.column = end_column;
+                }
+                let start = proto::Chaptercellpos { row, column };
+                let end = proto::Chaptercellpos {
+                    row: end_row,
+                    column: end_column,
+                };
+                response.pos_list = world
+                    .map()
+                    .pos_list
+                    .into_iter()
+                    .filter(|cell| cell.pos == start || cell.pos == end)
+                    .collect();
+                response.ai_act_list.push(proto::AiAct {
+                    ai_pos: start,
+                    r#type: 13,
+                    move_path: vec![end],
+                    pos_list: response.pos_list.clone(),
+                    ..Default::default()
+                });
+                Ok(true)
+            }
+            99 if gm_enabled => Ok(world.map_id != 0 && world.fleet_exists(request.group_id)),
             _ => Ok(false),
         }
     })?;

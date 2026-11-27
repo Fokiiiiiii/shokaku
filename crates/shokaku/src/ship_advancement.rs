@@ -234,6 +234,7 @@ pub fn strengthen(ctx: &Ctx<'_>, commander: Commander, request: Cs12017) -> Opti
         }
         let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, doc);
         let bytes = roster.ship_bytes(request.ship_id).ok_or(())?;
+        let bytes = crate::login::snapshot::normalize_snapshot_ship(&bytes).ok_or(())?;
         let mut ship = Shipinfo::decode(bytes.as_slice()).map_err(|_| ())?;
         let template = data.ship_template(ship.template_id).ok_or(())?;
         data.strengthen(template.strengthen_id.ok_or(())?)
@@ -242,6 +243,7 @@ pub fn strengthen(ctx: &Ctx<'_>, commander: Commander, request: Cs12017) -> Opti
         let mut total = vec![0u32; 6];
         for id in &request.material_id_list {
             let bytes = roster.ship_bytes(*id).ok_or(())?;
+            let bytes = crate::login::snapshot::normalize_snapshot_ship(&bytes).ok_or(())?;
             let material = Shipinfo::decode(bytes.as_slice()).map_err(|_| ())?;
             if material.is_locked != 0 {
                 return Err(());
@@ -349,12 +351,22 @@ pub fn collect_builds(ctx: &Ctx<'_>, commander: Commander, request: Cs12025) -> 
                 None => initial.clone(),
             },
         };
+        doc.regular_build_exchange_ships.retain(|id, _| {
+            !doc.retired_ships.contains(id) && !doc.ship_advancement_removed.contains(id)
+        });
         let selected = select_finished(&slots, &request.pos_list, now);
         if selected.is_empty() || doc.regular_build_exchange_ships.len() + selected.len() > 256 {
             return Err(());
         }
         let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, doc);
-        let mut id = roster.owned_ids().iter().copied().max().unwrap_or(0);
+        let mut id = roster
+            .owned_ids()
+            .iter()
+            .chain(&doc.retired_ships)
+            .chain(&doc.ship_advancement_removed)
+            .copied()
+            .max()
+            .unwrap_or(0);
         let mut ships = Vec::new();
         for &index in &selected {
             let template_id = queue.as_ref().map_or(FALLBACK_BUILD_TEMPLATE, |queue| {
@@ -429,7 +441,7 @@ pub fn collect_builds_with_collection(
     let snapshot = ctx.snapshot?;
     let data = ctx.gamedata?;
     let mut known = ctx.player_state?.read(Some(commander.0), |doc| {
-        let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, doc);
+        let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, doc).with_ship_index();
         let mut groups: std::collections::BTreeSet<u32> = roster
             .owned_ids()
             .iter()

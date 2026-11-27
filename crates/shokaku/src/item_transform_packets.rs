@@ -227,6 +227,23 @@ pub fn use_item(ctx: &Ctx<'_>, commander: Commander, request: Cs15002) -> Option
         }
         let item = ctx.gamedata.ok_or(())?.item(request.id).ok_or(())?;
         let usage = item.usage.as_deref().ok_or(())?;
+        let cost = Cost {
+            kind: DropKind::Item,
+            id: request.id,
+            count: u64::from(request.count),
+        };
+        if usage == "usage_food" {
+            let amount = crate::gamedata::list_entry(item.usage_arg.as_ref().ok_or(())?, 0)
+                .and_then(Value::as_u64)
+                .ok_or(())? as u32;
+            let ledger = inventory
+                .spend(&doc.inventory.clone().unwrap_or_default(), &[cost])
+                .map_err(|_| ())?;
+            crate::backyard_ops::add_food(ctx, doc, amount.saturating_mul(request.count))
+                .ok_or(())?;
+            doc.inventory = Some(ledger);
+            return Ok(());
+        }
         let mut multiply_count = true;
         let selected = match usage {
             "usage_drop_appointed" => {
@@ -302,14 +319,7 @@ pub fn use_item(ctx: &Ctx<'_>, commander: Commander, request: Cs15002) -> Option
             });
         }
         let mut ledger = inventory
-            .spend(
-                &doc.inventory.clone().unwrap_or_default(),
-                &[Cost {
-                    kind: DropKind::Item,
-                    id: request.id,
-                    count: u64::from(request.count),
-                }],
-            )
+            .spend(&doc.inventory.clone().unwrap_or_default(), &[cost])
             .map_err(|_| ())?;
         ledger = inventory.grant(&ledger, &gains).map_err(|_| ())?;
         doc.inventory = Some(ledger);

@@ -144,6 +144,15 @@ pub fn operation(ctx: &Ctx<'_>, commander: Commander, req: Cs11202) -> Option<Sc
     })
 }
 
+fn operation_with_pushes(
+    ctx: &Ctx<'_>,
+    commander: Commander,
+    req: Cs11202,
+) -> Option<Reply<Sc11203>> {
+    crate::gm_event::operation(ctx, commander, &req)
+        .or_else(|| operation(ctx, commander, req).map(Reply::from))
+}
+
 fn edit_fleet(ctx: &Ctx<'_>, commander: Commander, req: Cs11204) -> Option<Sc11205> {
     let mut ship_ids = BTreeSet::new();
     let valid_groups = req.group_list.len() <= 6
@@ -498,7 +507,7 @@ fn record_progress(ctx: &Ctx<'_>, commander: Commander, req: Cs11216) -> Option<
 
 pub fn router(router: Router) -> Router {
     router
-        .authed::<Operation, _>(operation)
+        .authed_with_pushes::<Operation, _>(operation_with_pushes)
         .authed::<EditFleet, _>(edit_fleet)
         .authed_with_pushes::<Start, _>(start)
         .authed::<End, _>(end)

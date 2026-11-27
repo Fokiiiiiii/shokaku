@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod admin_http;
 mod frame_log;
 mod handlers;
 
@@ -9,7 +10,7 @@ use shokaku::{
     login::snapshot::Snapshot,
     login::{Lobby, LocalAccount, Region, SdkAccount},
     session::Session,
-    transport::{parse_listen_addresses, serve_many},
+    transport::{parse_listen_addresses, serve_many_with_pushes},
 };
 use std::env;
 use std::error::Error;
@@ -151,7 +152,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         )
         .into());
     }
-    let snapshot = env::var_os("SHOKAKU_LOGIN_SNAPSHOT")
+    let gm = env::var_os("SHOKAKU_GM").is_none_or(|value| value != "0");
+    let mut snapshot = env::var_os("SHOKAKU_LOGIN_SNAPSHOT")
         .map(|path| {
             let account_id = account_id.ok_or_else(|| {
                 io::Error::new(ErrorKind::InvalidInput, "snapshot requires a local account")
@@ -159,6 +161,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             Snapshot::load(path, region, account_id)
         })
         .transpose()?;
+    if let Some(snapshot) = &mut snapshot {
+        snapshot.set_gm(gm);
+    }
     if account.is_some() && snapshot.is_none() {
         return Err(io::Error::new(
             ErrorKind::InvalidInput,
@@ -235,12 +240,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                         commander_id: account_id,
                         ..Default::default()
                     };
-                    let mut file = std::fs::OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .open(path)?;
-                    serde_json::to_writer(&mut file, &doc)?;
-                    file.sync_all()?;
+                    shokaku::player::store::initialize(path, &doc)?;
                 }
                 let profile = shokaku::player::commander_lookup::AuthenticatedProfile {
                     account_id,
@@ -251,7 +251,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     path,
                     region,
                     profile,
-                    &std::collections::BTreeSet::from([1, 2]),
+                    &std::collections::BTreeSet::from([1, 2, 3]),
                 )
             }
         })
@@ -518,7 +518,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         region,
         relay,
         grant,
-        router: Arc::new(shokaku::routes::router()),
+        router: Arc::new(shokaku::routes::router_with_gm(gm)),
+        gm,
         gamedata,
         lobby,
         snapshot,
@@ -529,10 +530,20 @@ fn main() -> Result<(), Box<dyn Error>> {
         observe_packets,
         frame_log,
     };
-    serve_many(listeners, stop_rx, move |peer| {
+    let clients = Arc::new(admin_http::Clients::default());
+    let admin = admin_http::Server::start(handlers.clone(), account_id, Arc::clone(&clients))?;
+    let admin_enabled = admin.is_some();
+    serve_many_with_pushes(listeners, stop_rx, move |peer, writer| {
         let handlers = handlers.clone();
+        let client = admin_enabled.then(|| clients.register(peer, writer));
         let mut session = Session::new(peer);
-        move |frame| handlers.dispatch(&mut session, frame)
+        move |frame| {
+            let reply = handlers.dispatch(&mut session, frame);
+            if let Some(client) = &client {
+                client.set_account(session.authenticated);
+            }
+            reply
+        }
     })?;
     Ok(())
 }

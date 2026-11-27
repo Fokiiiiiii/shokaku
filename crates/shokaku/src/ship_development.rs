@@ -205,7 +205,8 @@ pub fn remould(
                 return Err(());
             }
         }
-        let costs = transform_costs(config)?;
+        let level = levels.get(&request.remould_id).copied().unwrap_or(0);
+        let costs = transform_costs(config, level)?;
         let ledger = base
             .spend(&doc.inventory.clone().unwrap_or_default(), &costs)
             .map_err(|_| ())?;
@@ -229,7 +230,7 @@ pub fn remould(
             doc.inventory = Some(ledger);
         }
         consume_materials(doc, &materials);
-        let next_level = levels.get(&request.remould_id).copied().unwrap_or(0) + 1;
+        let next_level = level + 1;
         for edited in &config.edit_trans {
             levels.remove(edited);
         }
@@ -417,7 +418,9 @@ fn development_ship(
     if let Some(bytes) = doc.ship_development.get(&id) {
         return Shipinfo::decode(bytes.as_slice()).ok();
     }
-    Shipinfo::decode(roster.ship_bytes(id)?.as_slice()).ok()
+    let bytes = roster.ship_bytes(id)?;
+    let normalized = crate::login::snapshot::normalize_snapshot_ship(&bytes)?;
+    Shipinfo::decode(normalized.as_slice()).ok()
 }
 
 fn save_development(
@@ -526,7 +529,7 @@ fn material_equipment_refunds(
     Ok(drops)
 }
 
-fn transform_costs(config: &TransformTemplate) -> Result<Vec<Cost>, ()> {
+fn transform_costs(config: &TransformTemplate, level: u32) -> Result<Vec<Cost>, ()> {
     let mut costs = Vec::new();
     if let Some(gold) = config.use_gold.filter(|count| *count > 0) {
         costs.push(Cost {
@@ -535,29 +538,19 @@ fn transform_costs(config: &TransformTemplate) -> Result<Vec<Cost>, ()> {
             count: u64::from(gold),
         });
     }
-    if let Some(Value::Object(items)) = &config.use_item {
-        for (_, pair) in items {
-            let id = pair
-                .get("1")
+    if let Some(items) = config
+        .use_item
+        .as_ref()
+        .and_then(|items| crate::gamedata::list_entry(items, level as usize))
+    {
+        for pair in crate::gamedata::list_entries(items).map_err(|_| ())? {
+            let id = crate::gamedata::list_entry(pair, 0)
                 .and_then(Value::as_u64)
                 .and_then(|v| u32::try_from(v).ok())
                 .ok_or(())?;
-            let count = pair.get("2").and_then(Value::as_u64).ok_or(())?;
-            costs.push(Cost {
-                kind: DropKind::Item,
-                id,
-                count,
-            });
-        }
-    } else if let Some(Value::Array(items)) = &config.use_item {
-        for pair in items {
-            let values = pair.as_array().ok_or(())?;
-            let id = values
-                .first()
+            let count = crate::gamedata::list_entry(pair, 1)
                 .and_then(Value::as_u64)
-                .and_then(|v| u32::try_from(v).ok())
                 .ok_or(())?;
-            let count = values.get(1).and_then(Value::as_u64).ok_or(())?;
             costs.push(Cost {
                 kind: DropKind::Item,
                 id,
@@ -569,12 +562,10 @@ fn transform_costs(config: &TransformTemplate) -> Result<Vec<Cost>, ()> {
 }
 
 fn transform_target(config: &TransformTemplate, current: u32) -> Option<u32> {
-    let Value::Object(rows) = config.ship_id.as_ref()? else {
-        return None;
-    };
-    rows.values().find_map(|pair| {
-        let source = pair.get("1")?.as_u64()?;
-        let target = pair.get("2")?.as_u64()?;
+    let rows = crate::gamedata::list_entries(config.ship_id.as_ref()?).ok()?;
+    rows.into_iter().find_map(|pair| {
+        let source = crate::gamedata::list_entry(pair, 0)?.as_u64()?;
+        let target = crate::gamedata::list_entry(pair, 1)?.as_u64()?;
         (source == u64::from(current))
             .then(|| u32::try_from(target).ok())
             .flatten()

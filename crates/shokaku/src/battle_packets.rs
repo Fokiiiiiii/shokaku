@@ -1,3 +1,4 @@
+use crate::inventory::{Cost, DropKind, Inventory, InventoryError, Ledger};
 use crate::proto::{
     Cs30018, Cs40001, Cs40003, Cs40007, QuickReward, Sc30019, Sc40002, Sc40004, Sc40008,
 };
@@ -16,8 +17,12 @@ pub struct BattlePacketState {
     pub quick_counts: std::collections::BTreeMap<u32, u32>,
     #[serde(default)]
     pub quick_periods: std::collections::BTreeMap<u32, u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scenario_started: Option<crate::chapter_packets::ScenarioBattle>,
 }
 
+const SYSTEM_DAILY: u32 = 2;
+const SYSTEM_DAILY_SUBMARINE: u32 = 11;
 const SERVER_DAY_OFFSET_SECONDS: u32 = 9 * 60 * 60;
 const DAILY_UNSPECIFIED_GOLD: u32 = 9;
 const DAILY_UNSPECIFIED_ITEM_COUNT: u32 = 1;
@@ -57,7 +62,7 @@ fn scenario_gold(score: u32, boss: bool) -> Vec<crate::proto::Dropinfo> {
 }
 
 fn unlock_quick_stage(state: &mut BattlePacketState, system: u32, stage: u32, score: u32) {
-    if system == 2 && score >= 4 {
+    if matches!(system, SYSTEM_DAILY | SYSTEM_DAILY_SUBMARINE) && score >= 4 {
         state.quick_stages.insert(stage);
     }
 }
@@ -87,24 +92,110 @@ pub fn battle_begin(
     commander: crate::router::Commander,
     request: Cs40001,
 ) -> Option<Sc40002> {
+    if request.system == crate::world_state::SYSTEM_WORLD {
+        let tutorial = ctx.player_state?.read(Some(commander.0), |doc| {
+            doc.world
+                .as_ref()
+                .filter(|world| world.map_id == crate::world_state::TUTORIAL_MAP)
+                .map(|world| world.tutorial_battle(request.data, &request.ship_id_list))
+        })?;
+        if let Some(valid) = tutorial {
+            return Some(Sc40002 {
+                result: u32::from(!valid),
+                key: Some(ctx.clock.unix_seconds() % 10_000),
+                drop_performance: Vec::new(),
+            });
+        }
+    }
     let valid = request.system != 1
         || ctx
             .player_state
             .and_then(|state| {
                 state.write(Some(commander.0), |doc| {
-                    Ok::<_, ()>(crate::chapter_packets::battle_fleet(
-                        doc,
-                        request.data,
-                        &request.ship_id_list,
-                    ))
+                    let snapshot = ctx.snapshot.ok_or(())?;
+                    let inventory = Inventory::from_login(
+                        snapshot.payload(11003).ok_or(())?,
+                        snapshot.payload(15001).ok_or(())?,
+                    )
+                    .ok_or(())?;
+                    let (battle, start, end) =
+                        scenario_oil(ctx, doc, request.data, &request.ship_id_list).ok_or(())?;
+                    let state = doc.battle_packets.get_or_insert_with(Default::default);
+                    if state.scenario_started != Some(battle) {
+                        let ledger = doc.inventory.clone().unwrap_or_default();
+                        if inventory.effective(&ledger).balance(DropKind::Resource, 2) < start + end
+                        {
+                            return Err(());
+                        }
+                        if start > 0 {
+                            doc.inventory =
+                                Some(spend_oil(&inventory, &ledger, start).map_err(|_| ())?);
+                        }
+                        state.scenario_started = Some(battle);
+                    }
+                    Ok::<_, ()>(())
                 })
             })
             .and_then(Result::ok)
-            .unwrap_or(false);
+            .is_some();
     Some(Sc40002 {
         result: u32::from(!valid),
         key: Some(ctx.clock.unix_seconds() % 10_000),
         drop_performance: Vec::new(),
+    })
+}
+
+fn spend_oil(inventory: &Inventory, ledger: &Ledger, oil: u64) -> Result<Ledger, InventoryError> {
+    if oil == 0 {
+        return Ok(ledger.clone());
+    }
+    inventory.spend(
+        ledger,
+        &[Cost {
+            kind: DropKind::Resource,
+            id: 2,
+            count: oil,
+        }],
+    )
+}
+
+fn scenario_oil(
+    ctx: &crate::router::Ctx<'_>,
+    doc: &crate::player::document::PlayerDocument,
+    enemy_id: u32,
+    ids: &[u32],
+) -> Option<(crate::chapter_packets::ScenarioBattle, u64, u64)> {
+    let config = ctx.gamedata?;
+    let roster = crate::login::roster::Roster::new(ctx.snapshot?, ctx.grant, doc);
+    crate::chapter_packets::battle_oil(doc, enemy_id, ids, config, |id| {
+        let cost = || {
+            let base = roster.ship_bytes(id)?;
+            let ship = shokaku_core::wire::WireMessage::parse(&base)?;
+            let template = u32::try_from(ship.last_varint(2)?).ok()?;
+            let level = doc
+                .academy
+                .as_ref()
+                .and_then(|academy| academy.ship_updates.get(&id))
+                .and_then(|bytes| crate::proto::Shipinfo::decode(bytes.as_slice()).ok())
+                .map(|ship| ship.level)
+                .or_else(|| u32::try_from(ship.last_varint(3)?).ok())?;
+            let template_data = config.ship_template(template)?;
+            let start = if config
+                .ship_statistics(template)
+                .is_some_and(|row| matches!(row.kind, Some(8 | 17 | 22)))
+            {
+                0
+            } else {
+                u64::from(template_data.oil_at_start.unwrap_or(0))
+            };
+            let end = u64::from(template_data.oil_at_end.unwrap_or(0));
+            let ratio = config
+                .ship_level(level)
+                .and_then(|row| row.fight_oil_ratio)
+                .unwrap_or(10_000);
+            Some((start, end * u64::from(ratio) / 10_000))
+        };
+        cost().unwrap_or_default()
     })
 }
 
@@ -113,10 +204,51 @@ pub fn battle_finish(
     commander: crate::router::Commander,
     request: Cs40003,
 ) -> Option<Sc40004> {
-    let mut valid = request.system != 1;
+    battle_finish_with_tasks(ctx, commander, request).map(|reply| reply.response)
+}
+
+pub(crate) fn battle_finish_with_tasks(
+    ctx: &crate::router::Ctx<'_>,
+    commander: crate::router::Commander,
+    request: Cs40003,
+) -> Option<crate::router::Reply<Sc40004>> {
+    if request.system == crate::world_state::SYSTEM_WORLD
+        && let Some(state) = ctx.player_state
+        && state.read(Some(commander.0), |doc| {
+            doc.world
+                .as_ref()
+                .is_some_and(|world| world.map_id == crate::world_state::TUTORIAL_MAP)
+        })?
+    {
+        let result = state.write(Some(commander.0), |doc| {
+            doc.world
+                .as_mut()
+                .and_then(|world| {
+                    world.settle_tutorial_battle(
+                        request.data,
+                        request.score.unwrap_or_default(),
+                        &request.statistics,
+                    )
+                })
+                .ok_or(())
+        })?;
+        return Some(
+            result
+                .unwrap_or(Sc40004 {
+                    result: 1,
+                    ..Default::default()
+                })
+                .into(),
+        );
+    }
+    let daily = matches!(request.system, SYSTEM_DAILY | SYSTEM_DAILY_SUBMARINE);
+    let won = request.score.unwrap_or_default() > 1;
+    let settles_daily = daily && won;
+    let mut valid = request.system != 1 && !settles_daily;
     let mut drops = Vec::new();
     let mut ship_exps = Vec::new();
     let mut mvp = 0;
+    let mut daily_task = None;
     if let Some(state) = ctx.player_state {
         let outcome = state.write(Some(commander.0), |doc| {
             if request.system == 1 {
@@ -128,17 +260,15 @@ pub fn battle_finish(
                 if !crate::chapter_packets::battle_fleet(doc, request.data, &ids) {
                     return Err(());
                 }
-                let rewards = scenario_gold(
-                    request.score.unwrap_or_default(),
-                    crate::chapter_packets::battle_is_boss(doc, request.data),
-                );
+                let boss = crate::chapter_packets::battle_is_boss(doc, request.data);
+                let mut rewards = scenario_gold(request.score.unwrap_or_default(), boss);
+                let chapter_id = crate::chapter_packets::active_chapter_id(doc);
                 let snapshot = ctx.snapshot.ok_or(())?;
                 let flagship = crate::chapter_packets::battle_flagship(doc, request.data);
                 let config = ctx.gamedata.ok_or(())?;
                 let base_exp = config
-                    .world_config("expedition_data_template", request.data)
-                    .and_then(|row| row.get("exp"))
-                    .and_then(|v| v.as_u64())
+                    .expedition(request.data)
+                    .and_then(|row| row.exp)
                     .unwrap_or(0) as u32;
                 mvp = request
                     .statistics
@@ -146,16 +276,23 @@ pub fn battle_finish(
                     .max_by_key(|stat| stat.damage_cause)
                     .map_or(0, |stat| stat.ship_id);
                 let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, doc);
+                let oil = if request.score.unwrap_or_default() > 1 {
+                    scenario_oil(ctx, doc, request.data, &ids).ok_or(())?.2
+                } else {
+                    0
+                };
                 let mut updated = Vec::new();
                 for stat in &request.statistics {
                     let bytes = roster.ship_bytes(stat.ship_id).ok_or(())?;
-                    let mut ship = doc
+                    let source = doc
                         .academy
                         .as_ref()
                         .and_then(|academy| academy.ship_updates.get(&stat.ship_id))
-                        .and_then(|bytes| crate::proto::Shipinfo::decode(bytes.as_slice()).ok())
-                        .or_else(|| crate::proto::Shipinfo::decode(bytes.as_slice()).ok())
+                        .cloned()
+                        .or_else(|| crate::login::snapshot::normalize_snapshot_ship(&bytes))
                         .ok_or(())?;
+                    let mut ship =
+                        crate::proto::Shipinfo::decode(source.as_slice()).map_err(|_| ())?;
                     let exp = scenario_ship_exp(
                         base_exp,
                         request.score.unwrap_or_default(),
@@ -170,7 +307,10 @@ pub fn battle_finish(
                         intimacy: 10_000,
                         energy: 0,
                     });
-                    updated.push(ship);
+                    let mut message = shokaku_core::wire::WireMessage::parse(&source).ok_or(())?;
+                    message.set_varint(3, u64::from(ship.level));
+                    message.set_varint(4, u64::from(ship.exp));
+                    updated.push((ship.id, message.encode()));
                 }
                 let inventory = crate::inventory::Inventory::from_login(
                     snapshot.payload(11003).ok_or(())?,
@@ -188,6 +328,7 @@ pub fn battle_finish(
                 let ledger = inventory
                     .grant(&doc.inventory.clone().unwrap_or_default(), &grants)
                     .map_err(|_| ())?;
+                let ledger = spend_oil(&inventory, &ledger, oil).map_err(|_| ())?;
                 valid = crate::chapter_packets::settle_battle(
                     doc,
                     request.data,
@@ -199,14 +340,24 @@ pub fn battle_finish(
                 }
                 doc.inventory = Some(ledger);
                 let academy = doc.academy.get_or_insert_with(Default::default);
-                for ship in updated {
-                    academy.ship_updates.insert(ship.id, ship.encode_to_vec());
+                for (id, bytes) in updated {
+                    academy.ship_updates.insert(id, bytes);
+                }
+                if boss
+                    && request.score.unwrap_or_default() > 1
+                    && let Some(chapter_id) = chapter_id
+                    && let Some(points) =
+                        crate::gm_event::award_points(doc, ctx.clock.unix_seconds(), chapter_id)
+                {
+                    rewards.push(points);
                 }
                 drops = rewards;
             }
-            if request.score.unwrap_or_default() > 1
-                && let Some(snapshot) = ctx.snapshot
-            {
+            let mut battle = doc.battle_packets.clone().unwrap_or_default();
+            if settles_daily {
+                drops = settle_daily_victory(ctx, doc, &mut battle, request.data).ok_or(())?;
+            }
+            if won && let Some(snapshot) = ctx.snapshot {
                 let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, doc);
                 let ids = request
                     .statistics
@@ -216,7 +367,9 @@ pub fn battle_finish(
                     .collect::<Vec<_>>();
                 crate::ship_phantom::record_victories(doc, ids);
             }
-            let mut battle = doc.battle_packets.clone().unwrap_or_default();
+            if request.system == 1 {
+                battle.scenario_started = None;
+            }
             unlock_quick_stage(
                 &mut battle,
                 request.system,
@@ -224,18 +377,24 @@ pub fn battle_finish(
                 request.score.unwrap_or_default(),
             );
             doc.battle_packets = Some(battle);
-            Ok::<_, ()>(())
+            let task = if won && (request.system == 1 || daily) {
+                crate::tasks::record_daily_battle_win(ctx, doc, daily)
+            } else {
+                None
+            };
+            Ok::<_, ()>(task)
         });
-        if request.system == 1 {
-            valid = matches!(outcome, Some(Ok(())));
+        if request.system == 1 || settles_daily {
+            valid = matches!(outcome, Some(Ok(_)));
             if !valid {
                 drops.clear();
                 ship_exps.clear();
                 mvp = 0;
             }
         }
+        daily_task = outcome.and_then(Result::ok).flatten();
     }
-    Some(Sc40004 {
+    let reply = crate::router::Reply::from(Sc40004 {
         result: u32::from(!valid),
         drop_info: drops,
         extra_drop_info: Vec::new(),
@@ -244,6 +403,10 @@ pub fn battle_finish(
         mvp,
         commander_exp: Vec::new(),
         hp_drop_info: Vec::new(),
+    });
+    Some(match daily_task {
+        Some(task) => task.with_pushes(reply),
+        None => reply,
     })
 }
 
@@ -313,10 +476,13 @@ fn lua_list(value: &serde_json::Value) -> Vec<&serde_json::Value> {
     Vec::new()
 }
 
-fn daily_rewards(row: &serde_json::Value, random: u32) -> Vec<crate::proto::Dropinfo> {
+fn daily_rewards_from_awards(
+    awards: Option<&serde_json::Value>,
+    random: u32,
+) -> Vec<crate::proto::Dropinfo> {
     let mut drops = Vec::new();
     let mut chances = Vec::new();
-    for entry in row.get("award_display").map(lua_list).unwrap_or_default() {
+    for entry in awards.map(lua_list).unwrap_or_default() {
         let values = lua_list(entry);
         let Some(kind) = values
             .first()
@@ -399,7 +565,7 @@ fn resolve_daily_rewards(
 ) -> Vec<crate::proto::Dropinfo> {
     let mut resolved = Vec::new();
     for drop in drops {
-        if drop.r#type != 2 || data.world_config("item_data_statistics", drop.id).is_some() {
+        if drop.r#type != 2 || data.item(drop.id).is_some() {
             resolved.push(drop);
             continue;
         }
@@ -423,8 +589,7 @@ fn resolve_daily_rewards(
                 let values = lua_list(entry);
                 let kind = values.first()?.as_u64()? as u32;
                 let id = values.get(1)?.as_u64()? as u32;
-                (kind == 2 && data.world_config("item_data_statistics", id).is_some())
-                    .then_some((kind, id))
+                (kind == 2 && data.item(id).is_some()).then_some((kind, id))
             })
             .collect();
         if !choices.is_empty() {
@@ -437,6 +602,130 @@ fn resolve_daily_rewards(
         }
     }
     resolved
+}
+
+fn daily_stage(
+    data: &crate::gamedata::GameData,
+    stage: u32,
+) -> Option<(u32, &serde_json::Value, u32)> {
+    data.world_configs("expedition_daily_template")
+        .find_map(|(id, row)| {
+            lua_list(row.get("expedition_and_lv_limit_list")?)
+                .into_iter()
+                .find_map(|entry| {
+                    let pair = lua_list(entry);
+                    if pair.first()?.as_u64()? == u64::from(stage) {
+                        Some((id, row, pair.get(1)?.as_u64()? as u32))
+                    } else {
+                        None
+                    }
+                })
+        })
+}
+
+fn daily_day(now: u32) -> u32 {
+    now.saturating_add(SERVER_DAY_OFFSET_SECONDS) / 86_400
+}
+
+fn daily_period(daily: &serde_json::Value, now: u32) -> u32 {
+    let today = daily_day(now);
+    if daily.get("limit_type").and_then(|v| v.as_u64()) == Some(2) {
+        ((today + 3) / 7 * 7 + 4) * 86_400 - SERVER_DAY_OFFSET_SECONDS
+    } else {
+        (today + 1) * 86_400 - SERVER_DAY_OFFSET_SECONDS
+    }
+}
+
+fn snapshot_daily_count(base: Option<&shokaku_core::wire::WireMessage>, daily_id: u32) -> u32 {
+    use shokaku_core::wire::{WireMessage, WireValue};
+    base.and_then(|message| {
+        message
+            .fields
+            .iter()
+            .filter(|field| field.tag == 1)
+            .find_map(|field| {
+                let WireValue::LengthDelimited(bytes) = &field.value else {
+                    return None;
+                };
+                let row = WireMessage::parse(bytes)?;
+                (row.varint(1)? == u64::from(daily_id)).then(|| row.varint(2).unwrap_or(0) as u32)
+            })
+    })
+    .unwrap_or(0)
+}
+
+fn daily_count(battle: &mut BattlePacketState, daily_id: u32, period: u32, base: u32) -> &mut u32 {
+    if battle.quick_periods.get(&daily_id) != Some(&period) {
+        let initial = if battle.quick_periods.insert(daily_id, period).is_some() {
+            0
+        } else {
+            base
+        };
+        battle.quick_counts.insert(daily_id, initial);
+    }
+    battle.quick_counts.entry(daily_id).or_default()
+}
+
+fn daily_reward_seed() -> u32 {
+    let mut entropy = [0; 4];
+    let _ = getrandom::fill(&mut entropy);
+    u32::from_le_bytes(entropy)
+}
+
+fn grant_daily_rewards(
+    ctx: &crate::router::Ctx<'_>,
+    ledger: &Ledger,
+    stage: u32,
+    seed: u32,
+) -> Option<(Vec<crate::proto::Dropinfo>, Ledger)> {
+    let data = ctx.gamedata?;
+    let row = data.expedition(stage)?;
+    let snapshot = ctx.snapshot?;
+    let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
+    let drops = resolve_daily_rewards(
+        data,
+        daily_rewards_from_awards(row.award_display.as_ref(), seed),
+        seed,
+    );
+    let grants = drops
+        .iter()
+        .map(|drop| crate::inventory::Drop {
+            kind: DropKind::from_lua(drop.r#type),
+            id: drop.id,
+            count: u64::from(drop.number),
+        })
+        .collect::<Vec<_>>();
+    Some((drops, inventory.grant(ledger, &grants).ok()?))
+}
+
+fn settle_daily_victory(
+    ctx: &crate::router::Ctx<'_>,
+    doc: &mut crate::player::document::PlayerDocument,
+    battle: &mut BattlePacketState,
+    stage: u32,
+) -> Option<Vec<crate::proto::Dropinfo>> {
+    let (daily_id, config, _) = daily_stage(ctx.gamedata?, stage)?;
+    let limit = config.get("limit_time")?.as_u64()? as u32;
+    let base = ctx
+        .snapshot?
+        .payload(13201)
+        .and_then(shokaku_core::wire::WireMessage::parse);
+    let period = daily_period(config, ctx.clock.unix_seconds());
+    let count = daily_count(
+        battle,
+        daily_id,
+        period,
+        snapshot_daily_count(base.as_ref(), daily_id),
+    );
+    let (drops, ledger) = grant_daily_rewards(
+        ctx,
+        &doc.inventory.clone().unwrap_or_default(),
+        stage,
+        daily_reward_seed(),
+    )?;
+    *count = (*count + 1).min(limit);
+    doc.inventory = Some(ledger);
+    Some(drops)
 }
 
 pub fn daily_quick_battle(
@@ -465,26 +754,10 @@ fn daily_quick_inner(
         return Some(fail());
     }
     let data = ctx.gamedata?;
-    let (daily_id, daily, min_level) =
-        data.world_configs("expedition_daily_template")
-            .find_map(|(id, row)| {
-                lua_list(row.get("expedition_and_lv_limit_list")?)
-                    .into_iter()
-                    .find_map(|entry| {
-                        let pair = lua_list(entry);
-                        if pair.first()?.as_u64()? == u64::from(request.id) {
-                            Some((id, row, pair.get(1)?.as_u64()? as u32))
-                        } else {
-                            None
-                        }
-                    })
-            })?;
+    let (daily_id, daily, min_level) = daily_stage(data, request.id)?;
     let limit = daily.get("limit_time")?.as_u64()? as u32;
-    let today = ctx
-        .clock
-        .unix_seconds()
-        .saturating_add(SERVER_DAY_OFFSET_SECONDS)
-        / 86_400;
+    let now = ctx.clock.unix_seconds();
+    let today = daily_day(now);
     let weekday = (today + 3) % 7 + 1;
     let open = daily.get("weekday").map(lua_list).is_some_and(|days| {
         days.is_empty()
@@ -496,16 +769,7 @@ fn daily_quick_inner(
     if !open || snapshot.authenticated_profile(commander.0)?.level < min_level {
         return Some(fail());
     }
-    let period = if daily.get("limit_type").and_then(|v| v.as_u64()) == Some(2) {
-        ((today + 3) / 7 * 7 + 4) * 86_400 - SERVER_DAY_OFFSET_SECONDS
-    } else {
-        (today + 1) * 86_400 - SERVER_DAY_OFFSET_SECONDS
-    };
-    let row = data.world_config("expedition_data_template", request.id)?;
-    let inventory = crate::inventory::Inventory::from_login(
-        snapshot.payload(11003)?,
-        snapshot.payload(15001)?,
-    )?;
+    let period = daily_period(daily, now);
     let base = snapshot
         .payload(13201)
         .and_then(shokaku_core::wire::WireMessage::parse);
@@ -515,59 +779,23 @@ fn daily_quick_inner(
                 && field.value == shokaku_core::wire::WireValue::Varint(u64::from(request.id))
         })
     });
-    let base_count = base
-        .as_ref()
-        .and_then(|message| {
-            message.fields.iter().find_map(|field| {
-                if field.tag != 1 {
-                    return None;
-                }
-                let shokaku_core::wire::WireValue::LengthDelimited(bytes) = &field.value else {
-                    return None;
-                };
-                let row = shokaku_core::wire::WireMessage::parse(bytes)?;
-                (row.varint(1)? == u64::from(daily_id)).then(|| row.varint(2).unwrap_or(0) as u32)
-            })
-        })
-        .unwrap_or(0);
-    let mut entropy = [0; 4];
-    let _ = getrandom::fill(&mut entropy);
-    let seed = u32::from_le_bytes(entropy);
+    let base_count = snapshot_daily_count(base.as_ref(), daily_id);
+    let seed = daily_reward_seed();
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let mut battle = doc.battle_packets.clone().unwrap_or_default();
         if !battle.quick_stages.contains(&request.id) && !base_unlocked {
             return Err(());
         }
-        if battle.quick_periods.get(&daily_id) != Some(&period) {
-            let initial = if battle.quick_periods.contains_key(&daily_id) {
-                0
-            } else {
-                base_count
-            };
-            battle.quick_counts.insert(daily_id, initial);
-            battle.quick_periods.insert(daily_id, period);
-        }
-        let count = battle.quick_counts.entry(daily_id).or_default();
+        let count = daily_count(&mut battle, daily_id, period, base_count);
         if request.cnt > limit.saturating_sub(*count) {
             return Err(());
         }
         let mut ledger = doc.inventory.clone().unwrap_or_default();
         let mut rewards = Vec::new();
         for index in 0..request.cnt {
-            let drops = resolve_daily_rewards(
-                data,
-                daily_rewards(row, seed.wrapping_add(index)),
-                seed.wrapping_add(index),
-            );
-            let grants = drops
-                .iter()
-                .map(|drop| crate::inventory::Drop {
-                    kind: crate::inventory::DropKind::from_lua(drop.r#type),
-                    id: drop.id,
-                    count: u64::from(drop.number),
-                })
-                .collect::<Vec<_>>();
-            ledger = inventory.grant(&ledger, &grants).map_err(|_| ())?;
+            let (drops, updated) =
+                grant_daily_rewards(ctx, &ledger, request.id, seed.wrapping_add(index)).ok_or(())?;
+            ledger = updated;
             rewards.push(QuickReward {
                 drop_list: drops,
                 extra_drop_list: Vec::new(),
@@ -590,6 +818,10 @@ fn daily_quick_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn daily_rewards(row: &serde_json::Value, random: u32) -> Vec<crate::proto::Dropinfo> {
+        daily_rewards_from_awards(row.get("award_display"), random)
+    }
 
     #[test]
     fn scenario_gold_matches_victory_and_boss_rewards() {

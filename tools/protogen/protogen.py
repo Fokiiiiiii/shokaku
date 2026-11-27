@@ -72,6 +72,12 @@ def parse(lua_root):
             base = props['owner']
             if base in descriptors:
                 descriptors[base]['fields'].append(props)
+        if path.name == 'p12_pb.lua' and 'GROUPINFO' in descriptors:
+            descriptors['FLEET_GROUPINFO'] = descriptors.pop('GROUPINFO')
+            for props in descriptors.values():
+                for field in props['fields']:
+                    if field.get('message_type') == 'GROUPINFO':
+                        field['message_type'] = 'FLEET_GROUPINFO'
         if path.name in ('p18_pb.lua', 'p61_pb.lua') and 'RANK_INFO' in descriptors:
             rank_name = 'RANK_INFO_' + path.stem.split('_')[0].upper()
             descriptors[rank_name] = descriptors.pop('RANK_INFO')

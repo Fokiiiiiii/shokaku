@@ -345,7 +345,7 @@ pub fn upgrade(ctx: &Ctx<'_>, commander: Commander, request: Cs14203) -> Option<
     let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
     let stats = spweapon_stats(ctx)?;
     let upgrades = rows_by_id(ctx, "spweapon_upgrade")?;
-    let items = rows_by_id(ctx, "item_data_statistics")?;
+    let data = ctx.gamedata?;
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let mut state = initial_state(ctx, doc).ok_or(())?;
         let mut target = weapon(&state, request.spweapon_id, request.ship_id).ok_or(())?;
@@ -353,12 +353,13 @@ pub fn upgrade(ctx: &Ctx<'_>, commander: Commander, request: Cs14203) -> Option<
         let mut fed = 0u32;
         let mut item_counts = BTreeMap::<u32, u32>::new();
         for id in &request.item_id_list {
-            let item = items.get(id).ok_or(())?;
-            if item.get("usage").and_then(Value::as_str) != Some("usage_spweapon") {
+            let item = data.item(*id).ok_or(())?;
+            if item.usage.as_deref() != Some("usage_spweapon") {
                 return Err(());
             }
             let points = item
-                .get("usage_arg")
+                .usage_arg
+                .as_ref()
                 .and_then(Value::as_array)
                 .and_then(|a| a.first())
                 .and_then(Value::as_u64)

@@ -157,6 +157,8 @@ pub struct PlayerDocument {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub main_profile: Option<crate::main_profile::MainProfileState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gm: Option<crate::gm::GmProgress>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guide_progress: Option<crate::guide_progress::GuideProgress>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mailbox: Option<crate::mail_lists::Mailbox>,
@@ -395,6 +397,8 @@ pub struct PlayerDocument {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity_permanent: Option<crate::activity_permanent::PermanentState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gm_event: Option<crate::gm_event::EventState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub regular_build_exchange_count: Option<u32>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub regular_build_exchange_ships: BTreeMap<u32, Vec<u8>>,
@@ -625,6 +629,7 @@ impl Default for PlayerDocument {
             tutorial: None,
             main_tutorial: None,
             main_profile: None,
+            gm: None,
             guide_progress: None,
             mailbox: None,
             mail_storage_level: None,
@@ -759,6 +764,7 @@ impl Default for PlayerDocument {
             game_room_month: None,
             game_room_coin_week: None,
             activity_permanent: None,
+            gm_event: None,
             regular_build_exchange_count: None,
             regular_build_exchange_ships: BTreeMap::new(),
             ship_build_queue: None,

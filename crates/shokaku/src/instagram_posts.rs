@@ -1,12 +1,12 @@
 use crate::{
-    gamedata::{read_optional, value_entries_from},
+    gamedata::{Catalog, list_entries, value_entries_from},
     proto,
 };
 use serde_json::Value;
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     io,
-    path::Path,
 };
 
 const INITIAL_GOOD: u32 = 0;
@@ -23,16 +23,14 @@ pub(crate) struct PostConfig {
 }
 
 impl PostConfig {
-    pub(crate) fn load(dir: &Path) -> io::Result<Self> {
+    pub(crate) fn load(source: &Catalog<'_>) -> io::Result<Self> {
         Ok(Self {
-            posts: read_optional(dir.join("activity_ins_template.json"))?.unwrap_or_default(),
-            npcs: read_optional(dir.join("activity_ins_npc_template.json"))?.unwrap_or_default(),
-            language: read_optional(dir.join("activity_ins_language.json"))?.unwrap_or_default(),
-            chats: read_optional(dir.join("activity_ins_chat_group.json"))?.unwrap_or_default(),
-            chat_language: read_optional(dir.join("activity_ins_chat_language.json"))?
-                .unwrap_or_default(),
-            red_packets: read_optional(dir.join("activity_ins_redpackage.json"))?
-                .unwrap_or_default(),
+            posts: source.values("activity_ins_template")?,
+            npcs: source.values("activity_ins_npc_template")?,
+            language: source.named_rows("activity_ins_language")?,
+            chats: source.values("activity_ins_chat_group")?,
+            chat_language: source.values("activity_ins_chat_language")?,
+            red_packets: source.values("activity_ins_redpackage")?,
         })
     }
 
@@ -50,29 +48,30 @@ impl PostConfig {
         let mut drops = Vec::new();
         if value_u32(line.get("type")?) == Some(4) {
             let packet_id = line.get("param").and_then(value_u32)?;
-            let content = self
-                .red_packets
-                .get(&packet_id)?
-                .get("content")?
-                .as_array()?;
-            for drop in content {
-                let values = drop.as_array()?;
-                let [kind, id, count] = values.as_slice() else {
+            let content = list_entries(self.red_packets.get(&packet_id)?.get("content")?).ok()?;
+            let drop = |values: &[&Value]| {
+                let [kind, id, count] = values else {
                     return None;
                 };
-                drops.push([value_u32(kind)?, value_u32(id)?, value_u32(count)?]);
+                Some([value_u32(kind)?, value_u32(id)?, value_u32(count)?])
+            };
+            if let Some(value) = drop(&content) {
+                drops.push(value);
+            } else {
+                for row in content {
+                    drops.push(drop(&list_entries(row).ok()?)?);
+                }
             }
         }
         Some(drops)
     }
 
-    fn text(&self, key: &str) -> String {
+    fn text(&self, key: &str) -> &str {
         self.language
             .get(key)
             .and_then(|v| v.get("value"))
             .and_then(Value::as_str)
             .unwrap_or_default()
-            .to_owned()
     }
 
     pub(crate) fn npc(&self, id: u32, anchor: u32, fallback: u32) -> Option<proto::InsNpc> {
@@ -80,14 +79,18 @@ impl PostConfig {
         Some(proto::InsNpc {
             id,
             time: timestamp(row, "time_persist", anchor).unwrap_or(fallback),
-            text: self.text(string(row, "message_persist")),
+            text: match self.text(string(row, "message_persist")) {
+                "" => "コメント本文は配信されていません。".to_owned(),
+                text => text.to_owned(),
+            },
             npc_reply: ids(row, "npc_reply_persist"),
         })
     }
 
     pub(crate) fn reply_id(&self, post_id: u32, discuss: u32, index: u32) -> Option<u32> {
-        let key = string(self.posts.get(&post_id)?, "message_persist").strip_prefix("ins_")?;
-        let reply_key = format!("op_reply_{key}_{discuss}_{index}");
+        let key = post_key(post_id, self.posts.get(&post_id)?);
+        let suffix = key.strip_prefix("ins_")?;
+        let reply_key = format!("op_reply_{suffix}_{discuss}_{index}");
         self.npcs
             .iter()
             .find_map(|(&id, row)| (string(row, "message_persist") == reply_key).then_some(id))
@@ -105,14 +108,17 @@ impl PostConfig {
                     return None;
                 }
                 let time = timestamp(row, "time_persist", anchor).unwrap_or(published);
-                let key = string(row, "message_persist");
-                if !self.language.contains_key(key) {
+                let key = post_key(id, row);
+                let key = key.as_ref();
+                if !self.language.contains_key(key)
+                    && !(key.is_empty() && row.get("type").and_then(value_u32) == Some(2))
+                {
                     return None;
                 }
                 let mut groups: BTreeMap<u32, BTreeMap<u32, String>> = BTreeMap::new();
                 if let Some(suffix) = key.strip_prefix("ins_") {
                     let prefix = format!("ins_op_{suffix}_");
-                    for (key, value) in self.language.range(prefix.clone()..) {
+                    for (key, _) in self.language.range(prefix.clone()..) {
                         let Some(rest) = key.strip_prefix(&prefix) else {
                             break;
                         };
@@ -126,11 +132,11 @@ impl PostConfig {
                         {
                             groups.entry(group).or_default().insert(
                                 index,
-                                value
-                                    .get("value")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or_default()
-                                    .to_owned(),
+                                match self.text(key) {
+                                    "" if index == 1 => "いいですね！".to_owned(),
+                                    "" => "また聞かせてください！".to_owned(),
+                                    text => text.to_owned(),
+                                },
                             );
                         }
                     }
@@ -166,7 +172,10 @@ impl PostConfig {
                 Some(proto::InsMessage {
                     id,
                     time,
-                    text: self.text(key),
+                    text: match self.text(key) {
+                        "" if !key.is_empty() => "投稿本文は配信されていません。".to_owned(),
+                        text => text.to_owned(),
+                    },
                     picture: Some(string(row, "picture_persist").to_owned()),
                     player_discuss,
                     npc_discuss,
@@ -179,6 +188,18 @@ impl PostConfig {
             })
             .collect();
         proto::Sc11706 { ins_message_list }
+    }
+}
+
+fn post_key(id: u32, row: &Value) -> Cow<'_, str> {
+    let key = string(row, "message_persist");
+    if key.is_empty()
+        && row.get("type").and_then(value_u32) == Some(1)
+        && row.get("is_active").and_then(value_u32) == Some(1)
+    {
+        Cow::Owned(format!("ins_{id}"))
+    } else {
+        Cow::Borrowed(key)
     }
 }
 
@@ -262,6 +283,51 @@ mod tests {
         assert_eq!(post.npc_discuss[0].text, "hello");
         assert_eq!(post.npc_reply[0].text, "reply text");
         assert_eq!((post.good, post.is_good, post.is_read), (0, 0, 0));
+    }
+
+    #[test]
+    fn scheduled_character_post_uses_language_keys_when_persist_key_is_empty() {
+        let date = json!([[2019, 10, 31], [21, 0, 0]]);
+        let config = PostConfig {
+            posts: BTreeMap::from([(
+                42,
+                json!({"time":date, "type":1, "is_active":1, "message_persist":""}),
+            )]),
+            npcs: BTreeMap::from([(7, json!({"message_persist":"op_reply_42_1_1"}))]),
+            language: BTreeMap::from([
+                ("ins_42".into(), json!({"value":"scheduled post"})),
+                ("ins_op_42_1_1".into(), json!({"value":"comment option"})),
+            ]),
+            ..Default::default()
+        };
+        let response = config.range(&[42], 1_572_523_200, JP_ANCHOR);
+        let post = &response.ins_message_list[0];
+        assert_eq!(post.text, "scheduled post");
+        assert_eq!(post.player_discuss[0].text_list, ["comment option"]);
+        assert_eq!(config.reply_id(42, 1, 1), Some(7));
+    }
+
+    #[test]
+    fn scheduled_japanese_post_supplies_text_for_empty_catalog_values() {
+        let config = PostConfig {
+            posts: BTreeMap::from([(
+                683,
+                json!({"time":[[2026, 11, 26], [21, 30, 0]], "type":1, "is_active":1, "message_persist":""}),
+            )]),
+            language: BTreeMap::from([
+                ("ins_683".into(), json!({"value":""})),
+                ("ins_op_683_1_1".into(), json!({"value":""})),
+                ("ins_op_683_1_2".into(), json!({"value":""})),
+            ]),
+            ..Default::default()
+        };
+        let response = config.range(&[683], 1_800_000_000, JP_ANCHOR);
+        let post = &response.ins_message_list[0];
+        assert!(!post.text.is_empty());
+        let choices = &post.player_discuss[0].text_list;
+        assert_eq!(choices.len(), 2);
+        assert!(choices.iter().all(|choice| !choice.is_empty()));
+        assert_ne!(choices[0], choices[1]);
     }
 
     #[test]

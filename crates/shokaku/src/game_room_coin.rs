@@ -56,9 +56,9 @@ fn apply(
 
 fn prices(value: &serde_json::Value) -> Option<Vec<(u32, u64)>> {
     let mut result = Vec::new();
-    for pair in value.as_object()?.values() {
-        let threshold = u32::try_from(pair.get("1")?.as_u64()?).ok()?;
-        let price = pair.get("2")?.as_u64()?;
+    for pair in crate::gamedata::list_entries(value).ok()? {
+        let threshold = u32::try_from(crate::gamedata::list_entry(pair, 0)?.as_u64()?).ok()?;
+        let price = crate::gamedata::list_entry(pair, 1)?.as_u64()?;
         if price == 0 {
             return None;
         }

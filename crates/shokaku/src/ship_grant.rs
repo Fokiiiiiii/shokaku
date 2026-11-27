@@ -168,7 +168,7 @@ pub struct GrantFrames {
 }
 
 pub fn build(data: &GameData, config: &GrantConfig) -> Result<GrantPlan, GrantError> {
-    build_selected(data, config, None)
+    build_selected(data, config, None, false)
 }
 
 pub fn build_one(
@@ -176,13 +176,22 @@ pub fn build_one(
     config: &GrantConfig,
     template_id: u32,
 ) -> Result<GrantPlan, GrantError> {
-    build_selected(data, config, Some(template_id))
+    build_selected(data, config, Some(template_id), false)
+}
+
+pub(crate) fn build_base(
+    data: &GameData,
+    config: &GrantConfig,
+    template_id: Option<u32>,
+) -> Result<GrantPlan, GrantError> {
+    build_selected(data, config, template_id, true)
 }
 
 fn build_selected(
     data: &GameData,
     config: &GrantConfig,
     template_id: Option<u32>,
+    base: bool,
 ) -> Result<GrantPlan, GrantError> {
     if config.dock.batch_ships == 0 {
         return Err(GrantError::Config("batch_ships must be positive".into()));
@@ -241,7 +250,13 @@ fn build_selected(
             .templates_of_group(group)
             .into_iter()
             .filter(|t| template_id.is_none_or(|id| t.id == id))
-            .max_by_key(|t| (t.star.unwrap_or(0), t.id))
+            .max_by_key(|t| {
+                if base {
+                    (0, u32::MAX - t.id)
+                } else {
+                    (t.star.unwrap_or(0), t.id)
+                }
+            })
             .ok_or_else(|| GrantError::Group(group, "template missing".into()))?;
         let stat = data.ship_statistics(template.id).ok_or_else(|| {
             GrantError::Template(template.id, format!("statistics missing for group {group}"))

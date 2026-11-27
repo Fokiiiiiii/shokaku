@@ -4,7 +4,7 @@ use prost::Message;
 
 use crate::inventory::{Cost, DropKind, Inventory};
 use crate::packet::Packet;
-use crate::proto::{Cs14006, Sc11003, Sc14001, Sc14007};
+use crate::proto::{Cs14006, Sc14001, Sc14007};
 use crate::router::{Commander, Ctx};
 
 pub struct Compose;
@@ -17,7 +17,7 @@ impl Packet for Compose {
 
 pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs14006) -> Option<Sc14007> {
     let snapshot = ctx.snapshot?;
-    let player = Sc11003::decode(snapshot.payload(11003)?).ok()?;
+    let capacity = snapshot.equipment_capacity()?;
     let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
     let mut base = BTreeMap::<u32, u32>::new();
     for item in Sc14001::decode(snapshot.payload(14001)?).ok()?.equip_list {
@@ -51,7 +51,7 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs14006) -> Option<Sc
         let mut counts = base.clone();
         counts.extend(state.counts.iter().map(|(&id, &count)| (id, count)));
         let total: u64 = counts.values().map(|&count| u64::from(count)).sum();
-        if total + u64::from(request.num) > u64::from(player.equip_bag_max) {
+        if total + u64::from(request.num) > u64::from(capacity) {
             return Err(());
         }
         let mut costs = Vec::new();

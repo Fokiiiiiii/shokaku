@@ -19,7 +19,12 @@ pub enum StoreError<E> {
 pub struct Store<D> {
     path: PathBuf,
     permissions: fs::Permissions,
-    document: Mutex<D>,
+    document: Mutex<StoredDocument<D>>,
+}
+
+struct StoredDocument<D> {
+    value: D,
+    persisted: Option<Vec<u8>>,
 }
 
 impl<D: Serialize + DeserializeOwned + Clone> Store<D> {
@@ -27,7 +32,10 @@ impl<D: Serialize + DeserializeOwned + Clone> Store<D> {
         Self {
             path: path.as_ref().to_path_buf(),
             permissions,
-            document: Mutex::new(document),
+            document: Mutex::new(StoredDocument {
+                value: document,
+                persisted: None,
+            }),
         }
     }
 
@@ -36,7 +44,7 @@ impl<D: Serialize + DeserializeOwned + Clone> Store<D> {
             .document
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        f(&document)
+        f(&document.value)
     }
 
     pub fn write<R, E>(&self, f: impl FnOnce(&mut D) -> Result<R, E>) -> Result<R, StoreError<E>> {
@@ -44,22 +52,31 @@ impl<D: Serialize + DeserializeOwned + Clone> Store<D> {
             .document
             .lock()
             .map_err(|_| StoreError::Persist(io::Error::other("store lock poisoned")))?;
-        let mut updated = document.clone();
+        let mut updated = document.value.clone();
         let result = f(&mut updated).map_err(StoreError::Rejected)?;
-        persist(&self.path, &self.permissions, &updated).map_err(StoreError::Persist)?;
-        *document = updated;
+        let bytes = serde_json::to_vec(&updated).map_err(|error| {
+            StoreError::Persist(io::Error::new(io::ErrorKind::InvalidData, error))
+        })?;
+        if document.persisted.as_ref() != Some(&bytes) {
+            persist(&self.path, Some(&self.permissions), &bytes).map_err(StoreError::Persist)?;
+            document.persisted = Some(bytes);
+        }
+        document.value = updated;
         Ok(result)
     }
 }
 
-fn persist<D: Serialize>(
-    path: &Path,
-    permissions: &fs::Permissions,
-    document: &D,
-) -> io::Result<()> {
-    static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
+pub fn initialize(path: &Path, document: &impl Serialize) -> io::Result<()> {
     let bytes = serde_json::to_vec(document)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    match persist(path, None, &bytes) {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        result => result,
+    }
+}
+
+fn persist(path: &Path, permissions: Option<&fs::Permissions>, bytes: &[u8]) -> io::Result<()> {
+    static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
     if bytes.len() > MAX_STATE_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -91,14 +108,21 @@ fn persist<D: Serialize>(
             }
             Err(error) => return Err(error),
         };
-        let result = file
-            .set_permissions(permissions.clone())
-            .and_then(|()| file.write_all(&bytes))
+        let result = permissions
+            .map_or(Ok(()), |permissions| {
+                file.set_permissions(permissions.clone())
+            })
+            .and_then(|()| file.write_all(bytes))
             .and_then(|()| file.sync_all());
         drop(file);
         if let Err(error) = result {
             let _ = fs::remove_file(&temp_path);
             return Err(error);
+        }
+        if permissions.is_none() {
+            let result = fs::hard_link(&temp_path, path);
+            let _ = fs::remove_file(&temp_path);
+            return result;
         }
         if let Err(error) = fs::rename(&temp_path, path) {
             let _ = fs::remove_file(&temp_path);
@@ -118,6 +142,20 @@ fn persist<D: Serialize>(
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[test]
+    fn initial_state_is_published_only_after_a_complete_write() {
+        let dir = std::env::temp_dir().join(format!("shokaku-store-init-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("state");
+        assert!(initialize(&path, &"x".repeat(MAX_STATE_BYTES)).is_err());
+        assert!(!path.exists());
+        initialize(&path, &"first").unwrap();
+        initialize(&path, &"second").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), br#""first""#);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn writes_are_atomic_on_rejection_failure_and_size_limit() {

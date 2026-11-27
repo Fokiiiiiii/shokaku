@@ -71,8 +71,7 @@ fn build_candidate(data: &GameData, pool_id: u32, seed: u32) -> Option<u32> {
             if group.handbook_type == Some(2) || data.is_meta(id * 10 + 1) {
                 return None;
             }
-            let row = data.world_config("ship_data_group", group.id)?;
-            let text = row.get("description")?.to_string();
+            let text = group.description.as_ref()?.to_string();
             let matches_pool = text.contains(pool_name);
             (matches_pool && data.ship_template(id * 10 + 1).is_some()).then_some(id * 10 + 1)
         })
@@ -98,6 +97,23 @@ pub fn build(
     ctx: &Ctx<'_>,
     commander: crate::router::Commander,
     request: proto::Cs12002,
+) -> Option<proto::Sc12003> {
+    queue_build(ctx, commander, request, false)
+}
+
+pub(crate) fn build_activity(
+    ctx: &Ctx<'_>,
+    commander: crate::router::Commander,
+    request: proto::Cs12002,
+) -> Option<proto::Sc12003> {
+    queue_build(ctx, commander, request, true)
+}
+
+fn queue_build(
+    ctx: &Ctx<'_>,
+    commander: crate::router::Commander,
+    request: proto::Cs12002,
+    limited: bool,
 ) -> Option<proto::Sc12003> {
     let mut response = proto::Sc12003 {
         result: 1,
@@ -131,6 +147,14 @@ pub fn build(
         .map(|message| message.worklist_list)
         .unwrap_or_default();
     let result = state.write(Some(commander.0), |doc| {
+        if limited {
+            let event = doc
+                .gm_event
+                .as_mut()
+                .filter(|event| event.open(now))
+                .ok_or(())?;
+            event.builds += request.count;
+        }
         let mut queue = doc.ship_build_queue.clone().unwrap_or_else(|| BuildQueue {
             entries: snapshot_builds
                 .iter()
@@ -168,7 +192,11 @@ pub fn build(
             .unwrap_or(0) as u32;
         for index in 0..request.count {
             let seed = now.wrapping_add(commander.0).wrapping_add(index);
-            let template_id = build_candidate(data, request.id, seed).ok_or(())?;
+            let template_id = if limited && seed.wrapping_mul(2654435761) % 100 < 10 {
+                [9600171, 9600191][seed as usize % 2]
+            } else {
+                build_candidate(data, if limited { 3 } else { request.id }, seed).ok_or(())?
+            };
             let mut finishes = queue
                 .entries
                 .iter()
@@ -280,8 +308,8 @@ pub fn retire(
         result: 1,
         ship_id_list: Vec::new(),
     };
-    let (Some(data), Some(snapshot), Some(state), Some(base)) =
-        (ctx.gamedata, ctx.snapshot, ctx.player_state, inventory(ctx))
+    let (Some(state), Some(snapshot), Some(_), Some(base)) =
+        (ctx.player_state, ctx.snapshot, ctx.gamedata, inventory(ctx))
     else {
         return Some(response);
     };
@@ -290,108 +318,102 @@ pub fn retire(
     if ids.is_empty() || unique.len() != ids.len() || ids.contains(&0) {
         return Some(response);
     }
-    let owned = state.read(Some(commander.0), |doc| {
-        crate::login::roster::Roster::new(snapshot, ctx.grant, doc)
-            .owned_ids()
-            .clone()
-    })?;
-    if ids.iter().any(|id| !owned.contains(id)) {
-        return Some(response);
-    }
-    let templates = state.read(Some(commander.0), |doc| {
-        ids.iter()
-            .map(|id| {
-                crate::login::roster::Roster::new(snapshot, ctx.grant, doc)
-                    .ship(*id)
-                    .map(|ship| (*id, ship.template_id, ship.effective_locked))
-            })
-            .collect::<Option<Vec<_>>>()
-    })??;
-    if templates
-        .iter()
-        .any(|(_, tid, locked)| *locked || data.is_blueprint(*tid / 10) || data.is_meta(*tid))
-    {
-        return Some(response);
-    }
-    let ship_records = state.read(Some(commander.0), |doc| {
-        let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, doc);
-        ids.iter()
-            .map(|id| {
-                roster
-                    .ship_bytes(*id)
-                    .and_then(|bytes| proto::Shipinfo::decode(bytes.as_slice()).ok())
-            })
-            .collect::<Option<Vec<_>>>()
-    })??;
-    let drops = templates
-        .iter()
-        .flat_map(|(_, tid, _)| retirement_drops(data, *tid))
-        .collect::<Vec<_>>();
-    let equipment_base = proto::Sc14001::decode(snapshot.payload(14001)?).ok()?;
-    let mut equipment_counts = equipment_base
-        .equip_list
-        .into_iter()
-        .map(|item| (item.id, item.count))
-        .collect::<std::collections::BTreeMap<_, _>>();
-    let mut returned_equipment = std::collections::BTreeMap::<u32, u32>::new();
-    let mut returned_weapons = Vec::new();
-    for ship in &ship_records {
-        for item in &ship.equip_info_list {
-            if item.id != 0 {
-                let count = returned_equipment.entry(item.id).or_default();
-                *count = count.checked_add(1)?;
-            }
-        }
-        if let Some(weapon) = &ship.spweapon {
-            returned_weapons.push(weapon.clone());
-        }
-    }
+    let equipment = proto::Sc14001::decode(snapshot.payload(14001)?).ok()?;
     let result = state.write(Some(commander.0), |doc| {
-        let next = base
-            .grant(&doc.inventory.clone().unwrap_or_default(), &drops)
-            .map_err(|_| ())?;
-        doc.inventory = Some(next);
-        let equipment = doc
-            .equipment
-            .get_or_insert_with(crate::equipment_upgrade::EquipmentState::default);
-        for (&id, &count) in &equipment.counts {
-            equipment_counts.insert(id, count);
-        }
-        for (id, count) in &returned_equipment {
-            let next = equipment_counts
-                .get(id)
-                .copied()
-                .unwrap_or_default()
-                .checked_add(*count)
-                .ok_or(())?;
-            equipment.counts.insert(*id, next);
-        }
-        if !equipment.valid() {
-            return Err(());
-        }
-        if !returned_weapons.is_empty() {
-            let weapons = doc
-                .spweapons
-                .get_or_insert_with(crate::spweapon::SpWeaponState::default);
-            for weapon in &returned_weapons {
-                weapons.owners.remove(&weapon.id);
-                weapons.weapons.insert(weapon.id, weapon.encode_to_vec());
-            }
-            if !weapons.valid() {
-                return Err(());
-            }
-        }
-        doc.retired_ships.extend(ids.iter().copied());
-        if doc.retired_ships.len() > 65_536 {
-            return Err(());
-        }
-        Ok::<_, ()>(())
+        retire_ships(ctx, doc, &ids, equipment, Some(&base))
     })?;
     if result.is_ok() {
         response.result = 0;
         response.ship_id_list = ids;
     }
     Some(response)
+}
+
+pub(crate) fn retire_ships(
+    ctx: &Ctx<'_>,
+    doc: &mut crate::player::document::PlayerDocument,
+    ids: &[u32],
+    equipment_base: proto::Sc14001,
+    rewards: Option<&inventory::Inventory>,
+) -> Result<(), ()> {
+    let snapshot = ctx.snapshot.ok_or(())?;
+    let data = ctx.gamedata.ok_or(())?;
+    let mut equipment_counts = equipment_base
+        .equip_list
+        .into_iter()
+        .map(|item| (item.id, item.count))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, doc);
+    let mut drops = Vec::new();
+    let mut returned_equipment = std::collections::BTreeMap::<u32, u32>::new();
+    let mut returned_skins = Vec::new();
+    let mut has_spweapon = doc.spweapons.is_some();
+    for &id in ids {
+        let ship = roster.ship(id).ok_or(())?;
+        if rewards.is_some() {
+            if ship.effective_locked
+                || data.is_blueprint(ship.template_id / 10)
+                || data.is_meta(ship.template_id)
+            {
+                return Err(());
+            }
+            drops.extend(retirement_drops(data, ship.template_id));
+        }
+        let slots =
+            crate::ship_equipment_build_quick::effective_slots(&roster, doc, id).ok_or(())?;
+        for item in slots.into_values() {
+            if item.id != 0 {
+                *returned_equipment.entry(item.id).or_default() += 1;
+            }
+            if item.skin_id != 0 {
+                returned_skins.push(item.skin_id);
+            }
+        }
+        if !has_spweapon {
+            has_spweapon = roster
+                .ship_bytes(id)
+                .and_then(|bytes| crate::wire::WireMessage::parse(&bytes))
+                .is_some_and(|ship| ship.length_delimited(23).is_some());
+        }
+    }
+    if let Some(base) = rewards {
+        let next = base
+            .grant(&doc.inventory.clone().unwrap_or_default(), &drops)
+            .map_err(|_| ())?;
+        doc.inventory = Some(next);
+    }
+    let equipment = doc
+        .equipment
+        .get_or_insert_with(crate::equipment_upgrade::EquipmentState::default);
+    for (&id, &count) in &equipment.counts {
+        equipment_counts.insert(id, count);
+    }
+    for (id, count) in &returned_equipment {
+        let next = equipment_counts
+            .get(id)
+            .copied()
+            .unwrap_or_default()
+            .checked_add(*count)
+            .ok_or(())?;
+        equipment.counts.insert(*id, next);
+    }
+    if !equipment.valid() {
+        return Err(());
+    }
+    for skin_id in returned_skins {
+        crate::ship_dockyard::adjust_equip_skin(doc, skin_id, 1).ok_or(())?;
+    }
+    if has_spweapon {
+        crate::spweapon::return_ships_to_bag(ctx, doc, ids).ok_or(())?;
+    }
+    for id in ids {
+        doc.regular_build_exchange_ships.remove(id);
+    }
+    doc.retired_ships.extend(ids.iter().copied());
+    if doc.retired_ships.len() > 65_536 {
+        return Err(());
+    }
+    Ok::<_, ()>(())
 }
 
 #[cfg(test)]

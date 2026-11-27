@@ -4,6 +4,44 @@ use std::collections::BTreeSet;
 pub const REQUEST_PACKET_ID: u16 = 18001;
 pub const RESPONSE_PACKET_ID: u16 = 18002;
 pub const MAX_REPLACE_RIVAL_COUNT: u32 = 5;
+const ACTIVITY_ID: u32 = 7;
+const ACTIVITY_TYPE: u64 = 7;
+const SEASON_SECONDS: u32 = 14 * 86_400;
+
+pub(crate) fn project_activity(
+    payload: &[u8],
+    now: u32,
+    region: crate::login::Region,
+    data: &crate::gamedata::GameData,
+) -> Option<Vec<u8>> {
+    if data
+        .activity_template(ACTIVITY_ID)
+        .and_then(|row| row["type"].as_u64())
+        != Some(ACTIVITY_TYPE)
+    {
+        return Some(payload.to_vec());
+    }
+    let reference = crate::login::monday_reference(region);
+    let start = reference + now.saturating_sub(reference) / SEASON_SECONDS * SEASON_SECONDS;
+    let mut activities = crate::proto::Sc11200::decode(payload).ok()?;
+    let activity = match activities
+        .activity_list
+        .iter_mut()
+        .find(|row| row.id == ACTIVITY_ID)
+    {
+        Some(activity) => activity,
+        None => {
+            activities.activity_list.push(crate::proto::Activityinfo {
+                id: ACTIVITY_ID,
+                ..Default::default()
+            });
+            activities.activity_list.last_mut()?
+        }
+    };
+    activity.data1 = Some(start);
+    activity.stop_time = start + SEASON_SECONDS - 1;
+    Some(activities.encode_to_vec())
+}
 
 #[derive(Clone, PartialEq, Message)]
 struct Request {

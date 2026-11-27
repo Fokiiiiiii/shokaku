@@ -92,7 +92,34 @@ pub fn project_snapshot(bytes: &[u8]) -> Option<Vec<u8>> {
     Some(snapshot.encode_to_vec())
 }
 
-fn read_snapshot(ctx: &Ctx<'_>, doc: &PlayerDocument) -> Option<proto::Sc19001> {
+pub(crate) fn add_starter_furniture(dorm: &mut proto::Sc19001, data: &crate::gamedata::GameData) {
+    for id in data.starter_furniture() {
+        if !dorm.furniture_id_list.iter().any(|row| row.id == id) {
+            dorm.furniture_id_list.push(proto::Furnitureinfo {
+                id,
+                count: 1,
+                get_time: None,
+            });
+        }
+    }
+}
+
+pub(crate) fn add_food(ctx: &Ctx<'_>, doc: &mut PlayerDocument, food: u32) -> Option<()> {
+    let mut dorm = read_snapshot(ctx, doc)?;
+    let capacity = ctx
+        .gamedata?
+        .backyard_config("dorm_data_template", dorm.lv)?
+        .get("capacity")?
+        .as_u64()? as u32;
+    dorm.food = dorm
+        .food
+        .saturating_add(food)
+        .min(capacity + dorm.food_max_increase);
+    save_snapshot(doc, &dorm);
+    Some(())
+}
+
+pub(crate) fn read_snapshot(ctx: &Ctx<'_>, doc: &PlayerDocument) -> Option<proto::Sc19001> {
     if let Some(state) = &doc.backyard {
         if !state.valid() {
             return None;

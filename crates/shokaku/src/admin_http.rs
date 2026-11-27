@@ -1,0 +1,507 @@
+use crate::handlers::Handlers;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use shokaku::{
+    admin::{self, Action, Collection, Error, Filter},
+    login::Region,
+    proto::Sc11101,
+    protocol::{Frame, encode_frame},
+    router::{Commander, Reply},
+};
+use std::{
+    collections::BTreeMap,
+    env,
+    io::{self, BufRead, BufReader, Read, Write},
+    net::{Shutdown, SocketAddr, TcpListener, TcpStream},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicU32, Ordering},
+        mpsc::{self, RecvTimeoutError},
+    },
+    thread::{self, JoinHandle},
+    time::Duration,
+};
+
+const LIST_QUERY: &str = "?id=101&q=名前&offset=0&limit=20";
+const COLLECTIONS: [(&str, Collection); 6] = [
+    ("ships", Collection::Ships),
+    ("skins", Collection::Skins),
+    ("items", Collection::Items),
+    ("equipment", Collection::Equipment),
+    ("chapters", Collection::Chapters),
+    ("events", Collection::Events),
+];
+const ROUTES: [(&str, &str); 6] = [
+    ("GET", "/api"),
+    ("GET", "/api/server"),
+    ("GET", "/api/account"),
+    ("GET", "/api/search"),
+    ("POST", "/api/command"),
+    ("POST", "/api/actions"),
+];
+
+fn index() -> Value {
+    let mut endpoints: Vec<_> = ROUTES.iter().map(|(method, path)| {
+        let examples = match *path {
+            "/api/search" => json!([{"kind": "ships", "q": "モロトフ", "limit": 20}, {"kind": "chapters", "id": 101}]),
+            "/api/command" => json!([{"text": "/ship add モロトフ"}, {"text": "/help"}, {"text": "/world reset"}]),
+            "/api/actions" => json!([
+                {"action": "add_resource", "target": "資金", "count": 1000},
+                {"action": "add_item", "target": 20001, "count": 5},
+                {"action": "add_ship", "target": "モロトフ"},
+                {"action": "add_skin", "target": 702131},
+                {"action": "add_equipment", "target": 34000, "count": 1},
+                {"action": "max_ship", "target": "モロトフ"},
+                {"action": "set_level", "level": 100},
+                {"action": "clear_chapter", "target": "1-1", "through": "1-4"},
+                {"action": "open_event", "target": 51601, "days": 7},
+                {"action": "close_event", "target": 51601},
+                {"action": "kick"},
+                {"action": "reset_world"},
+                {"action": "set_count", "kind": "item", "id": 20001, "count": 3},
+                {"action": "set_count", "kind": "resource", "id": 1, "count": 500},
+                {"action": "set_count", "kind": "equipment", "id": 34000, "count": 2},
+                {"action": "delete_item", "id": 20001},
+                {"action": "delete_ship", "id": 1234}
+            ]),
+            _ => json!([]),
+        };
+        json!({"method": method, "path": path, "examples": examples})
+    }).collect();
+    endpoints.extend(COLLECTIONS.iter().map(
+        |(kind, _)| json!({"method": "GET", "path": format!("/api/{kind}"), "examples": [LIST_QUERY]}),
+    ));
+    let kinds: Vec<_> = COLLECTIONS.iter().map(|(name, _)| *name).collect();
+    json!({"endpoints": endpoints, "search_kinds": kinds, "default_limit": 50, "max_limit": 500})
+}
+
+pub(crate) struct Client {
+    peer: SocketAddr,
+    writer: Arc<Mutex<TcpStream>>,
+    account_id: AtomicU32,
+}
+
+impl Client {
+    pub(crate) fn set_account(&self, account: Option<u32>) {
+        self.account_id
+            .store(account.unwrap_or(0), Ordering::Relaxed);
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Clients(Mutex<Vec<Weak<Client>>>);
+
+impl Clients {
+    pub(crate) fn register(&self, peer: SocketAddr, writer: Arc<Mutex<TcpStream>>) -> Arc<Client> {
+        let client = Arc::new(Client {
+            peer,
+            writer,
+            account_id: AtomicU32::new(0),
+        });
+        let mut entries = self.0.lock().unwrap();
+        entries.retain(|client| client.strong_count() > 0);
+        entries.push(Arc::downgrade(&client));
+        client
+    }
+
+    fn active(&self) -> Vec<Arc<Client>> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(Weak::upgrade)
+            .collect()
+    }
+}
+
+pub(crate) struct Server {
+    stop: mpsc::Sender<()>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Server {
+    pub(crate) fn start(
+        handlers: Handlers,
+        account: Option<u32>,
+        clients: Arc<Clients>,
+    ) -> io::Result<Option<Self>> {
+        let (address, is_default) = match env::var("SHOKAKU_ADMIN_API") {
+            Ok(value) if value == "off" => return Ok(None),
+            Ok(value) => (value, false),
+            Err(env::VarError::NotPresent) => ("127.0.0.1:18081".into(), true),
+            Err(error) => return Err(io::Error::new(io::ErrorKind::InvalidInput, error)),
+        };
+        let address: SocketAddr = address.parse().map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidInput, "invalid SHOKAKU_ADMIN_API")
+        })?;
+        let listener = match TcpListener::bind(address) {
+            Ok(listener) => listener,
+            Err(error) if is_default && error.kind() == io::ErrorKind::AddrInUse => {
+                eprintln!("admin API could not listen on {address}: {error}");
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
+        listener.set_nonblocking(true)?;
+        eprintln!("admin API listening on {}", listener.local_addr()?);
+        let (stop, rx) = mpsc::channel();
+        let worker = thread::Builder::new()
+            .name("admin-api".into())
+            .spawn(move || {
+                let api = Api {
+                    handlers,
+                    account: account.map(Commander),
+                    clients,
+                };
+                while matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            let _ = api.serve(&mut stream);
+                        }
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                            if !matches!(
+                                rx.recv_timeout(Duration::from_millis(25)),
+                                Err(RecvTimeoutError::Timeout)
+                            ) {
+                                break;
+                            }
+                        }
+                        Err(error) => {
+                            eprintln!("admin API listener failed: {error}");
+                            break;
+                        }
+                    }
+                }
+            })?;
+        Ok(Some(Self {
+            stop,
+            worker: Some(worker),
+        }))
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.stop.send(());
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+struct Api {
+    handlers: Handlers,
+    account: Option<Commander>,
+    clients: Arc<Clients>,
+}
+
+impl Api {
+    fn serve(&self, stream: &mut TcpStream) -> io::Result<()> {
+        let timeout = Some(Duration::from_secs(3));
+        stream.set_read_timeout(timeout)?;
+        stream.set_write_timeout(timeout)?;
+        let mut allow = None;
+        let response = Request::read(BufReader::new(&mut *stream)).and_then(|request| {
+            allow = allowed_method(&request.path);
+            self.route(&request)
+        });
+        let (status, body) = match response {
+            Ok(body) => (200, body),
+            Err(error) => (error.status, json!({"error": error.message})),
+        };
+        let reason = match status {
+            200 => "OK",
+            400 => "Bad Request",
+            404 => "Not Found",
+            405 => "Method Not Allowed",
+            409 => "Conflict",
+            413 => "Content Too Large",
+            503 => "Service Unavailable",
+            _ => "Internal Server Error",
+        };
+        let body = serde_json::to_vec(&body)?;
+        write!(
+            stream,
+            "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n",
+            body.len()
+        )?;
+        if status == 405
+            && let Some(method) = allow
+        {
+            write!(stream, "Allow: {method}\r\n")?;
+        }
+        stream.write_all(b"\r\n")?;
+        stream.write_all(&body)
+    }
+
+    fn route(&self, request: &Request) -> Result<Value, Error> {
+        if request.path == "/api" && request.method == "GET" {
+            return Ok(index());
+        }
+        if request.path == "/api/server" && request.method == "GET" {
+            let region = match self.handlers.region {
+                Region::Jp => "JP",
+                Region::En => "EN",
+                Region::Cn => "CN",
+                Region::Kr => "KR",
+                Region::Tw => "TW",
+            };
+            let clients = self.clients.active();
+            let connected = clients
+                .iter()
+                .filter(|client| client.account_id.load(Ordering::Relaxed) != 0)
+                .count();
+            return Ok(json!({
+                "version": env!("CARGO_PKG_VERSION"), "region": region,
+                "connections": clients.len(), "connected_clients": connected
+            }));
+        }
+
+        let kind = request.path.strip_prefix("/api/").and_then(collection);
+        let method =
+            allowed_method(&request.path).ok_or_else(|| Error::new(404, "unknown endpoint"))?;
+        if request.method != method {
+            return Err(Error::new(405, format!("use {method} for this endpoint")));
+        }
+
+        if request.path == "/api/search" {
+            let kind = request
+                .query
+                .get("kind")
+                .and_then(|kind| collection(kind))
+                .ok_or_else(|| Error::new(400, "unknown or missing search kind"))?;
+            let filter = request.filter()?;
+            return self
+                .handlers
+                .with_context(None, |ctx| admin::search(ctx, kind, &filter));
+        }
+
+        let commander = self
+            .account
+            .ok_or_else(|| Error::new(503, "no account is configured"))?;
+        self.handlers
+            .with_context(Some(commander.0), |ctx| match request.path.as_str() {
+                "/api/account" => admin::account(ctx, commander),
+                "/api/command" => {
+                    #[derive(serde::Deserialize)]
+                    struct Command {
+                        text: String,
+                    }
+                    let command: Command = request.json()?;
+                    self.finish(
+                        commander,
+                        admin::command(ctx, commander, &command.text),
+                        shokaku::admin::gm_unavailable(ctx),
+                    )
+                }
+                "/api/actions" => {
+                    let action: Action = request.json()?;
+                    self.finish(
+                        commander,
+                        admin::action(ctx, commander, action)?,
+                        shokaku::admin::gm_unavailable(ctx),
+                    )
+                }
+                _ => admin::owned(
+                    ctx,
+                    commander,
+                    kind.ok_or_else(|| Error::new(404, "unknown endpoint"))?,
+                    &request.filter()?,
+                ),
+            })
+    }
+
+    fn finish(
+        &self,
+        commander: Commander,
+        reply: Reply<Sc11101>,
+        unavailable: &str,
+    ) -> Result<Value, Error> {
+        let message = reply.response.msg.unwrap_or_default();
+        if reply.response.result != 0 {
+            let status = if message == unavailable { 503 } else { 400 };
+            return Err(Error::new(status, message));
+        }
+        let mut bytes = Vec::new();
+        for push in &reply.pushes {
+            bytes.extend(
+                encode_frame(push.packet_id, 0, &push.payload)
+                    .ok_or_else(|| Error::new(500, "game push exceeds the frame size"))?,
+            );
+        }
+        let kick = reply.pushes.iter().any(|push| push.packet_id == 10999);
+        let mut delivered = 0;
+        if !bytes.is_empty() {
+            for client in self.clients.active() {
+                let Ok(mut writer) = client.writer.lock() else {
+                    continue;
+                };
+                if client.account_id.load(Ordering::Relaxed) != commander.0 {
+                    continue;
+                }
+                if writer
+                    .set_write_timeout(Some(Duration::from_secs(3)))
+                    .is_ok()
+                    && writer.write_all(&bytes).is_ok()
+                {
+                    delivered += 1;
+                    if let Some(log) = &self.handlers.frame_log {
+                        for push in &reply.pushes {
+                            log.record(
+                                "out",
+                                client.peer,
+                                &Frame {
+                                    marker: 0,
+                                    packet_index: 0,
+                                    packet_id: push.packet_id,
+                                    payload: push.payload.clone(),
+                                },
+                            );
+                        }
+                    }
+                } else {
+                    let _ = writer.shutdown(Shutdown::Both);
+                }
+                let _ = writer.set_write_timeout(None);
+                if kick {
+                    client.set_account(None);
+                    let _ = writer.shutdown(Shutdown::Both);
+                }
+            }
+        }
+        Ok(
+            json!({"result": reply.response.result, "message": message, "clients_notified": delivered}),
+        )
+    }
+}
+
+fn allowed_method(path: &str) -> Option<&'static str> {
+    ROUTES
+        .iter()
+        .find(|(_, candidate)| *candidate == path)
+        .map(|(method, _)| *method)
+        .or_else(|| {
+            path.strip_prefix("/api/")
+                .and_then(collection)
+                .map(|_| "GET")
+        })
+}
+
+fn collection(kind: &str) -> Option<Collection> {
+    COLLECTIONS
+        .iter()
+        .find(|(name, _)| *name == kind)
+        .map(|(_, collection)| *collection)
+}
+
+struct Request {
+    method: String,
+    path: String,
+    query: BTreeMap<String, String>,
+    body: Vec<u8>,
+}
+
+impl Request {
+    fn read(mut reader: impl BufRead) -> Result<Self, Error> {
+        let invalid = || Error::new(400, "invalid HTTP request");
+        let mut line = String::new();
+        let mut header = (&mut reader).take(16_384);
+        header.read_line(&mut line).map_err(|_| invalid())?;
+        let parts: Vec<_> = line.split_whitespace().collect();
+        let [method, target, "HTTP/1.1"] = parts.as_slice() else {
+            return Err(invalid());
+        };
+        let method = method.to_string();
+        let (path, query) = target.split_once('?').unwrap_or((target, ""));
+        let path = path.to_string();
+        let query = query
+            .split('&')
+            .filter(|pair| !pair.is_empty())
+            .map(|pair| {
+                let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+                Ok((
+                    decode_query(key).ok_or_else(invalid)?,
+                    decode_query(value).ok_or_else(invalid)?,
+                ))
+            })
+            .collect::<Result<_, Error>>()?;
+        let mut length = None;
+        loop {
+            line.clear();
+            if header.read_line(&mut line).map_err(|_| invalid())? == 0 {
+                return Err(invalid());
+            }
+            if line == "\r\n" {
+                break;
+            }
+            let (key, value) = line.split_once(':').ok_or_else(invalid)?;
+            if key.eq_ignore_ascii_case("transfer-encoding") {
+                return Err(Error::new(400, "use Content-Length"));
+            }
+            if key.eq_ignore_ascii_case("content-length") {
+                let value: usize = value.trim().parse().map_err(|_| invalid())?;
+                if length.replace(value).is_some() {
+                    return Err(invalid());
+                }
+            }
+        }
+        let length = length.unwrap_or(0);
+        if length > 65_536 {
+            return Err(Error::new(413, "request body is too large"));
+        }
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).map_err(|_| invalid())?;
+        Ok(Self {
+            method,
+            path,
+            query,
+            body,
+        })
+    }
+
+    fn json<T: DeserializeOwned>(&self) -> Result<T, Error> {
+        serde_json::from_slice(&self.body)
+            .map_err(|error| Error::new(400, format!("invalid JSON: {error}")))
+    }
+
+    fn filter(&self) -> Result<Filter<'_>, Error> {
+        fn number<T: std::str::FromStr>(
+            query: &BTreeMap<String, String>,
+            key: &str,
+        ) -> Result<Option<T>, Error> {
+            query
+                .get(key)
+                .map(|value| {
+                    value
+                        .parse()
+                        .map_err(|_| Error::new(400, format!("invalid {key}")))
+                })
+                .transpose()
+        }
+        Ok(Filter {
+            id: number(&self.query, "id")?,
+            query: self.query.get("q").map_or("", String::as_str),
+            offset: number(&self.query, "offset")?.unwrap_or(0),
+            limit: number::<usize>(&self.query, "limit")?
+                .unwrap_or(50)
+                .min(500),
+        })
+    }
+}
+
+fn decode_query(value: &str) -> Option<String> {
+    let mut bytes = value.bytes();
+    let mut decoded = Vec::new();
+    while let Some(byte) = bytes.next() {
+        decoded.push(match byte {
+            b'+' => b' ',
+            b'%' => {
+                let digit = |byte: u8| (byte as char).to_digit(16).map(|digit| digit as u8);
+                digit(bytes.next()?)? * 16 + digit(bytes.next()?)?
+            }
+            other => other,
+        });
+    }
+    String::from_utf8(decoded).ok()
+}
