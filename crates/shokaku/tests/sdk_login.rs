@@ -383,7 +383,7 @@ fn new_sdk_join(address: std::net::SocketAddr, expected: u32) -> TcpStream {
 #[test]
 fn sdk_new_account_creation_persists_across_restart() {
     let dir = std::env::temp_dir().join(format!("shokaku-create-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = support::fresh_dir(&dir).unwrap();
     let path = dir.join("player.json");
     let mut child = command("127.0.0.1:0");
     child
@@ -560,7 +560,7 @@ fn new_account_sync(gamedata: Option<std::ffi::OsString>) {
         std::process::id(),
         gamedata.is_some()
     ));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = support::fresh_dir(&dir).unwrap();
     let path = dir.join("player.json");
     let mut child = command("127.0.0.1:0");
     child
@@ -617,6 +617,30 @@ fn new_account_sync(gamedata: Option<std::ffi::OsString>) {
 #[test]
 fn sdk_new_account_sync_without_gamedata() {
     new_account_sync(None);
+}
+
+#[test]
+fn fresh_test_directory_preserves_existing_state() {
+    use std::fs;
+
+    let dir = std::env::temp_dir().join(format!("shokaku-dir-collision-{}", std::process::id()));
+    let root = support::fresh_dir(&dir).unwrap();
+    let previous = root.join("state");
+    fs::create_dir(&previous).unwrap();
+    fs::write(previous.join("player.json"), "previous run").unwrap();
+
+    let next = support::fresh_dir(&previous).unwrap();
+
+    assert_ne!(previous, next);
+    assert_eq!(fs::read_dir(&next).unwrap().count(), 0);
+    assert_eq!(
+        fs::read_to_string(previous.join("player.json")).unwrap(),
+        "previous run"
+    );
+    fs::remove_file(previous.join("player.json")).unwrap();
+    fs::remove_dir(previous).unwrap();
+    fs::remove_dir(next).unwrap();
+    fs::remove_dir(root).unwrap();
 }
 
 #[test]

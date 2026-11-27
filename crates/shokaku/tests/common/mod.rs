@@ -332,7 +332,7 @@ pub fn gamedata_dir() -> PathBuf {
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
-    fs::create_dir(&path).unwrap();
+    let path = support::fresh_dir(&path).unwrap();
     for (file, contents) in [
         ("gameset.json", "{}"),
         ("ship_data_statistics.json", "{}"),
