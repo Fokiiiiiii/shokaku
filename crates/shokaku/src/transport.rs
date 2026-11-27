@@ -1,6 +1,7 @@
 use crate::protocol::{Frame, read_frame};
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -8,6 +9,8 @@ use std::time::{Duration, Instant};
 
 const FRAME_TIMEOUT: Duration = Duration::from_secs(30);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(180);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(3);
+const KICK_TIMEOUT: Duration = Duration::from_millis(50);
 
 const MAX_CONNECTIONS: usize = 64;
 const ACCEPT_INTERVAL: Duration = Duration::from_millis(25);
@@ -15,6 +18,75 @@ const ACCEPT_INTERVAL: Duration = Duration::from_millis(25);
 struct Connection {
     socket: TcpStream,
     worker: JoinHandle<()>,
+}
+
+pub struct GameWriter {
+    stream: TcpStream,
+    lock: Mutex<()>,
+    kicked: AtomicBool,
+}
+
+impl GameWriter {
+    fn new(stream: TcpStream) -> Self {
+        Self {
+            stream,
+            lock: Mutex::new(()),
+            kicked: AtomicBool::new(false),
+        }
+    }
+
+    pub fn send(&self, bytes: &[u8]) -> io::Result<()> {
+        let _guard = self
+            .lock
+            .lock()
+            .map_err(|_| io::Error::other("game writer poisoned"))?;
+        if self.kicked.load(Ordering::Relaxed) {
+            return Err(ErrorKind::NotConnected.into());
+        }
+        let result = self.write(bytes, WRITE_TIMEOUT);
+        if result.is_err() {
+            let _ = self.stream.shutdown(Shutdown::Both);
+        }
+        result
+    }
+
+    pub fn kick(&self, bytes: &[u8]) -> bool {
+        self.kicked.store(true, Ordering::Relaxed);
+        let delivered = self
+            .lock
+            .try_lock()
+            .is_ok_and(|_guard| self.write(bytes, KICK_TIMEOUT).is_ok());
+        let _ = self.stream.shutdown(Shutdown::Both);
+        delivered
+    }
+
+    fn write(&self, bytes: &[u8], timeout: Duration) -> io::Result<()> {
+        let mut stream = &self.stream;
+        write_until(bytes, Instant::now() + timeout, |bytes, remaining| {
+            stream.set_write_timeout(Some(remaining.max(Duration::from_millis(1))))?;
+            stream.write(bytes)
+        })
+    }
+}
+
+fn write_until(
+    mut bytes: &[u8],
+    deadline: Instant,
+    mut write: impl FnMut(&[u8], Duration) -> io::Result<usize>,
+) -> io::Result<()> {
+    while !bytes.is_empty() {
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| io::Error::new(ErrorKind::TimedOut, "game write deadline exceeded"))?;
+        match write(bytes, remaining) {
+            Ok(0) => return Err(ErrorKind::WriteZero.into()),
+            Ok(written) => bytes = &bytes[written..],
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
 pub fn serve<H: FnMut(Frame) -> Option<Vec<u8>> + Send + 'static>(
@@ -33,13 +105,14 @@ pub fn serve_many<H>(
 where
     H: FnMut(Frame) -> Option<Vec<u8>> + Send + 'static,
 {
-    serve_many_with_pushes(listeners, stop, move |peer, _| handle(peer))
+    serve_many_with_pushes(listeners, stop, None, move |peer, _| handle(peer))
 }
 
 pub fn serve_many_with_pushes<H>(
     listeners: Vec<TcpListener>,
     stop: Receiver<()>,
-    handle: impl Fn(SocketAddr, Arc<Mutex<TcpStream>>) -> H + Send + Sync + 'static,
+    order: Option<Arc<Mutex<()>>>,
+    handle: impl Fn(SocketAddr, Arc<GameWriter>) -> H + Send + Sync + 'static,
 ) -> io::Result<()>
 where
     H: FnMut(Frame) -> Option<Vec<u8>> + Send + 'static,
@@ -62,10 +135,16 @@ where
                     Ok((stream, peer)) if connections.len() < MAX_CONNECTIONS => {
                         stream.set_nonblocking(false)?;
                         let socket = stream.try_clone()?;
-                        let writer = Arc::new(Mutex::new(stream.try_clone()?));
+                        let writer = Arc::new(GameWriter::new(stream.try_clone()?));
+                        let order = order.clone();
                         let handle = Arc::clone(&handle);
                         let worker = thread::Builder::new().spawn(move || {
-                            let _ = receive(stream, &writer, handle(peer, Arc::clone(&writer)));
+                            let _ = receive(
+                                stream,
+                                &writer,
+                                order.as_deref(),
+                                handle(peer, Arc::clone(&writer)),
+                            );
                         })?;
                         connections.push(Connection { socket, worker });
                         accepted = true;
@@ -148,7 +227,8 @@ impl Read for DeadlineReader<'_> {
 
 fn receive(
     mut stream: TcpStream,
-    writer: &Mutex<TcpStream>,
+    writer: &GameWriter,
+    order: Option<&Mutex<()>>,
     mut handle: impl FnMut(Frame) -> Option<Vec<u8>>,
 ) -> io::Result<()> {
     loop {
@@ -161,11 +241,15 @@ fn receive(
         let Some(frame) = read_frame(&mut reader)? else {
             break;
         };
-        let mut writer = writer
-            .lock()
-            .map_err(|_| io::Error::other("game writer poisoned"))?;
+        let _turn = order
+            .map(Mutex::lock)
+            .transpose()
+            .map_err(|_| io::Error::other("game operations poisoned"))?;
+        if writer.kicked.load(Ordering::Relaxed) {
+            break;
+        }
         if let Some(reply) = handle(frame) {
-            writer.write_all(&reply)?;
+            writer.send(&reply)?;
         }
     }
     Ok(())
@@ -174,6 +258,37 @@ fn receive(
 #[cfg(test)]
 mod deadline_tests {
     use super::*;
+
+    fn socket_pair() -> (TcpStream, GameWriter) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let (server, _) = listener.accept().unwrap();
+        (client, GameWriter::new(server))
+    }
+
+    #[test]
+    fn kick_closes_the_socket_while_the_writer_is_locked() {
+        let (mut client, writer) = socket_pair();
+        let _busy = writer.lock.lock().unwrap();
+        assert!(!writer.kick(&[1]));
+        assert_eq!(client.read(&mut [0]).unwrap(), 0);
+    }
+
+    #[test]
+    fn partial_game_writes_do_not_extend_the_send_deadline() {
+        let deadline = Instant::now() + Duration::from_millis(50);
+        let error = write_until(&[1, 2], deadline, |bytes, remaining| {
+            assert_eq!(bytes, [1, 2]);
+            thread::sleep(remaining + Duration::from_millis(10));
+            Ok(1)
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::TimedOut);
+    }
+
     #[test]
     fn stalled_frame_times_out_without_affecting_other_connections() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -226,7 +341,7 @@ mod deadline_tests {
             result => panic!("expected rejected connection, got {result:?}"),
         }
         stop_tx.send(()).unwrap();
-        worker.join().unwrap();
         drop(clients);
+        worker.join().unwrap();
     }
 }

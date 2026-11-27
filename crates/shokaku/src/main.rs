@@ -530,6 +530,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         lobby,
         snapshot,
         created_snapshot: Arc::new(Default::default()),
+        level_snapshot: Arc::default(),
         gateway,
         player_state,
         version_check,
@@ -540,7 +541,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let clients = Arc::new(admin_http::Clients::default());
     let admin = admin_http::Server::start(handlers.clone(), account_id, Arc::clone(&clients))?;
     let admin_enabled = admin.is_some();
-    serve_many_with_pushes(listeners, stop_rx, move |peer, writer| {
+    let order = admin_enabled.then(|| Arc::clone(&clients.order));
+    serve_many_with_pushes(listeners, stop_rx, order, move |peer, writer| {
         let handlers = handlers.clone();
         let client = admin_enabled.then(|| clients.register(peer, writer));
         let mut session = Session::new(peer);

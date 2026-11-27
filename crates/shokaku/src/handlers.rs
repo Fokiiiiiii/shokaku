@@ -12,7 +12,10 @@ use shokaku::{
     router::{Ctx, Router, SystemClock},
     session::Session,
 };
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
+
+#[derive(Default)]
+pub(crate) struct LevelSnapshot(Mutex<Option<(u32, Arc<Snapshot>)>>);
 
 #[derive(Clone)]
 pub(crate) struct Handlers {
@@ -25,6 +28,7 @@ pub(crate) struct Handlers {
     pub(crate) lobby: Arc<Lobby>,
     pub(crate) snapshot: Arc<Option<Snapshot>>,
     pub(crate) created_snapshot: Arc<OnceLock<(u32, Option<Snapshot>)>>,
+    pub(crate) level_snapshot: Arc<LevelSnapshot>,
     pub(crate) gateway: Arc<Option<Gateway>>,
     pub(crate) player_state: Arc<Option<PlayerState>>,
     pub(crate) version_check: Arc<Option<VersionCheckSettings>>,
@@ -75,9 +79,17 @@ impl Handlers {
                 .as_ref()
                 .as_ref()?
                 .read(authenticated, |doc| doc.gm.as_ref()?.commander_level)??;
-            snapshot.with_commander_level(level)
+            let mut cached = self.level_snapshot.0.lock().unwrap();
+            if let Some((previous, projected)) = &*cached
+                && *previous == level
+            {
+                return Some(Arc::clone(projected));
+            }
+            let projected = Arc::new(snapshot.with_commander_level(level)?);
+            *cached = Some((level, Arc::clone(&projected)));
+            Some(projected)
         });
-        let snapshot = level_snapshot.as_ref().or(snapshot);
+        let snapshot = level_snapshot.as_deref().or(snapshot);
         let ctx = Ctx {
             grant: self.grant.as_ref().as_ref(),
             player_state: self.player_state.as_ref().as_ref(),
@@ -325,6 +337,7 @@ mod tests {
             lobby: Arc::new(Lobby::new(Region::Jp, peer, None).unwrap()),
             snapshot: Arc::default(),
             created_snapshot: Arc::default(),
+            level_snapshot: Arc::default(),
             gateway: Arc::default(),
             player_state: Arc::new(Some(state)),
             version_check: Arc::default(),
@@ -361,6 +374,33 @@ mod tests {
         });
         handlers.with_context(None, |ctx| assert!(ctx.snapshot.is_none()));
         handlers.with_context(Some(id + 1), |ctx| assert!(ctx.snapshot.is_none()));
+        let set_level = |level| {
+            let saved = handlers
+                .player_state
+                .as_ref()
+                .as_ref()
+                .unwrap()
+                .write(Some(id), |doc| {
+                    doc.gm.get_or_insert_with(Default::default).commander_level = Some(level);
+                    Ok::<_, ()>(())
+                })
+                .unwrap();
+            assert!(saved.is_ok());
+        };
+        let level = |snapshot: &Snapshot| snapshot.authenticated_profile(id).unwrap().level;
+        set_level(25);
+        handlers.with_context(Some(id), |ctx| {
+            let first = ctx.snapshot.unwrap();
+            assert_eq!(level(first), 25);
+            clone.with_context(Some(id), |ctx| {
+                assert!(std::ptr::eq(first, ctx.snapshot.unwrap()));
+            });
+            set_level(26);
+            clone.with_context(Some(id), |ctx| {
+                assert_eq!(level(ctx.snapshot.unwrap()), 26);
+            });
+            assert_eq!(level(first), 25);
+        });
         drop((clone, handlers));
         std::fs::remove_file(&path).unwrap();
         std::fs::remove_file(path.with_extension("json.lock")).unwrap();

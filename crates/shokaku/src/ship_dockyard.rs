@@ -105,12 +105,44 @@ fn adjust_equipment(
     id: u32,
     delta: i64,
 ) -> Option<()> {
+    if let Some(count) = doc
+        .equipment
+        .as_mut()
+        .and_then(|state| state.counts.get_mut(&id))
+    {
+        *count = u32::try_from(i64::from(*count).checked_add(delta)?).ok()?;
+        return Some(());
+    }
     let value = doc.equipment_inventory_deltas.entry(id).or_default();
     *value = value.checked_add(delta)?;
     if *value == 0 {
         doc.equipment_inventory_deltas.remove(&id);
     }
     Some(())
+}
+
+#[cfg(test)]
+#[test]
+fn returned_equipment_is_added_to_a_saved_override() {
+    use crate::proto::{Equipinfo, Sc14001};
+
+    let mut doc = crate::player::document::PlayerDocument::default();
+    let id = 100;
+    doc.equipment_inventory_deltas.insert(id, 2);
+    doc.equipment
+        .get_or_insert_with(Default::default)
+        .counts
+        .insert(id, 10);
+    adjust_equipment(&mut doc, id, 1).unwrap();
+    let saved = serde_json::to_vec(&doc).unwrap();
+    let doc = serde_json::from_slice(&saved).unwrap();
+    let snapshot = Sc14001 {
+        equip_list: vec![Equipinfo { id, count: 3 }],
+        ..Default::default()
+    };
+    let projected = crate::login::projection::equipment(&snapshot.encode_to_vec(), &doc).unwrap();
+    let bag = Sc14001::decode(projected.as_slice()).unwrap();
+    assert_eq!(bag.equip_list, vec![Equipinfo { id, count: 11 }]);
 }
 
 fn normalized_ship(bytes: &[u8]) -> Option<Shipinfo> {

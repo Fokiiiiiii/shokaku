@@ -301,10 +301,20 @@ pub fn gm_unavailable(ctx: &Ctx<'_>) -> &'static str {
     gm::unavailable(ctx)
 }
 
+fn command_parts(text: &str) -> (&str, &str) {
+    let text = text.strip_prefix(['/', '$']).unwrap_or(text);
+    text.split_once(' ').unwrap_or((text, ""))
+}
+
+pub fn is_kick_command(text: &str) -> bool {
+    command_parts(&gm::normalize(text))
+        .0
+        .eq_ignore_ascii_case("kick")
+}
+
 pub fn command(ctx: &Ctx<'_>, commander: Commander, text: &str) -> Reply<Sc11101> {
     let normalized = gm::normalize(text);
-    let normalized = normalized.strip_prefix(['/', '$']).unwrap_or(&normalized);
-    let (cmd, args) = normalized.split_once(' ').unwrap_or((normalized, ""));
+    let (cmd, args) = command_parts(&normalized);
     let cmd = cmd.to_ascii_lowercase();
     let (arg1, arg2) = if matches!(cmd.as_str(), "world" | "into") {
         args.split_once(' ').unwrap_or((args, ""))

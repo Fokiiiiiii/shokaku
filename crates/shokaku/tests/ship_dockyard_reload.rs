@@ -1,11 +1,14 @@
 #[allow(dead_code)]
 mod common;
 
+use prost::Message;
 use shokaku::{
+    admin::{self, Action, Stock},
     gamedata::GameData,
-    login::{Region, snapshot::Snapshot},
+    login::{Region, projection, snapshot::Snapshot},
     player::state::PlayerState,
-    proto::{Cs12027, Cs12029, Cs12036, Cs12038, Cs22011, ItemInfo},
+    proto::{Cs12027, Cs12029, Cs12036, Cs12038, Cs22011, ItemInfo, Sc14001},
+    protocol::{Frame, read_frame},
     router::{Commander, Ctx, FixedClock},
     ship_dockyard,
 };
@@ -47,10 +50,24 @@ fn dockyard_changes_survive_reload_and_skin_removal() {
             value: shokaku::wire::WireValue::LengthDelimited(vec![8, 0, 16, 0]),
         });
     }
+    let material_id = snapshot.owned_ship_ids().last().unwrap() + 1;
+    let equipment_id = 900_001;
+    let mut material = initial_ship.clone();
+    material.set_varint(1, u64::from(material_id));
+    material.set_varint(8, 0);
+    material.fields.retain(|field| field.tag != 5);
+    let mut slot = shokaku::wire::WireMessage::default();
+    slot.set_varint(1, u64::from(equipment_id));
+    slot.set_varint(2, 0);
+    material.fields.push(shokaku::wire::WireField {
+        tag: 5,
+        value: shokaku::wire::WireValue::LengthDelimited(slot.encode()),
+    });
     assert!(
         state
             .write(Some(commander.0), |doc| {
                 doc.ship_advancement.insert(ship_id, initial_ship.encode());
+                doc.ship_advancement.insert(material_id, material.encode());
                 doc.equipment_skin_deltas.insert(3001, 1);
                 doc.inventory
                     .get_or_insert_with(Default::default)
@@ -105,12 +122,17 @@ fn dockyard_changes_survive_reload_and_skin_removal() {
             original_template.to_string(): {
                 "breakout_id": target_template,
                 "level": 2,
-                "use_char_num": 0,
+                "use_char_num": 1,
                 "use_gold": 0,
                 "use_item": []
             }
         })
         .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        data_path.join("equip_data_template.json"),
+        r#"{"900001":{}}"#,
     )
     .unwrap();
     fs::write(
@@ -170,6 +192,20 @@ fn dockyard_changes_survive_reload_and_skin_removal() {
     assert_eq!(query.ship_list.len(), 1);
     assert_eq!(query.ship_list[0].id, ship_id);
 
+    let set = admin::action(
+        &ctx,
+        commander,
+        Action::SetCount {
+            kind: Stock::Equipment,
+            id: equipment_id,
+            count: 10,
+        },
+    )
+    .unwrap_or_else(|error| panic!("{}", error.message));
+    assert_eq!(set.response.result, 0);
+    let add = admin::command(&ctx, commander, &format!("equip add {equipment_id} 2"));
+    assert_eq!(add.response.result, 0);
+
     assert_eq!(
         shokaku::naval_academy::use_ship_exp_books(
             &ctx,
@@ -189,7 +225,7 @@ fn dockyard_changes_survive_reload_and_skin_removal() {
             commander,
             Cs12027 {
                 ship_id,
-                material_id_list: Vec::new(),
+                material_id_list: vec![material_id],
             },
         )
         .unwrap()
@@ -272,6 +308,34 @@ fn dockyard_changes_survive_reload_and_skin_removal() {
         snapshot.owned_ship_ids(),
     )
     .unwrap();
+    let login = reloaded
+        .read(Some(commander.0), |doc| {
+            projection::project(
+                &snapshot,
+                commander.0,
+                &Frame {
+                    marker: 0,
+                    packet_id: 11001,
+                    packet_index: 1,
+                    payload: vec![8, 0],
+                },
+                doc,
+                clock.0,
+            )
+            .unwrap()
+        })
+        .unwrap();
+    let mut input = login.as_slice();
+    let bag = std::iter::from_fn(|| read_frame(&mut input).unwrap())
+        .find(|frame| frame.packet_id == 14001)
+        .unwrap();
+    let bag = Sc14001::decode(bag.payload.as_slice()).unwrap();
+    let returned = bag
+        .equip_list
+        .iter()
+        .find(|item| item.id == equipment_id)
+        .unwrap();
+    assert_eq!(returned.count, 13);
     let ctx = Ctx {
         grant: None,
         player_state: Some(&reloaded),

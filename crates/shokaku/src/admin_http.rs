@@ -7,12 +7,13 @@ use shokaku::{
     proto::Sc11101,
     protocol::{Frame, encode_frame},
     router::{Commander, Reply},
+    transport::GameWriter,
 };
 use std::{
     collections::BTreeMap,
     env,
     io::{self, BufRead, BufReader, Read, Write},
-    net::{Shutdown, SocketAddr, TcpListener, TcpStream},
+    net::{SocketAddr, TcpListener, TcpStream},
     sync::{
         Arc, Mutex, Weak,
         atomic::{AtomicU32, Ordering},
@@ -77,7 +78,7 @@ fn index() -> Value {
 
 pub(crate) struct Client {
     peer: SocketAddr,
-    writer: Arc<Mutex<TcpStream>>,
+    writer: Arc<GameWriter>,
     account_id: AtomicU32,
 }
 
@@ -89,23 +90,26 @@ impl Client {
 }
 
 #[derive(Default)]
-pub(crate) struct Clients(Mutex<Vec<Weak<Client>>>);
+pub(crate) struct Clients {
+    entries: Mutex<Vec<Weak<Client>>>,
+    pub(crate) order: Arc<Mutex<()>>,
+}
 
 impl Clients {
-    pub(crate) fn register(&self, peer: SocketAddr, writer: Arc<Mutex<TcpStream>>) -> Arc<Client> {
+    pub(crate) fn register(&self, peer: SocketAddr, writer: Arc<GameWriter>) -> Arc<Client> {
         let client = Arc::new(Client {
             peer,
             writer,
             account_id: AtomicU32::new(0),
         });
-        let mut entries = self.0.lock().unwrap();
+        let mut entries = self.entries.lock().unwrap();
         entries.retain(|client| client.strong_count() > 0);
         entries.push(Arc::downgrade(&client));
         client
     }
 
     fn active(&self) -> Vec<Arc<Client>> {
-        self.0
+        self.entries
             .lock()
             .unwrap()
             .iter()
@@ -280,36 +284,50 @@ impl Api {
         let commander = self
             .account
             .ok_or_else(|| Error::new(503, "no account is configured"))?;
-        self.handlers
-            .with_context(Some(commander.0), |ctx| match request.path.as_str() {
-                "/api/account" => admin::account(ctx, commander),
-                "/api/command" => {
-                    #[derive(serde::Deserialize)]
-                    struct Command {
-                        text: String,
-                    }
-                    let command: Command = request.json()?;
-                    self.finish(
-                        commander,
-                        admin::command(ctx, commander, &command.text),
-                        shokaku::admin::gm_unavailable(ctx),
-                    )
+        match request.path.as_str() {
+            "/api/command" => {
+                #[derive(serde::Deserialize)]
+                struct Command {
+                    text: String,
                 }
-                "/api/actions" => {
-                    let action: Action = request.json()?;
-                    self.finish(
-                        commander,
-                        admin::action(ctx, commander, action)?,
-                        shokaku::admin::gm_unavailable(ctx),
-                    )
-                }
-                _ => admin::owned(
+                let command: Command = request.json()?;
+                self.change(commander, admin::is_kick_command(&command.text), |ctx| {
+                    Ok(admin::command(ctx, commander, &command.text))
+                })
+            }
+            "/api/actions" => {
+                let action: Action = request.json()?;
+                self.change(commander, matches!(action, Action::Kick), |ctx| {
+                    admin::action(ctx, commander, action)
+                })
+            }
+            "/api/account" => self
+                .handlers
+                .with_context(Some(commander.0), |ctx| admin::account(ctx, commander)),
+            _ => self.handlers.with_context(Some(commander.0), |ctx| {
+                admin::owned(
                     ctx,
                     commander,
                     kind.ok_or_else(|| Error::new(404, "unknown endpoint"))?,
                     &request.filter()?,
-                ),
-            })
+                )
+            }),
+        }
+    }
+
+    fn change(
+        &self,
+        commander: Commander,
+        kick: bool,
+        apply: impl FnOnce(&shokaku::router::Ctx<'_>) -> Result<Reply<Sc11101>, Error>,
+    ) -> Result<Value, Error> {
+        let _turn = (!kick)
+            .then(|| self.clients.order.lock())
+            .transpose()
+            .map_err(|_| Error::new(500, "game operations poisoned"))?;
+        self.handlers.with_context(Some(commander.0), |ctx| {
+            self.finish(commander, apply(ctx)?, admin::gm_unavailable(ctx))
+        })
     }
 
     fn finish(
@@ -334,17 +352,16 @@ impl Api {
         let mut delivered = 0;
         if !bytes.is_empty() {
             for client in self.clients.active() {
-                let Ok(mut writer) = client.writer.lock() else {
-                    continue;
-                };
                 if client.account_id.load(Ordering::Relaxed) != commander.0 {
                     continue;
                 }
-                if writer
-                    .set_write_timeout(Some(Duration::from_secs(3)))
-                    .is_ok()
-                    && writer.write_all(&bytes).is_ok()
-                {
+                let sent = if kick {
+                    client.set_account(None);
+                    client.writer.kick(&bytes)
+                } else {
+                    client.writer.send(&bytes).is_ok()
+                };
+                if sent {
                     delivered += 1;
                     if let Some(log) = &self.handlers.frame_log {
                         for push in &reply.pushes {
@@ -360,13 +377,6 @@ impl Api {
                             );
                         }
                     }
-                } else {
-                    let _ = writer.shutdown(Shutdown::Both);
-                }
-                let _ = writer.set_write_timeout(None);
-                if kick {
-                    client.set_account(None);
-                    let _ = writer.shutdown(Shutdown::Both);
                 }
             }
         }
@@ -504,4 +514,90 @@ fn decode_query(value: &str) -> Option<String> {
         });
     }
     String::from_utf8(decoded).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use shokaku::{login::Lobby, protocol::read_frame, transport::serve_many_with_pushes};
+
+    #[test]
+    fn admin_push_precedes_the_game_reply_to_a_concurrent_change() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let commander = Commander(42);
+        let clients = Arc::new(Clients::default());
+        let game_clients = Arc::clone(&clients);
+        let (stop, stopped) = mpsc::channel();
+        let (connected, connection) = mpsc::channel();
+        let (dispatching, dispatched) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let order = Some(Arc::clone(&game_clients.order));
+            serve_many_with_pushes(vec![listener], stopped, order, move |peer, writer| {
+                let client = game_clients.register(peer, writer);
+                client.set_account(Some(commander.0));
+                connected.send(()).unwrap();
+                let dispatching = dispatching.clone();
+                move |frame| {
+                    let _client = &client;
+                    dispatching.send(()).unwrap();
+                    encode_frame(15005, frame.packet_index, &[])
+                }
+            })
+            .unwrap();
+        });
+        let mut stream = TcpStream::connect(address).unwrap();
+        let timeout = Duration::from_secs(3);
+        stream.set_read_timeout(Some(timeout)).unwrap();
+        connection.recv_timeout(timeout).unwrap();
+        let api = Api {
+            handlers: Handlers {
+                region: Region::Jp,
+                relay: None,
+                router: Arc::default(),
+                gm: true,
+                grant: Arc::default(),
+                gamedata: Arc::default(),
+                lobby: Arc::new(Lobby::new(Region::Jp, address, None).unwrap()),
+                snapshot: Arc::default(),
+                created_snapshot: Arc::default(),
+                level_snapshot: Arc::default(),
+                gateway: Arc::default(),
+                player_state: Arc::default(),
+                version_check: Arc::default(),
+                live_clock: false,
+                observe_packets: false,
+                frame_log: None,
+            },
+            account: Some(commander),
+            clients,
+        };
+        let (applying, apply_started) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        let admin = thread::spawn(move || {
+            api.change(commander, false, |_| {
+                applying.send(()).unwrap();
+                released.recv_timeout(timeout).unwrap();
+                Ok(Reply::from(Sc11101::default()).with_push(15001, &Sc11101::default()))
+            })
+            .unwrap_or_else(|error| panic!("{}", error.message))
+        });
+        apply_started.recv_timeout(timeout).unwrap();
+        stream
+            .write_all(&encode_frame(15004, 1, &[]).unwrap())
+            .unwrap();
+        let before_push = dispatched.recv_timeout(Duration::from_millis(100));
+        release.send(()).unwrap();
+        let packets = [
+            read_frame(&mut stream).unwrap().unwrap().packet_id,
+            read_frame(&mut stream).unwrap().unwrap().packet_id,
+        ];
+        let response = admin.join().unwrap();
+        drop(stream);
+        stop.send(()).unwrap();
+        worker.join().unwrap();
+        assert!(matches!(before_push, Err(RecvTimeoutError::Timeout)));
+        assert_eq!(packets, [15001, 15005]);
+        assert_eq!(response["clients_notified"], 1);
+    }
 }
