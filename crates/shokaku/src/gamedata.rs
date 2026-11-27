@@ -461,6 +461,7 @@ pub struct CommanderAbilityGroup {
 
 #[derive(Clone, Debug)]
 pub struct GameData {
+    pub(crate) charge_products: BTreeMap<u32, Value>,
     pub(crate) equipment_compositions: BTreeMap<u32, Value>,
     pub(crate) equipment_templates: BTreeMap<u32, Value>,
     breakouts: Option<BTreeMap<u32, ShipBreakout>>,
@@ -673,6 +674,16 @@ impl GameData {
             let rows = source.values(name)?;
             world_tables.insert(name.to_owned(), rows);
         }
+        for name in [
+            "battlepass_event_pt",
+            "battlepass_event_award",
+            "black_friday_battlepass_event_pt",
+            "black_friday_battlepass_event_award",
+        ] {
+            if source.path(name).is_file() {
+                world_tables.insert(name.to_owned(), source.values(name)?);
+            }
+        }
         let mut backyard_tables = BTreeMap::new();
         for name in [
             "furniture_data_template",
@@ -741,6 +752,11 @@ impl GameData {
         assign_ids_optional(&mut meta_repairs);
         let cartoons = source.optional_values("cartoon")?;
         Ok(GameData {
+            charge_products: if source.path("pay_data_display").is_file() {
+                source.values("pay_data_display")?
+            } else {
+                BTreeMap::new()
+            },
             equipment_compositions: source.values("compose_data_template")?,
             equipment_templates: source.values("equip_data_template")?,
             breakouts,

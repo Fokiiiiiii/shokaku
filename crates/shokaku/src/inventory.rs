@@ -256,6 +256,28 @@ pub fn project_resources(payload: &[u8], effective: &Inventory) -> Option<Vec<u8
     Some(message.encode())
 }
 
+pub(crate) fn project_equipment_skins(
+    payload: &[u8],
+    deltas: &BTreeMap<u32, i64>,
+) -> Option<Vec<u8>> {
+    let mut skins = crate::proto::Sc14101::decode(payload).ok()?;
+    for (&id, &delta) in deltas {
+        let row = skins.equip_skin_list.iter_mut().find(|row| row.id == id);
+        if let Some(row) = row {
+            row.count = u32::try_from(i64::from(row.count).checked_add(delta)?).ok()?;
+        } else if delta > 0 {
+            skins.equip_skin_list.push(crate::proto::Equipskininfo {
+                id,
+                count: u32::try_from(delta).ok()?,
+            });
+        } else {
+            return None;
+        }
+    }
+    skins.equip_skin_list.retain(|row| row.count > 0);
+    Some(skins.encode_to_vec())
+}
+
 pub fn project_items(payload: &[u8], effective: &Inventory) -> Option<Vec<u8>> {
     let mut message = WireMessage::parse(payload)?;
     let mut existing = BTreeMap::<u32, usize>::new();

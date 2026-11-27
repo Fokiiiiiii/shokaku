@@ -93,17 +93,24 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Request) -> Option<Re
             result: DATABASE_ERROR,
         });
     };
-    if !owns(snapshot, &request, ctx.clock.unix_seconds()) {
-        return Some(Response {
-            result: INVALID_OPERATION,
-        });
-    }
     let Some(state) = ctx.player_state else {
         return Some(Response {
             result: DATABASE_ERROR,
         });
     };
     let update = state.write(Some(commander.0), |document| {
+        let purchased =
+            document
+                .charge_state
+                .as_ref()
+                .is_some_and(|charge| match request.attire_type {
+                    ICON_FRAME => charge.icon_frames.contains(&request.id),
+                    COMBAT_UI => charge.combat_ui.contains(&request.id),
+                    _ => false,
+                });
+        if !purchased && !owns(snapshot, &request, ctx.clock.unix_seconds()) {
+            return Err(());
+        }
         let attire = document.attire.get_or_insert_with(AttireState::default);
         match request.attire_type {
             ICON_FRAME => attire.icon_frame = Some(request.id),

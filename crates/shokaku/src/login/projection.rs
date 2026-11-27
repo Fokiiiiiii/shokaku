@@ -689,6 +689,20 @@ pub fn project_with_data(
         {
             payload = crate::activity_task_progress::project(&payload, progress)?;
         }
+        if original.packet_id == 11003
+            && let Some(charge) = &doc.charge_state
+            && (charge.month_left_date != 0
+                || !charge.combat_ui.is_empty()
+                || !charge.icon_frames.is_empty())
+        {
+            payload = crate::charge_packets::project_profile(&payload, charge, now)?;
+        }
+        if original.packet_id == 11200
+            && let Some(charge) = &doc.charge_state
+            && !charge.passes.is_empty()
+        {
+            payload = crate::charge_packets::project_passes(&payload, charge, now)?;
+        }
         if original.packet_id == 20101
             && let Some(tasks) = &doc.tasks
         {
@@ -998,22 +1012,7 @@ pub fn project_with_data(
             payload = inventory::project_items(&payload, inv)?;
         }
         if original.packet_id == 14101 && !doc.equipment_skin_deltas.is_empty() {
-            let mut skins = crate::proto::Sc14101::decode(payload.as_slice()).ok()?;
-            for (&id, &delta) in &doc.equipment_skin_deltas {
-                let row = skins.equip_skin_list.iter_mut().find(|row| row.id == id);
-                if let Some(row) = row {
-                    row.count = u32::try_from(i64::from(row.count).checked_add(delta)?).ok()?;
-                } else if delta > 0 {
-                    skins.equip_skin_list.push(crate::proto::Equipskininfo {
-                        id,
-                        count: u32::try_from(delta).ok()?,
-                    });
-                } else {
-                    return None;
-                }
-            }
-            skins.equip_skin_list.retain(|row| row.count > 0);
-            payload = skins.encode_to_vec();
+            payload = inventory::project_equipment_skins(&payload, &doc.equipment_skin_deltas)?;
         }
         if original.packet_id == 22001
             && let Some(academy) = &doc.academy

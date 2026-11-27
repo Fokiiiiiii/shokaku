@@ -224,6 +224,7 @@ impl Handlers {
                     return snapshot.respond(id, frame);
                 };
                 let now = shokaku::router::Clock::unix_seconds(ctx.clock);
+                shokaku::charge_packets::deliver_month_rewards(ctx, id);
                 state
                     .read(Some(id), |doc| {
                         shokaku::login::projection::project_with_data(
@@ -240,6 +241,17 @@ impl Handlers {
                         )
                     })
                     .flatten()
+            }
+            10_100 => {
+                let mut bytes = heartbeat::dispatch(frame)?;
+                if let Some(counts) = session
+                    .authenticated
+                    .and_then(|id| shokaku::charge_packets::deliver_month_rewards(ctx, id))
+                {
+                    use prost::Message;
+                    bytes.extend(encode_frame(30001, 0, &counts.encode_to_vec())?);
+                }
+                Some(bytes)
             }
             10_026 => {
                 let profile = session

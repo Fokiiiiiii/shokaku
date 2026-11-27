@@ -319,7 +319,7 @@ pub fn router_with_gm(gm_enabled: bool) -> Router {
         .authed::<crate::shop_charge_list::ChargeList, _>(crate::shop_charge_list::route)
         .authed::<crate::shop_protocols::Requisition, _>(crate::shop_protocols::requisition)
         .authed::<crate::shop_protocols::SkinPreview, _>(crate::shop_protocols::skin_preview)
-        .authed::<crate::charge_packets::Charge, _>(crate::charge_packets::charge)
+        .authed_with_pushes::<crate::charge_packets::Charge, _>(crate::charge_packets::charge)
         .authed::<crate::charge_packets::Confirm, _>(crate::charge_packets::confirm)
         .authed::<crate::charge_packets::ClickMingShi, _>(crate::charge_packets::click_ming_shi)
         .authed_with_pushes::<crate::charge_packets::ExchangeCode, _>(
@@ -328,7 +328,7 @@ pub fn router_with_gm(gm_enabled: bool) -> Router {
         .authed_silent::<crate::charge_packets::ChargeFailed, _>(
             crate::charge_packets::charge_failed,
         )
-        .authed::<crate::charge_packets::RefundCharge, _>(crate::charge_packets::refund_charge)
+        .authed_with_pushes::<crate::charge_packets::RefundCharge, _>(crate::charge_packets::refund_charge)
         .authed::<crate::shop_arena::MilitaryShop, _>(crate::shop_arena::route)
         .authed::<crate::shop_misc::MedalShop, _>(crate::shop_protocols::medal_shop_response)
         .authed::<crate::shop_protocols::MedalPurchase, _>(crate::shop_protocols::medal_purchase)

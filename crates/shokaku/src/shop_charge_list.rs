@@ -23,7 +23,7 @@ pub struct ShopInfo {
 
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct ChargeListResponse {
-    #[prost(uint32, repeated, tag = "1")]
+    #[prost(uint32, repeated, packed = "false", tag = "1")]
     pub first_pay_list: Vec<u32>,
     #[prost(message, repeated, tag = "2")]
     pub pay_list: Vec<ShopInfo>,
@@ -56,12 +56,37 @@ fn response(req: ChargeListRequest) -> Option<ChargeListResponse> {
 
 pub fn route(
     ctx: &Ctx<'_>,
-    _commander: Commander,
+    commander: Commander,
     req: ChargeListRequest,
 ) -> Option<ChargeListResponse> {
     let mut reply = response(req)?;
     if let Some(data) = ctx.gamedata {
         reply.normal_list = configured_packages(data.shop_templates());
+    }
+    if crate::charge_packets::free_charge_enabled()
+        && let Some((mut charge, day)) = ctx.player_state.and_then(|state| {
+            state
+                .read(Some(commander.0), |doc| {
+                    Some((
+                        doc.charge_state.clone()?,
+                        crate::charge_packets::server_day(&doc.region, ctx.clock.unix_seconds()),
+                    ))
+                })
+                .flatten()
+        })
+    {
+        reply.first_pay_list = charge.doubled.into_iter().collect();
+        if charge.daily_purchase_day == Some(day) {
+            charge.purchases.extend(charge.daily_purchases);
+        }
+        reply.pay_list = charge
+            .purchases
+            .into_iter()
+            .map(|(id, count)| ShopInfo {
+                shop_id: Some(id),
+                pay_count: Some(count),
+            })
+            .collect();
     }
     Some(reply)
 }

@@ -32,7 +32,8 @@ const HELP: &str = "/help コマンド一覧
 /ship find <文字>　/skin find [文字]　/item find [文字]
 /event list <文字>　/event on <ID|名前> [日数]　/event off <ID|名前>
 /equip add <ID|名前> [数量]　/equip find <文字>
-/ship max <ID|艦名|all>";
+/ship max <ID|艦名|all>
+課金商品は翔鶴で無料受け取り（無効化: SHOKAKU_FREE_CHARGE=0）";
 
 pub(crate) fn region(ctx: &Ctx<'_>) -> Region {
     ctx.snapshot
@@ -583,7 +584,7 @@ pub(crate) fn update_inventory(
     Ok(reply)
 }
 
-fn grant_ships(
+pub(crate) fn grant_ships(
     ctx: &Ctx<'_>,
     doc: &mut PlayerDocument,
     id: Option<u32>,

@@ -78,6 +78,7 @@ struct Handler {
     run: HandlerFn,
     response: u16,
     has_result: bool,
+    failure_payload: Option<Vec<u8>>,
 }
 
 pub struct Router {
@@ -335,6 +336,7 @@ impl Router {
                 run,
                 response: P::RESPONSE,
                 has_result,
+                failure_payload: P::failure_response().map(|message| message.encode_to_vec()),
             },
         );
     }
@@ -371,7 +373,9 @@ impl Router {
                     marker: 0,
                     packet_id: handler.response,
                     packet_index: frame.packet_index,
-                    payload: if handler.has_result {
+                    payload: if let Some(payload) = &handler.failure_payload {
+                        payload.clone()
+                    } else if handler.has_result {
                         vec![8, 1]
                     } else {
                         Vec::new()

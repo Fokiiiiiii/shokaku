@@ -7,6 +7,9 @@ pub trait Packet {
     const RESPONSE: u16;
     type Request: prost::Message + Default + Required;
     type Response: prost::Message;
+    fn failure_response() -> Option<Self::Response> {
+        None
+    }
     fn valid_payload(_payload: &[u8]) -> bool {
         true
     }

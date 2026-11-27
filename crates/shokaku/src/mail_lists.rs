@@ -25,6 +25,34 @@ impl Mailbox {
         item_name: &str,
         count: u32,
     ) -> Option<proto::Sc30001> {
+        self.send(
+            now,
+            format!("GM: {item_name}"),
+            format!("{item_name} ×{count}"),
+            vec![proto::Dropinfo {
+                r#type: 2,
+                id: item_id,
+                number: count,
+            }],
+        )
+    }
+
+    pub(crate) fn send_rewards(
+        &mut self,
+        now: u32,
+        title: &str,
+        rewards: Vec<proto::Dropinfo>,
+    ) -> Option<proto::Sc30001> {
+        self.send(now, title.to_owned(), title.to_owned(), rewards)
+    }
+
+    fn send(
+        &mut self,
+        now: u32,
+        title: String,
+        content: String,
+        attachment_list: Vec<proto::Dropinfo>,
+    ) -> Option<proto::Sc30001> {
         if self.inbox.len() + self.archive.len() >= MAX_MAILS {
             return None;
         }
@@ -40,13 +68,9 @@ impl Mailbox {
         let mail = proto::MailInfo {
             id,
             date: now,
-            title: format!("GM: {item_name}"),
-            content: format!("{item_name} ×{count}"),
-            attachment_list: vec![proto::Dropinfo {
-                r#type: 2,
-                id: item_id,
-                number: count,
-            }],
+            title,
+            content,
+            attachment_list,
             read_flag: 1,
             attach_flag: 0,
             imp_flag: 0,
