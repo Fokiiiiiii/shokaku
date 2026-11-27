@@ -3,7 +3,10 @@ mod common;
 use prost::Message;
 use shokaku::{
     login::{Region, snapshot::Snapshot},
-    proto::{Cs19002, Cs19016, Cs19018, Cs19024, Sc19001, Sc19003, Sc19017, Sc19019, Sc19025},
+    proto::{
+        Cs19002, Cs19008, Cs19016, Cs19018, Cs19024, Sc19001, Sc19003, Sc19017, Sc19019, Sc19025,
+        Sc50101,
+    },
     protocol::read_frame,
 };
 
@@ -38,6 +41,45 @@ fn backyard_snapshot_queries_return_owned_state() {
 
     drop((auth, server));
     std::fs::remove_file(state_path).unwrap();
+}
+
+#[test]
+fn backyard_layout_save_failure_sends_a_client_notice() {
+    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
+        return;
+    };
+    let path = std::path::PathBuf::from(path);
+    let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
+    let (server, state_path, unauth, mut auth) = common::start(&path, &snapshot);
+    drop(unauth);
+    common::login(&mut auth);
+    let request = Cs19008 {
+        floor: 1,
+        furniture_put_list: Vec::new(),
+    };
+    let original = std::fs::read(&state_path).unwrap();
+    std::fs::remove_file(&state_path).unwrap();
+    std::fs::create_dir(&state_path).unwrap();
+    common::send(&mut auth, 19008, 10, &request.encode_to_vec());
+    let notice = read_frame(&mut auth).unwrap().unwrap();
+    assert_eq!((notice.packet_id, notice.packet_index), (50101, 0));
+    let notice = Sc50101::decode(notice.payload.as_slice()).unwrap();
+    assert_eq!(notice.r#type, 100);
+    assert!(notice.content.contains("家具の配置を保存できませんでした"));
+
+    std::fs::remove_dir(&state_path).unwrap();
+    std::fs::write(&state_path, original).unwrap();
+    common::send(&mut auth, 19008, 11, &request.encode_to_vec());
+    common::send(&mut auth, 19018, 12, &Cs19018 { id: 0 }.encode_to_vec());
+    let barrier = read_frame(&mut auth).unwrap().unwrap();
+    assert_eq!((barrier.packet_id, barrier.packet_index), (19019, 12));
+    let saved = std::fs::read(&state_path).unwrap();
+    let doc: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    assert!(doc["backyard"]["snapshot"].is_array());
+
+    drop((auth, server));
+    std::fs::remove_file(&state_path).unwrap();
+    std::fs::remove_file(state_path.with_extension("json.lock")).unwrap();
 }
 
 #[test]

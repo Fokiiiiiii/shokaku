@@ -30,11 +30,11 @@ pub fn enter_map(ctx: &Ctx<'_>, commander: Commander, req: Cs21213) -> Option<Sc
             ..Default::default()
         });
     }
+    let now = ctx.clock.unix_seconds();
     ctx.player_state?
-        .write(Some(commander.0), |doc| {
+        .write_island_presence(commander.0, Some(now), |doc| {
             let presence = doc.island_presence.get_or_insert_with(Default::default);
             presence.map_id = req.map_id;
-            presence.heartbeat = ctx.clock.unix_seconds();
             let object_list = presence
                 .object
                 .map(|(kind, id, slot_id, status)| PbObject {
@@ -62,7 +62,7 @@ pub fn enter_map(ctx: &Ctx<'_>, commander: Commander, req: Cs21213) -> Option<Sc
                     &snapshot,
                     &doc.island_wild.clone().unwrap_or_default(),
                     &data.island,
-                    ctx.clock.unix_seconds(),
+                    now,
                     req.map_id,
                     &mut reply,
                 );
@@ -77,12 +77,7 @@ pub fn heartbeat(ctx: &Ctx<'_>, commander: Commander, req: Option<Cs21215>) {
         return;
     }
     if let Some(state) = ctx.player_state {
-        let _ = state.write(Some(commander.0), |doc| {
-            if let Some(presence) = doc.island_presence.as_mut() {
-                presence.heartbeat = ctx.clock.unix_seconds();
-            }
-            Ok::<_, ()>(())
-        });
+        state.refresh_island_heartbeat(commander.0, ctx.clock.unix_seconds());
     }
 }
 
@@ -109,13 +104,12 @@ pub fn record(ctx: &Ctx<'_>, commander: Commander, req: Option<Cs21229>) {
 
 pub fn reconnect(ctx: &Ctx<'_>, commander: Commander, req: Cs21230) -> Option<Sc21231> {
     let active = req.island_id == commander.0
-        && ctx.player_state?.read(Some(commander.0), |doc| {
-            doc.island_presence.as_ref().is_some_and(|presence| {
-                presence.map_id != 0
-                    && ctx.clock.unix_seconds().saturating_sub(presence.heartbeat)
-                        <= PRESENCE_TIMEOUT_SECONDS
-            })
-        })?;
+        && ctx
+            .player_state?
+            .island_heartbeat(commander.0)
+            .is_some_and(|heartbeat| {
+                ctx.clock.unix_seconds().saturating_sub(heartbeat) <= PRESENCE_TIMEOUT_SECONDS
+            });
     Some(Sc21231 {
         result: u32::from(!active),
     })

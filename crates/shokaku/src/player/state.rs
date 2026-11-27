@@ -19,6 +19,7 @@ pub struct PlayerState {
     account_id: u32,
     store: Store<PlayerDocument>,
     operations: Mutex<()>,
+    island_heartbeat: Mutex<Option<u32>>,
     owned_ship_ids: BTreeSet<u32>,
 }
 
@@ -842,6 +843,7 @@ impl PlayerState {
             account_id: document.account_id,
             store: Store::open(path, document, state_permissions),
             operations: Mutex::new(()),
+            island_heartbeat: Mutex::new(None),
             owned_ship_ids: owned_ship_ids.clone(),
         })
     }
@@ -864,6 +866,36 @@ impl PlayerState {
         }
         let _guard = self.operations.lock().ok()?;
         Some(self.store.write(f))
+    }
+
+    pub(crate) fn write_island_presence<R, E>(
+        &self,
+        commander: u32,
+        timestamp: Option<u32>,
+        update: impl FnOnce(&mut PlayerDocument) -> Result<R, E>,
+    ) -> Option<Result<R, StoreError<E>>> {
+        let mut heartbeat = self.island_heartbeat.lock().ok()?;
+        let result = self.write(Some(commander), update)?;
+        if result.is_ok() {
+            *heartbeat = timestamp;
+        }
+        Some(result)
+    }
+
+    pub(crate) fn refresh_island_heartbeat(&self, commander: u32, now: u32) {
+        if commander == self.account_id
+            && let Ok(mut heartbeat) = self.island_heartbeat.lock()
+            && heartbeat.is_some()
+        {
+            *heartbeat = Some(now);
+        }
+    }
+
+    pub(crate) fn island_heartbeat(&self, commander: u32) -> Option<u32> {
+        if commander != self.account_id {
+            return None;
+        }
+        *self.island_heartbeat.lock().ok()?
     }
 
     pub fn replace_rivals(&self, frame: &Frame, authenticated: Option<u32>) -> Option<Vec<Frame>> {

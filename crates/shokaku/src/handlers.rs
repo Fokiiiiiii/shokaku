@@ -12,7 +12,7 @@ use shokaku::{
     router::{Ctx, Router, SystemClock},
     session::Session,
 };
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 #[derive(Clone)]
 pub(crate) struct Handlers {
@@ -24,6 +24,7 @@ pub(crate) struct Handlers {
     pub(crate) gamedata: Arc<Option<shokaku::gamedata::GameData>>,
     pub(crate) lobby: Arc<Lobby>,
     pub(crate) snapshot: Arc<Option<Snapshot>>,
+    pub(crate) created_snapshot: Arc<OnceLock<(u32, Option<Snapshot>)>>,
     pub(crate) gateway: Arc<Option<Gateway>>,
     pub(crate) player_state: Arc<Option<PlayerState>>,
     pub(crate) version_check: Arc<Option<VersionCheckSettings>>,
@@ -63,37 +64,11 @@ impl Handlers {
         run: impl FnOnce(&Ctx<'_>) -> R,
     ) -> R {
         let clock = SystemClock;
-        let mut created_snapshot = if self.snapshot.is_none() {
-            self.player_state.as_ref().as_ref().and_then(|state| {
-                state
-                    .read(authenticated, |doc| {
-                        let creation = doc.account_creation.as_ref()?;
-                        let account = NewAccount {
-                            name: creation.name.clone(),
-                            ship_id: creation.ship_id,
-                            account_id: creation.id,
-                            now: creation.created_at,
-                        };
-                        match self.gamedata.as_ref().as_ref() {
-                            Some(data) => new_account::generate_created(account, data, self.region),
-                            None => {
-                                new_account::generate_created_without_data(account, self.region)
-                            }
-                        }
-                    })
-                    .flatten()
-            })
-        } else {
-            None
-        };
-        if let Some(snapshot) = &mut created_snapshot {
-            snapshot.set_gm(self.gm);
-        }
         let snapshot = self
             .snapshot
             .as_ref()
             .as_ref()
-            .or(created_snapshot.as_ref());
+            .or_else(|| self.created_snapshot(authenticated));
         let level_snapshot = snapshot.and_then(|snapshot| {
             let level = self
                 .player_state
@@ -111,6 +86,41 @@ impl Handlers {
             clock: &clock,
         };
         run(&ctx)
+    }
+
+    fn created_snapshot(&self, authenticated: Option<u32>) -> Option<&Snapshot> {
+        let id = authenticated?;
+        let (owner, snapshot) = if let Some(cached) = self.created_snapshot.get() {
+            cached
+        } else {
+            let creation = self
+                .player_state
+                .as_ref()
+                .as_ref()?
+                .read(Some(id), |doc| doc.account_creation.clone())??;
+            self.created_snapshot.get_or_init(|| {
+                let account = NewAccount {
+                    name: creation.name,
+                    ship_id: creation.ship_id,
+                    account_id: creation.id,
+                    now: creation.created_at,
+                };
+                let snapshot = match self.gamedata.as_ref().as_ref() {
+                    Some(data) => new_account::generate_created(account, data, self.region),
+                    None => new_account::generate_created_without_data(account, self.region),
+                }
+                .map(|mut snapshot| {
+                    snapshot.set_gm(self.gm);
+                    snapshot
+                });
+                (creation.id, snapshot)
+            })
+        };
+        if *owner == id {
+            snapshot.as_ref()
+        } else {
+            None
+        }
     }
 
     fn respond(&self, session: &mut Session, frame: &Frame) -> Option<Vec<u8>> {
@@ -267,5 +277,92 @@ impl Handlers {
                 .dispatch(session.peer, frame, &mut session.authenticated)
                 .or_else(|| heartbeat::dispatch(frame)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use shokaku::{
+        account_creation::AccountCreation,
+        player::{commander_lookup::AuthenticatedProfile, document::PlayerDocument, store},
+    };
+
+    #[test]
+    fn created_snapshot_is_shared_after_account_creation() {
+        let path =
+            std::env::temp_dir().join(format!("shokaku-created-cache-{}.json", std::process::id()));
+        let id = 42;
+        store::initialize(
+            &path,
+            &PlayerDocument {
+                region: "JP".into(),
+                account_id: id,
+                commander_id: id,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let state = PlayerState::load(
+            &path,
+            Region::Jp,
+            AuthenticatedProfile {
+                account_id: id,
+                commander_id: id,
+                level: 1,
+            },
+            &Default::default(),
+        )
+        .unwrap();
+        let peer = "127.0.0.1:0".parse().unwrap();
+        let handlers = Handlers {
+            region: Region::Jp,
+            relay: None,
+            router: Arc::default(),
+            gm: false,
+            grant: Arc::default(),
+            gamedata: Arc::default(),
+            lobby: Arc::new(Lobby::new(Region::Jp, peer, None).unwrap()),
+            snapshot: Arc::default(),
+            created_snapshot: Arc::default(),
+            gateway: Arc::default(),
+            player_state: Arc::new(Some(state)),
+            version_check: Arc::default(),
+            live_clock: false,
+            observe_packets: false,
+            frame_log: None,
+        };
+        handlers.with_context(Some(id), |ctx| assert!(ctx.snapshot.is_none()));
+        handlers
+            .player_state
+            .as_ref()
+            .as_ref()
+            .unwrap()
+            .write(Some(id), |doc| {
+                doc.account_creation = Some(AccountCreation {
+                    id,
+                    name: "Player".into(),
+                    ship_id: new_account::starter_ships(Region::Jp)[0],
+                    created_at: 1_700_000_000,
+                });
+                Ok::<_, ()>(())
+            })
+            .unwrap()
+            .ok()
+            .unwrap();
+        let clone = handlers.clone();
+        handlers.with_context(Some(id), |first| {
+            clone.with_context(Some(id), |next| {
+                assert!(std::ptr::eq(
+                    first.snapshot.unwrap(),
+                    next.snapshot.unwrap()
+                ));
+            });
+        });
+        handlers.with_context(None, |ctx| assert!(ctx.snapshot.is_none()));
+        handlers.with_context(Some(id + 1), |ctx| assert!(ctx.snapshot.is_none()));
+        drop((clone, handlers));
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_file(path.with_extension("json.lock")).unwrap();
     }
 }

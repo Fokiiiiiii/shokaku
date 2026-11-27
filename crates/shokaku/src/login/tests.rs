@@ -134,6 +134,23 @@ fn login_join_and_reconnect_tickets() {
         let data = response(&lobby, peer, &request, 10_023).unwrap().payload;
         let joined = JoinResponse::decode(data.as_slice()).unwrap();
         assert_eq!((joined.result, joined.user_id), (0, 7));
+        assert_ne!(
+            joined.ticket,
+            JoinRequest::decode(request.payload.as_slice())
+                .unwrap()
+                .ticket
+                .unwrap()
+        );
+        let retry = || {
+            let data = response(&lobby, peer, &request, 10_023).unwrap().payload;
+            JoinResponse::decode(data.as_slice()).unwrap()
+        };
+        assert_eq!(retry().ticket, joined.ticket);
+        {
+            let mut pending = lobby.ticket.lock().unwrap();
+            pending.as_mut().unwrap().previous.as_mut().unwrap().expires = Instant::now();
+        }
+        assert_eq!(retry().result, 1);
         let reconnect = join(7, joined.ticket);
         for _ in 0..2 {
             let data = response(&lobby, peer, &reconnect, 10_023).unwrap().payload;

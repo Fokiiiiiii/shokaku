@@ -198,7 +198,14 @@ struct Ticket {
     ip: IpAddr,
     expires: Instant,
     reusable: bool,
+    previous: Option<PreviousTicket>,
     presented_id: u32,
+}
+
+struct PreviousTicket {
+    value: String,
+    presented_id: u32,
+    expires: Instant,
 }
 
 pub struct Lobby {
@@ -389,6 +396,7 @@ impl Lobby {
             ip,
             expires: Instant::now() + Duration::from_secs(600),
             reusable: false,
+            previous: None,
             presented_id: account.id.get(),
         });
         Ok((account.id.get(), value))
@@ -426,6 +434,7 @@ impl Lobby {
             ip,
             expires: Instant::now() + Duration::from_secs(600),
             reusable: false,
+            previous: None,
             presented_id: visible_id,
         });
         Ok((visible_id, value))
@@ -442,33 +451,44 @@ impl Lobby {
             return Some(None);
         }
         let mut pending = self.ticket.lock().ok()?;
-        let valid = pending.as_ref().is_some_and(|issued| {
-            account_id == issued.presented_id
-                && server_id == SERVER_ID
-                && issued.ip == ip
-                && issued.expires > Instant::now()
-                && bool::from(issued.value.as_bytes().ct_eq(ticket.as_bytes()))
-        });
-        if !valid {
+        let Some(issued) = pending.as_mut() else {
+            return Some(None);
+        };
+        let now = Instant::now();
+        if server_id != SERVER_ID || issued.ip != ip || issued.expires <= now {
             return Some(None);
         }
-        let id = pending.as_ref()?.account_id;
-        if pending.as_ref().is_some_and(|issued| issued.reusable) {
-            return Some(Some((id, ticket.to_owned())));
+        let id = issued.account_id;
+        let current_matches = account_id == issued.presented_id
+            && bool::from(issued.value.as_bytes().ct_eq(ticket.as_bytes()));
+        if issued.reusable {
+            if current_matches {
+                issued.previous = None;
+            } else if !issued.previous.as_ref().is_some_and(|previous| {
+                account_id == previous.presented_id
+                    && previous.expires > now
+                    && bool::from(previous.value.as_bytes().ct_eq(ticket.as_bytes()))
+            }) {
+                return Some(None);
+            }
+            return Some(Some((id, issued.value.clone())));
+        }
+        if !current_matches {
+            return Some(None);
         }
         let mut entropy = [0; 16];
         if getrandom::fill(&mut entropy).is_err() {
             return Some(None);
         }
         let value = format!("{:032x}", u128::from_be_bytes(entropy));
-        *pending = Some(Ticket {
-            value: value.clone(),
-            account_id: id,
-            ip,
-            expires: Instant::now() + Duration::from_secs(86400),
-            reusable: true,
-            presented_id: self.visible_id(id),
+        issued.previous = Some(PreviousTicket {
+            value: std::mem::replace(&mut issued.value, value.clone()),
+            presented_id: issued.presented_id,
+            expires: issued.expires.min(now + Duration::from_secs(30)),
         });
+        issued.reusable = true;
+        issued.presented_id = self.visible_id(id);
+        issued.expires = now + Duration::from_secs(86400);
         Some(Some((id, value)))
     }
 }

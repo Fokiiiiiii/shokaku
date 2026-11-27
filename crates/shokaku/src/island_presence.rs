@@ -13,8 +13,8 @@ pub struct Presence {
     pub sync: Vec<u8>,
     #[serde(default)]
     pub map_id: u32,
-    #[serde(default)]
-    pub heartbeat: u32,
+    #[serde(default, rename = "heartbeat", skip_serializing)]
+    _heartbeat: u32,
 }
 
 impl Presence {
@@ -45,7 +45,7 @@ pub fn exit(ctx: &Ctx<'_>, commander: Commander, req: Cs21204) -> Option<Sc21205
         return Some(Sc21205 { result: 1 });
     }
     ctx.player_state?
-        .write(Some(commander.0), |doc| {
+        .write_island_presence(commander.0, None, |doc| {
             doc.island_presence = None;
             Ok::<_, ()>(Sc21205 { result: 0 })
         })?

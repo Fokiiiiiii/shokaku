@@ -76,6 +76,36 @@ fn collection_awards(
     Some(message.encode())
 }
 
+fn project_trophy_claims(
+    payload: &[u8],
+    mut claims: std::collections::BTreeMap<u32, u32>,
+) -> Option<Vec<u8>> {
+    let mut message = WireMessage::parse(payload)?;
+    for field in message.fields.iter_mut().filter(|field| field.tag == 2) {
+        if let WireValue::LengthDelimited(bytes) = &mut field.value {
+            let mut medal = WireMessage::parse(bytes)?;
+            if let Some(id) = medal.last_varint(1).and_then(|id| u32::try_from(id).ok())
+                && let Some(timestamp) = claims.remove(&id)
+            {
+                medal.set_varint(3, u64::from(timestamp));
+                *bytes = medal.encode();
+            }
+        }
+    }
+    for (id, timestamp) in claims {
+        let medal = crate::proto::AchievementInfo {
+            id,
+            progress: 0,
+            timestamp,
+        };
+        message.fields.push(WireField {
+            tag: 2,
+            value: WireValue::LengthDelimited(medal.encode_to_vec()),
+        });
+    }
+    Some(message.encode())
+}
+
 pub fn project_with_grant(
     snapshot: &Snapshot,
     id: u32,
@@ -881,15 +911,7 @@ pub fn project_with_data(
                 || doc
                     .ship_collection
                     .as_ref()
-                    .is_some_and(|state| !state.awards.is_empty())
-                || doc
-                    .p17_social
-                    .as_ref()
-                    .is_some_and(|state| !state.trophy_claims.is_empty())
-                || doc
-                    .social_extra_packets
-                    .as_ref()
-                    .is_some_and(|state| !state.trophy_claims.is_empty()))
+                    .is_some_and(|state| !state.awards.is_empty()))
         {
             let mut message = WireMessage::parse(&payload)?;
             for field in &mut message.fields {
@@ -955,27 +977,23 @@ pub fn project_with_data(
                     });
                 }
             }
-            if let Some(claims) = doc
-                .social_extra_packets
-                .as_ref()
-                .map(|state| &state.trophy_claims)
-            {
-                for field in &mut message.fields {
-                    if field.tag != 2 {
-                        continue;
-                    }
-                    if let WireValue::LengthDelimited(bytes) = &mut field.value {
-                        let mut medal = WireMessage::parse(bytes)?;
-                        if let Some(id) = medal.last_varint(1).and_then(|id| u32::try_from(id).ok())
-                            && let Some(timestamp) = claims.get(&id)
-                        {
-                            medal.set_varint(3, u64::from(*timestamp));
-                            *bytes = medal.encode();
-                        }
-                    }
-                }
-            }
             payload = message.encode();
+        }
+        if original.packet_id == 17001 {
+            let claims = doc
+                .p17_social
+                .iter()
+                .flat_map(|state| &state.trophy_claims)
+                .chain(
+                    doc.social_extra_packets
+                        .iter()
+                        .flat_map(|state| &state.trophy_claims),
+                )
+                .map(|(&id, &timestamp)| (id, timestamp))
+                .collect::<std::collections::BTreeMap<_, _>>();
+            if !claims.is_empty() {
+                payload = project_trophy_claims(&payload, claims)?;
+            }
         }
         if original.packet_id == 11003 && !doc.cryptolalia_unlocked.is_empty() {
             let mut message = WireMessage::parse(&payload)?;
@@ -1001,9 +1019,6 @@ pub fn project_with_data(
             payload = message.encode();
             if let Some(state) = &doc.ship_collection {
                 payload = collection_awards(&payload, &state.awards)?;
-            }
-            if let Some(state) = &doc.p17_social {
-                payload = crate::p17_social::project(&payload, state)?;
             }
         }
         if original.packet_id == 15001

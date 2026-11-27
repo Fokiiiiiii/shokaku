@@ -23,7 +23,7 @@ fn island_scene_entry_heartbeat_position_and_reconnect() {
     let path = std::path::PathBuf::from(path);
     let base = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let id = base.authenticated_profile(190001).unwrap().commander_id;
-    let (server, _, _, mut auth) = common::start(&path, &base);
+    let (server, state_path, _, mut auth) = common::start(&path, &base);
     common::login(&mut auth);
     common::send(
         &mut auth,
@@ -36,12 +36,23 @@ fn island_scene_entry_heartbeat_position_and_reconnect() {
         .encode_to_vec(),
     );
     assert_eq!(read::<Sc21214>(&mut auth).result, 0);
+    let before = std::fs::read(&state_path).unwrap();
+    let doc: serde_json::Value = serde_json::from_slice(&before).unwrap();
+    assert!(doc["island_presence"].get("heartbeat").is_none());
     common::send(
         &mut auth,
         21215,
         2,
         &Cs21215 { island_id: id }.encode_to_vec(),
     );
+    common::send(
+        &mut auth,
+        21230,
+        3,
+        &Cs21230 { island_id: id }.encode_to_vec(),
+    );
+    assert_eq!(read::<Sc21231>(&mut auth).result, 0);
+    assert_eq!(std::fs::read(&state_path).unwrap(), before);
     let position = PbPlayerPosRecord {
         map_id: 1004,
         position: PbVector3 {
@@ -93,6 +104,7 @@ fn island_scene_entry_heartbeat_position_and_reconnect() {
         &Cs21230 { island_id: id }.encode_to_vec(),
     );
     assert_ne!(read::<Sc21231>(&mut auth).result, 0);
-    drop(auth);
-    drop(server);
+    drop((auth, server));
+    std::fs::remove_file(&state_path).unwrap();
+    std::fs::remove_file(state_path.with_extension("json.lock")).unwrap();
 }

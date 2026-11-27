@@ -602,7 +602,7 @@ pub fn router_with_gm(gm_enabled: bool) -> Router {
         .authed::<crate::backyard_ops::Rename, _>(crate::backyard_ops::rename)
         .authed::<crate::backyard_pop::PopEvents, _>(crate::backyard_pop::route)
         .authed::<crate::backyard_layout::RemoveShip, _>(crate::backyard_layout::remove_ship)
-        .authed_silent::<crate::backyard_layout::PutFurniture, _>(
+        .authed_silent_with_pushes::<crate::backyard_layout::PutFurniture, _>(
             crate::backyard_layout::put_furniture,
         )
         .authed::<crate::backyard_layout::SaveTheme, _>(crate::backyard_layout::save_theme)

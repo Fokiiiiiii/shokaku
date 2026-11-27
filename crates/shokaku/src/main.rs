@@ -529,6 +529,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         gamedata,
         lobby,
         snapshot,
+        created_snapshot: Arc::new(Default::default()),
         gateway,
         player_state,
         version_check,

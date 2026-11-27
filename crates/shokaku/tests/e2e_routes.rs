@@ -866,6 +866,65 @@ fn random_flagship_remove_repairs_stale_entries_and_unowned_add_is_rejected() {
 }
 
 #[test]
+fn claimed_trophy_survives_restart_without_cryptolalia() {
+    let Some(path) = common::rewrite_fixture(30, 1, false) else {
+        return;
+    };
+    let bytes = std::fs::read(&path).unwrap();
+    let mut input = bytes.as_slice();
+    let mut output = Vec::new();
+    let id = 9_876_543;
+    while let Some(mut frame) = read_frame(&mut input).unwrap() {
+        if frame.packet_id == 17001 {
+            let mut collection = Sc17001::decode(frame.payload.as_slice()).unwrap();
+            collection.finish_list.push(id);
+            collection.progress_list.push(AchievementInfo {
+                id,
+                progress: 42,
+                timestamp: 0,
+            });
+            frame.payload = collection.encode_to_vec();
+        }
+        output.extend(
+            shokaku::protocol::encode_frame(frame.packet_id, frame.packet_index, &frame.payload)
+                .unwrap(),
+        );
+    }
+    std::fs::write(&path, output).unwrap();
+    let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
+    let (server, state, _, mut client) = common::start(&path, &snapshot);
+    common::login(&mut client);
+    let request = Cs17301 { id }.encode_to_vec();
+    let claimed = Sc17302::decode(response(&mut client, 17301, &request).as_slice()).unwrap();
+    assert_eq!(claimed.result, 0);
+    let timestamp = claimed.timestamp.unwrap();
+    drop((client, server));
+
+    let (server, _, mut client) = common::launch(&path, &state, None);
+    common::login(&mut client);
+    let frames = sync(&mut client);
+    let collection = Sc17001::decode(frame(&frames, 17001)).unwrap();
+    assert_eq!(
+        collection.progress_list.iter().find(|medal| medal.id == id),
+        Some(&AchievementInfo {
+            id,
+            progress: 42,
+            timestamp
+        })
+    );
+    assert_ne!(
+        Sc17302::decode(response(&mut client, 17301, &request).as_slice())
+            .unwrap()
+            .result,
+        0
+    );
+    drop((client, server));
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_file(&state).unwrap();
+    std::fs::remove_file(state.with_extension("json.lock")).unwrap();
+}
+
+#[test]
 fn like_push_reconnect_and_unknown_group() {
     let Some(path) = common::rewrite_fixture(30, 1, true) else {
         eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");

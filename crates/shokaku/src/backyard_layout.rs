@@ -1,8 +1,8 @@
 use crate::{
     packet::Packet,
-    player::document::PlayerDocument,
+    player::{document::PlayerDocument, store::StoreError},
     proto,
-    router::{Commander, Ctx},
+    router::{Commander, Ctx, Reply},
 };
 use prost::Message;
 use std::collections::BTreeMap;
@@ -84,22 +84,18 @@ pub fn remove_ship(
     Some(proto::Sc19005 { result, exp: 0 })
 }
 
-pub fn put_furniture(ctx: &Ctx<'_>, commander: Commander, request: Option<proto::Cs19008>) {
-    let Some(request) = request else {
-        return;
-    };
-    let Some(state) = ctx.player_state else {
-        return;
-    };
-    let _ = state.write(Some(commander.0), |doc| {
-        let Some(mut dorm) = read_dorm(ctx, doc) else {
-            return Ok::<(), ()>(());
-        };
+pub fn put_furniture(
+    ctx: &Ctx<'_>,
+    commander: Commander,
+    request: proto::Cs19008,
+) -> Option<Reply<()>> {
+    let outcome = ctx.player_state?.write(Some(commander.0), |doc| {
+        let mut dorm = read_dorm(ctx, doc).ok_or(())?;
         if let Some(data) = ctx.gamedata {
             crate::backyard_ops::add_starter_furniture(&mut dorm, data);
         }
         if !valid_furniture_layout(&dorm, &request) {
-            return Ok::<(), ()>(());
+            return Err(());
         }
         let floor = proto::Furfloorputinfo {
             floor: request.floor,
@@ -115,8 +111,24 @@ pub fn put_furniture(ctx: &Ctx<'_>, commander: Commander, request: Option<proto:
             dorm.furniture_put_list.push(floor);
         }
         save_dorm(doc, &dorm);
-        Ok::<(), ()>(())
-    });
+        Ok(())
+    })?;
+    let reply = Reply::from(());
+    if let Err(StoreError::Persist(error)) = outcome {
+        eprintln!(
+            "Could not save backyard furniture layout for {}: {error}",
+            commander.0
+        );
+        return Some(reply.with_push(
+            50101,
+            &proto::Sc50101 {
+                player: proto::PlayerInfo::default(),
+                r#type: 100,
+                content: "家具の配置を保存できませんでした。もう一度お試しください。".into(),
+            },
+        ));
+    }
+    Some(reply)
 }
 
 pub fn save_theme(
