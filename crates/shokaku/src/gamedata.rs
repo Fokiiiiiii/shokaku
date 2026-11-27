@@ -624,6 +624,7 @@ impl GameData {
         let mut world_tables = BTreeMap::new();
         for name in [
             "technology_data_template",
+            "arena_data_rank",
             "skill_need_exp",
             "benefit_buff_template",
             "world_item_data_template",
@@ -635,6 +636,8 @@ impl GameData {
             "item_virtual_data_statistics",
             "equip_data_statistics",
             "world_chapter_colormask",
+            "world_chapter_random",
+            "world_chapter_template",
             "spweapon_data_statistics",
             "spweapon_upgrade",
             "spweapon_type",

@@ -98,13 +98,14 @@ fn send(stream: &mut TcpStream, id: u16, index: u16, payload: &[u8]) {
 
 #[test]
 fn sdk_login_runs_through_binary_login_and_join() {
+    let Some(snapshot_path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
+        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
+        return;
+    };
     let mut child = command("127.0.0.1:0");
     child
         .env("SHOKAKU_SDK_ACCOUNT", "yostarjp:36981240015:190001")
-        .env(
-            "SHOKAKU_LOGIN_SNAPSHOT",
-            "/fixtures/go-loginsync-648bcfcc-JP-secretary.frames",
-        )
+        .env("SHOKAKU_LOGIN_SNAPSHOT", snapshot_path)
         .env("SHOKAKU_ALLOW_STATELESS", "1");
     child.stderr(Stdio::piped());
     let mut server = Server(child.spawn().unwrap());
@@ -182,13 +183,14 @@ fn sdk_startup_rejects_invalid_configuration_and_snapshot() {
 
 #[test]
 fn sdk_can_listen_on_unspecified_address_with_advertise() {
+    let Some(snapshot_path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
+        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
+        return;
+    };
     let mut child = command("0.0.0.0:0");
     child
         .env("SHOKAKU_SDK_ACCOUNT", "yostarjp:36981240015:190001")
-        .env(
-            "SHOKAKU_LOGIN_SNAPSHOT",
-            "/fixtures/go-loginsync-648bcfcc-JP-secretary.frames",
-        )
+        .env("SHOKAKU_LOGIN_SNAPSHOT", snapshot_path)
         .env("SHOKAKU_ALLOW_STATELESS", "1")
         .env("SHOKAKU_ADVERTISE", "127.0.0.1:10000")
         .stderr(Stdio::piped());

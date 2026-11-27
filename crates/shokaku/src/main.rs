@@ -514,11 +514,17 @@ fn main() -> Result<(), Box<dyn Error>> {
     if gamedata.is_none() {
         eprintln!("GameData is unavailable; IDOL_LINK ship rename exclusion is inactive");
     }
+    let router = shokaku::routes::router_with_gm(gm);
+    let router = if gamedata.is_some() {
+        shokaku::exercise_npc::router(router)
+    } else {
+        router
+    };
     let handlers = Handlers {
         region,
         relay,
         grant,
-        router: Arc::new(shokaku::routes::router_with_gm(gm)),
+        router: Arc::new(router),
         gm,
         gamedata,
         lobby,

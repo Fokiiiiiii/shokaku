@@ -3,6 +3,7 @@ use prost::Message;
 use std::collections::BTreeSet;
 
 const MAX_SHIPS: usize = 6;
+const EXERCISE_FLEET_ID: u32 = 101;
 const MIN_NAME_CHARS: usize = 2;
 const MAX_NAME_CHARS: usize = 24;
 
@@ -235,13 +236,13 @@ pub fn update(
     let group_index = groups
         .iter()
         .position(|group| group_id(group) == Some(fleet_id));
-    let Some(group_index) = group_index else {
+    if group_index.is_none() && fleet_id != EXERCISE_FLEET_ID {
         return encode_frame(
             12103,
             frame.packet_index,
             &response(12103, frame.packet_index, 1).payload,
         );
-    };
+    }
     let unique: BTreeSet<_> = request.ship_list.iter().copied().collect();
     if request.ship_list.len() > MAX_SHIPS
         || unique.len() != request.ship_list.len()
@@ -256,9 +257,21 @@ pub fn update(
             &response(12103, frame.packet_index, 1).payload,
         );
     }
-    let updated_group = rewrite_group(&groups[group_index], Some(&request.ship_list), None)?;
     let mut updated = groups.to_vec();
-    updated[group_index] = updated_group.clone();
+    let updated_group = if let Some(index) = group_index {
+        let group = rewrite_group(&groups[index], Some(&request.ship_list), None)?;
+        updated[index] = group.clone();
+        group
+    } else {
+        let mut group = Vec::new();
+        put_u32(1, fleet_id, &mut group);
+        put_bytes(2, b"", &mut group);
+        for ship in request.ship_list {
+            put_u32(3, ship, &mut group);
+        }
+        updated.push(group.clone());
+        group
+    };
     let ack = response(12103, frame.packet_index, 0);
     let push = push(frame.packet_index, &updated_group);
     let mut encoded = encode_frame(12103, frame.packet_index, &ack.payload)?;
@@ -456,6 +469,37 @@ mod tests {
             .filter(|field| field.tag == tag)
             .map(|field| group[field.start..field.end].to_vec())
             .collect()
+    }
+
+    #[test]
+    fn exercise_fleet_save_creates_missing_imported_group() {
+        let request = Frame {
+            marker: 0,
+            packet_id: 12102,
+            packet_index: 1,
+            payload: UpdateRequest {
+                fleet_id: Some(EXERCISE_FLEET_ID),
+                ship_list: vec![172, 460],
+            }
+            .encode_to_vec(),
+        };
+        let groups = vec![group(1, &[172], false)];
+        let mut saved = Vec::new();
+        let bytes = update(&request, &groups, &BTreeSet::from([172, 460]), |value| {
+            saved = value;
+            true
+        })
+        .unwrap();
+        let output = frames(&bytes);
+        assert_eq!(output[0].packet_id, 12103);
+        assert_eq!(result_code(&output[0]), 0);
+        assert_eq!(output[1].packet_id, 12106);
+        assert_eq!(saved[0], groups[0]);
+        let pushed = groups_from_snapshot(&output[1].payload).unwrap();
+        assert_eq!(pushed, saved[1..]);
+        assert_eq!(group_id(&saved[1]), Some(EXERCISE_FLEET_ID));
+        assert_eq!(raw_fields(&saved[1], 2), [vec![0x12, 0]]);
+        assert_eq!(group_ships(&saved[1]), Some(vec![172, 460]));
     }
 
     #[test]

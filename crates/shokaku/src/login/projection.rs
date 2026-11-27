@@ -727,6 +727,9 @@ pub fn project_with_data(
             if let Some(level) = doc.gm.as_ref().and_then(|gm| gm.commander_level) {
                 payload = crate::gm::project_level(&payload, level)?;
             }
+            if let Some(progress) = &doc.exercise_npc {
+                payload = crate::exercise_npc::project(&payload, progress)?;
+            }
             if let Some(progress) = &doc.main_tutorial {
                 payload = crate::main_tutorial::project(&payload, progress)?;
             }

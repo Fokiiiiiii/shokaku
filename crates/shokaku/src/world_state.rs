@@ -1,4 +1,4 @@
-use crate::{packet::Packet, proto};
+use crate::{gamedata::GameData, packet::Packet, proto, world_intro};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 
@@ -85,11 +85,23 @@ pub struct WorldProgress {
     pub stronghold_pending: u32,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tutorial_enemy_defeated: bool,
+    #[serde(default, skip_serializing_if = "crate::world_state::zero")]
+    pub map_template: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) intro_event: Option<world_intro::Event>,
+}
+
+fn zero(value: &u32) -> bool {
+    *value == 0
 }
 
 impl WorldProgress {
     pub fn valid(&self) -> bool {
         self.sairen_chapters.len() <= 64
+            && self
+                .intro_event
+                .as_ref()
+                .is_none_or(world_intro::Event::valid)
             && self.ship_ids.len() <= 24
             && self.tasks.len() <= crate::world_tasks::WORLD_TASK_LIMIT
             && self.world_items.len() <= 512
@@ -101,23 +113,47 @@ impl WorldProgress {
             && self
                 .fleet_positions
                 .values()
-                .all(|(row, column)| *row <= MAP_MAX_ROW && *column <= MAP_MAX_COLUMN)
+                .all(|(row, column)| *row <= self.last_row() && *column <= self.last_column())
             && self.global_flags.len() <= 32
             && self.world_buffs.len() <= 64
             && self.order_times.len() <= 32
             && self.daily_task_ids.len() <= 12
-            && self.discovered_cells.len() <= 50
+            && self.discovered_cells.len() <= if self.map_template == 0 { 50 } else { 150 }
             && self
                 .discovered_cells
                 .iter()
-                .all(|(row, column)| *row <= MAP_MAX_ROW && *column <= MAP_MAX_COLUMN)
+                .all(|(row, column)| *row <= self.last_row() && *column <= self.last_column())
             && self.ship_ids.iter().all(|id| *id != 0)
             && ((self.map_id != 0 && self.enter_map_id != 0)
                 || (self.map_id == 0 && self.enter_map_id == 0))
             && self.action_power <= WORLD_MAX_STAMINA
             && self.exchange_count <= WORLD_EXCHANGE_COSTS.len() as u32
-            && self.row <= MAP_MAX_ROW
-            && self.column <= MAP_MAX_COLUMN
+            && self.row <= self.last_row()
+            && self.column <= self.last_column()
+    }
+
+    fn last_row(&self) -> u32 {
+        if self.map_template == 0 {
+            MAP_MAX_ROW
+        } else {
+            20
+        }
+    }
+
+    fn last_column(&self) -> u32 {
+        if self.map_template == 0 {
+            MAP_MAX_COLUMN
+        } else {
+            20
+        }
+    }
+
+    fn template(&self) -> u32 {
+        if self.map_template == 0 {
+            WORLD_INITIAL_TEMPLATE_ID
+        } else {
+            self.map_template
+        }
     }
 
     fn recover(&mut self, now: u32, interval: u32, monday: u32) {
@@ -241,7 +277,7 @@ impl WorldProgress {
             } else {
                 vec![proto::Worldmapid {
                     random_id: self.map_id,
-                    template_id: WORLD_INITIAL_TEMPLATE_ID,
+                    template_id: self.template(),
                 }]
             },
             sairen_chapter: self.sairen_chapters.clone(),
@@ -261,17 +297,31 @@ impl WorldProgress {
         self.world_fleets.contains_key(&id) || (self.world_fleets.is_empty() && id == 1)
     }
 
-    fn tutorial_enemy_present(&self) -> bool {
-        self.map_id == TUTORIAL_MAP && !self.tutorial_enemy_defeated
+    fn battle_enemy(&self) -> Option<(u32, (u32, u32))> {
+        if self.tutorial_enemy_defeated {
+            return None;
+        }
+        match self.map_id {
+            TUTORIAL_MAP => Some((TUTORIAL_ENEMY, TUTORIAL_ENEMY_POSITION)),
+            world_intro::TRAINING_MAP if self.map_template == 2020 => {
+                Some((world_intro::TRAINING_ENEMY, world_intro::TRAINING_CELL))
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn has_scripted_battle(&self) -> bool {
+        self.map_id == TUTORIAL_MAP || self.map_template == 2020
     }
 
     pub(crate) fn tutorial_battle(&self, enemy: u32, ships: &[u32]) -> bool {
-        self.tutorial_enemy_present()
-            && enemy == TUTORIAL_ENEMY
+        let Some((expected, position)) = self.battle_enemy() else {
+            return false;
+        };
+        enemy == expected
             && !ships.is_empty()
             && self.world_fleets.iter().any(|(&id, fleet)| {
-                self.fleet_position(id) == TUTORIAL_ENEMY_POSITION
-                    && ships.iter().all(|ship| fleet.contains(ship))
+                self.fleet_position(id) == position && ships.iter().all(|ship| fleet.contains(ship))
             })
     }
 
@@ -297,7 +347,11 @@ impl WorldProgress {
             ..Default::default()
         };
         if score > 1 {
-            self.tutorial_enemy_defeated = true;
+            if self.map_id == TUTORIAL_MAP {
+                world_intro::hornet_finished(self, TUTORIAL_ENEMY_POSITION);
+            } else {
+                world_intro::training_finished(self);
+            }
             *self.world_items.entry(100).or_default() += 20;
             response.drop_info.push(proto::Dropinfo {
                 r#type: 12,
@@ -308,23 +362,47 @@ impl WorldProgress {
         Some(response)
     }
 
-    fn map(&self) -> proto::Mapinfo {
-        let cell_list = (0..=MAP_MAX_ROW)
-            .flat_map(|row| {
-                (0..=MAP_MAX_COLUMN).map(move |column| proto::Chaptercellinfo {
-                    pos: proto::Chaptercellpos { row, column },
-                    discovered: Some(u32::from(
-                        self.map_revealed
-                            || self.discovered_cells.contains(&(row, column))
-                            || !matches!((row, column), (2, 1) | (3, 1) | (3, 2) | (3, 6)),
-                    )),
+    fn grid(&self, data: Option<&GameData>) -> BTreeMap<(u32, u32), bool> {
+        if self.map_template != 0
+            && let Some(grids) = data
+                .and_then(|data| data.world_config("world_chapter_template", self.map_template))
+                .and_then(|row| row["grids"].as_array())
+        {
+            return grids
+                .iter()
+                .filter_map(|row| {
+                    Some((
+                        (row[0].as_u64()? as u32, row[1].as_u64()? as u32),
+                        row[2].as_bool()?,
+                    ))
                 })
+                .collect();
+        }
+        (0..=MAP_MAX_ROW)
+            .flat_map(|row| {
+                (0..=MAP_MAX_COLUMN)
+                    .map(move |column| ((row, column), tutorial_cell_exists(row, column)))
+            })
+            .collect()
+    }
+
+    pub(crate) fn map_with_data(&self, data: Option<&GameData>) -> proto::Mapinfo {
+        let cell_list = self
+            .grid(data)
+            .into_iter()
+            .map(|((row, column), discovered)| proto::Chaptercellinfo {
+                pos: proto::Chaptercellpos { row, column },
+                discovered: Some(u32::from(
+                    self.map_revealed
+                        || self.discovered_cells.contains(&(row, column))
+                        || discovered,
+                )),
             })
             .collect();
         proto::Mapinfo {
             id: proto::Worldmapid {
                 random_id: self.map_id,
-                template_id: WORLD_INITIAL_TEMPLATE_ID,
+                template_id: self.template(),
             },
             cell_list,
             state_flag: if self.map_vision { vec![2] } else { Vec::new() },
@@ -350,17 +428,21 @@ impl WorldProgress {
                             effect_list: Vec::new(),
                         });
                 }
-                if self.tutorial_enemy_present() {
+                if let Some((enemy, position)) = self.battle_enemy() {
                     cells
-                        .entry(TUTORIAL_ENEMY_POSITION)
+                        .entry(position)
                         .or_default()
                         .push(proto::Worlditeminfo {
                             item_type: 6,
-                            item_id: Some(TUTORIAL_ENEMY),
+                            item_id: Some(enemy),
                             item_flag: Some(0),
                             item_data: Some(1),
                             ..Default::default()
                         });
+                }
+                if let Some(event) = &self.intro_event {
+                    let (position, attachment) = event.attachment();
+                    cells.entry(position).or_default().push(attachment);
                 }
                 cells
                     .into_iter()
@@ -430,8 +512,12 @@ fn tutorial_cell_exists(row: u32, column: u32) -> bool {
         && !matches!((row, column), (2, 1) | (3, 1) | (3, 2) | (3, 6))
 }
 
-fn map_path(start: (u32, u32), target: (u32, u32)) -> Option<Vec<proto::Chaptercellpos>> {
-    if !tutorial_cell_exists(start.0, start.1) || !tutorial_cell_exists(target.0, target.1) {
+fn map_path_with_grid(
+    start: (u32, u32),
+    target: (u32, u32),
+    can_move: impl Fn((u32, u32)) -> bool,
+) -> Option<Vec<proto::Chaptercellpos>> {
+    if !can_move(start) || !can_move(target) {
         return None;
     }
     let mut previous = BTreeMap::new();
@@ -443,14 +529,14 @@ fn map_path(start: (u32, u32), target: (u32, u32)) -> Option<Vec<proto::Chapterc
         }
         for next in [
             row.checked_sub(1).map(|next| (next, column)),
-            (row < MAP_MAX_ROW).then_some((row + 1, column)),
+            Some((row + 1, column)),
             column.checked_sub(1).map(|next| (row, next)),
-            (column < MAP_MAX_COLUMN).then_some((row, column + 1)),
+            Some((row, column + 1)),
         ]
         .into_iter()
         .flatten()
         {
-            if tutorial_cell_exists(next.0, next.1) && !previous.contains_key(&next) {
+            if can_move(next) && !previous.contains_key(&next) {
                 previous.insert(next, (row, column));
                 queue.push_back(next);
             }
@@ -677,7 +763,10 @@ pub fn activate(
             result: 0,
             world: Some(world.info()),
             chapter_award: Vec::new(),
-            count_info: count_info(1),
+            count_info: proto::Countinfo {
+                task_progress: world.progress,
+                ..count_info(1)
+            },
             port_list: Vec::new(),
             new_flag_port_list: Vec::new(),
         }),
@@ -702,7 +791,7 @@ pub fn map_request(
         .read(Some(commander.0), |document| document.world.clone())?;
     let map = progress
         .filter(|world| world.map_id == request.id && world.valid())
-        .map(|world| world.map());
+        .map(|world| world.map_with_data(ctx.gamedata));
     Some(proto::Sc33107 {
         result: u32::from(map.is_none()),
         map,
@@ -757,7 +846,16 @@ pub fn map_op(
                 if !world.fleet_exists(id) {
                     return Ok(false);
                 }
-                let Some(path) = map_path(world.fleet_position(id), (row, column)) else {
+                let grid = world.grid(ctx.gamedata);
+                let Some(path) =
+                    map_path_with_grid(world.fleet_position(id), (row, column), |cell| {
+                        if world.map_template == 0 {
+                            grid.get(&cell) == Some(&true)
+                        } else {
+                            grid.contains_key(&cell) && !(world.map_id == 1 && cell == (5, 2))
+                        }
+                    })
+                else {
                     return Ok(false);
                 };
                 if path.is_empty() || path.len() > 30 {
@@ -858,13 +956,23 @@ pub fn map_op(
             2 => Ok(true),
             8 => {
                 world.round = world.round.saturating_add(1);
+                if let Some(event) = &world.intro_event {
+                    let (position, _) = event.attachment();
+                    response.pos_list.extend(
+                        world
+                            .map_with_data(ctx.gamedata)
+                            .pos_list
+                            .into_iter()
+                            .filter(|cell| (cell.pos.row, cell.pos.column) == position),
+                    );
+                }
                 Ok(true)
             }
             12 => {
                 for pos in &request.pos_list {
                     let cell = (pos.row, pos.column);
-                    if pos.row <= MAP_MAX_ROW
-                        && pos.column <= MAP_MAX_COLUMN
+                    if pos.row <= world.last_row()
+                        && pos.column <= world.last_column()
                         && !world.discovered_cells.contains(&cell)
                     {
                         world.discovered_cells.push(cell);
@@ -872,13 +980,22 @@ pub fn map_op(
                 }
                 Ok(true)
             }
+            10 => Ok(world_intro::event(
+                world,
+                &request,
+                &mut response,
+                ctx.gamedata,
+            )),
+            13 => Ok(ctx
+                .gamedata
+                .is_some_and(|data| world_intro::travel(world, data, &request, &mut response))),
+            27 => Ok(world.map_id == 1 && world.map_template == 1001001),
             14 => {
                 let id = request.group_id;
-                let (row, column) = TUTORIAL_ENEMY_POSITION;
-                if !world.tutorial_enemy_present()
-                    || !world.fleet_exists(id)
-                    || world.fleet_position(id) != (row, column)
-                {
+                let Some((enemy, (row, column))) = world.battle_enemy() else {
+                    return Ok(false);
+                };
+                if !world.fleet_exists(id) || world.fleet_position(id) != (row, column) {
                     return Ok(false);
                 }
                 let Some((end_row, end_column)) = [
@@ -889,7 +1006,7 @@ pub fn map_op(
                 ]
                 .into_iter()
                 .find(|&(r, c)| {
-                    tutorial_cell_exists(r, c)
+                    world.grid(ctx.gamedata).get(&(r, c)) == Some(&true)
                         && !world.fleet_positions.values().any(|&pos| pos == (r, c))
                 }) else {
                     return Ok(false);
@@ -904,14 +1021,23 @@ pub fn map_op(
                     row: end_row,
                     column: end_column,
                 };
+                if enemy == TUTORIAL_ENEMY {
+                    world_intro::hornet_finished(world, (end_row, end_column));
+                }
                 response.pos_list = world
-                    .map()
+                    .map_with_data(ctx.gamedata)
                     .pos_list
                     .into_iter()
                     .filter(|cell| cell.pos == start || cell.pos == end)
                     .collect();
+                if !response.pos_list.iter().any(|cell| cell.pos == start) {
+                    response.pos_list.push(proto::Worldposinfo {
+                        pos: start.clone(),
+                        item_list: Vec::new(),
+                    });
+                }
                 response.ai_act_list.push(proto::AiAct {
-                    ai_pos: start,
+                    ai_pos: start.clone(),
                     r#type: 13,
                     move_path: vec![end],
                     pos_list: response.pos_list.clone(),
@@ -987,6 +1113,18 @@ pub fn stamina_exchange(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl WorldProgress {
+        fn map(&self) -> proto::Mapinfo {
+            self.map_with_data(None)
+        }
+    }
+
+    fn map_path(start: (u32, u32), target: (u32, u32)) -> Option<Vec<proto::Chaptercellpos>> {
+        map_path_with_grid(start, target, |(row, column)| {
+            tutorial_cell_exists(row, column)
+        })
+    }
     use prost::Message;
 
     #[test]

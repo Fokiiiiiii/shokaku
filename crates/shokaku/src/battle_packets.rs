@@ -92,11 +92,14 @@ pub fn battle_begin(
     commander: crate::router::Commander,
     request: Cs40001,
 ) -> Option<Sc40002> {
+    if request.system == crate::exercise_npc::SYSTEM_DUEL && ctx.gamedata.is_some() {
+        return crate::exercise_npc::begin(ctx, commander, request);
+    }
     if request.system == crate::world_state::SYSTEM_WORLD {
         let tutorial = ctx.player_state?.read(Some(commander.0), |doc| {
             doc.world
                 .as_ref()
-                .filter(|world| world.map_id == crate::world_state::TUTORIAL_MAP)
+                .filter(|world| world.has_scripted_battle())
                 .map(|world| world.tutorial_battle(request.data, &request.ship_id_list))
         })?;
         if let Some(valid) = tutorial {
@@ -212,12 +215,15 @@ pub(crate) fn battle_finish_with_tasks(
     commander: crate::router::Commander,
     request: Cs40003,
 ) -> Option<crate::router::Reply<Sc40004>> {
+    if request.system == crate::exercise_npc::SYSTEM_DUEL && ctx.gamedata.is_some() {
+        return crate::exercise_npc::finish(ctx, commander, request);
+    }
     if request.system == crate::world_state::SYSTEM_WORLD
         && let Some(state) = ctx.player_state
         && state.read(Some(commander.0), |doc| {
             doc.world
                 .as_ref()
-                .is_some_and(|world| world.map_id == crate::world_state::TUTORIAL_MAP)
+                .is_some_and(|world| world.has_scripted_battle())
         })?
     {
         let result = state.write(Some(commander.0), |doc| {

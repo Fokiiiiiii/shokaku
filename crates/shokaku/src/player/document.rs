@@ -266,6 +266,8 @@ pub struct PlayerDocument {
     pub commander_id: u32,
     pub exercise: exercise::ExerciseData,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exercise_npc: Option<crate::exercise_npc::Progress>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arena_shop: Option<ArenaShopState>,
     pub guild_membership: Membership,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -699,6 +701,7 @@ impl Default for PlayerDocument {
             account_id: 0,
             commander_id: 0,
             exercise: exercise::ExerciseData::default(),
+            exercise_npc: None,
             arena_shop: None,
             guild_membership: Membership::NotJoined,
             guild: None,

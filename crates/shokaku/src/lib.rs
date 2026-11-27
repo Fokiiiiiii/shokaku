@@ -138,6 +138,7 @@ pub mod shop_street;
 pub mod skill_academy;
 pub mod skill_academy_end;
 pub mod vote_packets;
+mod world_intro;
 pub mod world_state;
 
 pub mod routes;
@@ -255,6 +256,7 @@ pub mod battle_quit;
 pub mod build_exchange;
 
 pub mod exercise_fleet;
+pub mod exercise_npc;
 pub mod island_season_award;
 
 pub mod island_trade;

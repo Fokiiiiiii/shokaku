@@ -91,7 +91,10 @@ mod tests {
         drop(log);
         fs::remove_file(path).unwrap();
 
-        let failed = FrameLog::open("/dev/full").unwrap();
-        failed.record("out", "127.0.0.1:42".parse().unwrap(), &frame);
+        #[cfg(unix)]
+        {
+            let failed = FrameLog::open("/dev/full").unwrap();
+            failed.record("out", "127.0.0.1:42".parse().unwrap(), &frame);
+        }
     }
 }
