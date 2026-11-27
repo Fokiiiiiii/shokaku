@@ -44,6 +44,55 @@ fn exercise_status(router: &Router, ctx: &Ctx<'_>) -> Sc18002 {
 }
 
 #[test]
+fn fleet_power_matches_the_player_row_and_self_rank() {
+    let (Some(snapshot_path), Some(data_path)) = (
+        std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE"),
+        std::env::var_os("SHOKAKU_TEST_GAMEDATA"),
+    ) else {
+        return;
+    };
+    let snapshot_path = std::path::PathBuf::from(snapshot_path);
+    let snapshot = Snapshot::load(&snapshot_path, Region::Jp, 190001).unwrap();
+    let profile = snapshot.authenticated_profile(190001).unwrap();
+    let (server, path, _, _) = common::start(&snapshot_path, &snapshot);
+    drop(server);
+    let data = GameData::load(data_path).unwrap();
+    let state = PlayerState::load(&path, Region::Jp, profile, snapshot.owned_ship_ids()).unwrap();
+    let ctx = Ctx {
+        player_state: Some(&state),
+        grant: None,
+        snapshot: Some(&snapshot),
+        gamedata: Some(&data),
+        clock: &FixedClock(100),
+    };
+    let router = routes::router();
+    let page: Sc18202 = request(
+        &router,
+        &ctx,
+        18201,
+        Cs18201 {
+            page: 1,
+            r#type: 1,
+            act_id: None,
+        },
+    );
+    let own: Sc18204 = request(
+        &router,
+        &ctx,
+        18203,
+        Cs18203 {
+            r#type: 1,
+            act_id: None,
+        },
+    );
+    assert_eq!(page.list.len(), 1);
+    assert_eq!(page.list[0].user_id, profile.commander_id);
+    assert!(own.point > 0);
+    assert_eq!((page.list[0].point, own.rank), (own.point, 1));
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn exercise_npcs_refresh_and_persist_win_loss_score_and_attempts() {
     let (Some(snapshot_path), Some(data_path)) = (
         std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE"),

@@ -1,15 +1,19 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use prost::Message;
 
 use crate::{
+    gamedata::{GameData, ShipStatistics, list_entry},
     login::roster::Roster,
     packet::Packet,
-    proto::{Cs18201, Cs18203, RankInfoP18, Sc11003, Sc17001, Sc18202, Sc18204},
+    proto::{
+        Cs18201, Cs18203, Displayinfo, RankInfoP18, Sc11003, Sc17001, Sc18202, Sc18204, Shipinfo,
+    },
     router::{Commander, Ctx},
 };
 
 const COLLECTION_RANK_TYPE: u32 = 2;
+const POWER_RANK_TYPE: u32 = 1;
 const PAGE_SIZE: usize = 20;
 
 pub struct Page;
@@ -28,42 +32,121 @@ impl Packet for SelfRank {
     type Response = Sc18204;
 }
 
-fn collection_row(ctx: &Ctx<'_>, commander: Commander) -> Option<RankInfoP18> {
+fn rank_row(ctx: &Ctx<'_>, commander: Commander, kind: u32) -> Option<RankInfoP18> {
     let snapshot = ctx.snapshot?;
     let state = ctx.player_state?;
     let player = Sc11003::decode(snapshot.frame(11003)?.payload.as_slice()).ok()?;
     state.read(Some(commander.0), |doc| {
-        let roster = Roster::new(snapshot, ctx.grant, doc);
-        let archive = snapshot
-            .payload(17001)
-            .and_then(|bytes| Sc17001::decode(bytes).ok());
-        let mut groups: BTreeSet<_> = archive
-            .into_iter()
-            .flat_map(|archive| archive.ship_info_list)
-            .map(|ship| ship.id)
-            .collect();
-        groups.extend(roster.owned_ids().iter().filter_map(|id| {
-            let ship = roster.ship(*id)?;
-            Some(
+        let roster = Roster::new(snapshot, ctx.grant, doc).with_ship_index();
+        let point = if kind == POWER_RANK_TYPE {
+            bay_power(ctx.gamedata, &roster)
+        } else {
+            let archive = snapshot
+                .payload(17001)
+                .and_then(|bytes| Sc17001::decode(bytes).ok());
+            let mut groups: BTreeSet<_> = archive
+                .into_iter()
+                .flat_map(|archive| archive.ship_info_list)
+                .map(|ship| ship.id)
+                .collect();
+            groups.extend(roster.owned_ids().iter().filter_map(|id| {
+                let ship = roster.ship(*id)?;
+                Some(
+                    ctx.gamedata
+                        .and_then(|data| data.ship_template(ship.template_id))
+                        .map_or(ship.template_id / 10, |template| template.group_type),
+                )
+            }));
+            collection_count(&groups, |group| {
                 ctx.gamedata
-                    .and_then(|data| data.ship_template(ship.template_id))
-                    .map_or(ship.template_id / 10, |template| template.group_type),
-            )
-        }));
-        let point = collection_count(&groups, |group| {
-            ctx.gamedata
-                .and_then(|data| data.ship_statistics(group * 10 + 1))
-                .map(|ship| ship.nationality)
-        });
+                    .and_then(|data| data.ship_statistics(group * 10 + 1))
+                    .map(|ship| ship.nationality)
+            })
+        };
+        let display = player
+            .character
+            .first()
+            .and_then(|entry| roster.ship(entry.key))
+            .map(|ship| Displayinfo {
+                icon: ship.template_id,
+                skin: ship.current_skin_id,
+                marry_flag: u32::from(ship.proposed),
+                ..Default::default()
+            });
         Some(RankInfoP18 {
             user_id: commander.0,
             point,
-            name: player.name,
+            name: doc
+                .commander
+                .as_ref()
+                .and_then(|commander| commander.name.clone())
+                .unwrap_or(player.name),
             lv: player.level,
             arena_rank: doc.exercise.rank.max(1),
-            display: None,
+            display,
         })
     })?
+}
+
+fn bay_power(data: Option<&GameData>, roster: &Roster<'_>) -> u32 {
+    let Some(data) = data else { return 0 };
+    let mut strongest = BTreeMap::<u32, u32>::new();
+    let extra_level = data.gameset_number("extra_attr_level_limit").unwrap_or(100);
+    for &id in roster.owned_ids() {
+        let Some(ship) = roster
+            .ship_bytes(id)
+            .and_then(|bytes| crate::login::snapshot::normalize_snapshot_ship(&bytes))
+            .and_then(|bytes| Shipinfo::decode(bytes.as_slice()).ok())
+        else {
+            continue;
+        };
+        let Some(stats) = data.ship_statistics(ship.template_id) else {
+            continue;
+        };
+        let group = data
+            .ship_template(ship.template_id)
+            .map_or(ship.template_id / 10, |template| template.group_type);
+        if data.ship_group(group).and_then(|group| group.handbook_type) == Some(1) {
+            continue;
+        }
+        let gear = ship
+            .equip_info_list
+            .iter()
+            .filter_map(|equip| {
+                let row = data.world_config("equip_data_statistics", equip.id)?;
+                let rarity = u32::try_from(row.get("rarity")?.as_u64()?).ok()?;
+                let quality = data.world_config("equip_data_by_quality", rarity)?;
+                let base = quality.get("gear_score")?.as_u64()?;
+                let addition = quality.get("gear_score_addition")?.as_u64()?;
+                let level = row
+                    .get("level")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0);
+                u32::try_from(base.saturating_add(level.saturating_mul(addition))).ok()
+            })
+            .fold(0u32, u32::saturating_add);
+        let power = ship_power(stats, ship.level, extra_level).saturating_add(gear);
+        let entry = strongest.entry(ship.template_id).or_default();
+        *entry = (*entry).max(power);
+    }
+    strongest.into_values().fold(0, u32::saturating_add)
+}
+
+fn ship_power(stats: &ShipStatistics, level: u32, extra_level: u32) -> u32 {
+    let attr = |index| {
+        let value = |field| {
+            list_entry(field, index)
+                .and_then(serde_json::Value::as_i64)
+                .unwrap_or(0)
+        };
+        value(&stats.attrs)
+            + (i64::from(level.saturating_sub(1)) * value(&stats.attrs_growth)
+                + i64::from(level.saturating_sub(extra_level)) * value(&stats.attrs_growth_extra))
+                / 1_000
+    };
+    let score =
+        attr(0) / 5 + (1..=5).map(attr).sum::<i64>() + 2 * (attr(7) + attr(8)) + attr(9) + attr(11);
+    u32::try_from(score.max(0)).unwrap_or(u32::MAX)
 }
 
 fn collection_count(groups: &BTreeSet<u32>, nationality: impl Fn(u32) -> Option<u32>) -> u32 {
@@ -74,14 +157,13 @@ fn collection_count(groups: &BTreeSet<u32>, nationality: impl Fn(u32) -> Option<
 }
 
 pub fn page(ctx: &Ctx<'_>, commander: Commander, req: Cs18201) -> Option<Sc18202> {
-    if req.r#type != COLLECTION_RANK_TYPE {
+    if !matches!(req.r#type, POWER_RANK_TYPE | COLLECTION_RANK_TYPE) {
         return Some(Sc18202 { list: Vec::new() });
     }
-    let row = collection_row(ctx, commander);
     let start = req.page.saturating_sub(1) as usize * PAGE_SIZE;
     Some(Sc18202 {
         list: if start == 0 {
-            row.into_iter().collect()
+            rank_row(ctx, commander, req.r#type).into_iter().collect()
         } else {
             Vec::new()
         },
@@ -89,10 +171,10 @@ pub fn page(ctx: &Ctx<'_>, commander: Commander, req: Cs18201) -> Option<Sc18202
 }
 
 pub fn self_rank(ctx: &Ctx<'_>, commander: Commander, req: Cs18203) -> Option<Sc18204> {
-    if req.r#type != COLLECTION_RANK_TYPE {
+    if !matches!(req.r#type, POWER_RANK_TYPE | COLLECTION_RANK_TYPE) {
         return Some(Sc18204 { point: 0, rank: 0 });
     }
-    let Some(row) = collection_row(ctx, commander) else {
+    let Some(row) = rank_row(ctx, commander, req.r#type) else {
         return Some(Sc18204 { point: 0, rank: 0 });
     };
     Some(Sc18204 {

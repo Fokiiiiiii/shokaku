@@ -163,9 +163,7 @@ fn chapter_labels(id: u32, row: Option<&Value>) -> (Option<&str>, String) {
 }
 
 fn event_name(data: &GameData, id: u32) -> Option<&str> {
-    if crate::gm_event::ACTIVITIES.contains(&id)
-        && let Some(name) = crate::gm_event::event_name(data)
-    {
+    if let Some(name) = crate::gm_event::event_name(data, id) {
         return Some(name);
     }
     let row = data.activity_template(id)?;
@@ -291,7 +289,7 @@ pub fn search(ctx: &Ctx<'_>, collection: Collection, filter: &Filter<'_>) -> Res
             .map(|(id, _)| {
                 json!({
                     "id": id, "name": event_name(data, id),
-                    "can_toggle": crate::gm_event::ACTIVITIES.contains(&id)
+                    "can_toggle": crate::gm_event::can_toggle(data, id)
                 })
             })
             .collect(),

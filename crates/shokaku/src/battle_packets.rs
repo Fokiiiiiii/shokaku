@@ -255,6 +255,7 @@ pub(crate) fn battle_finish_with_tasks(
     let mut ship_exps = Vec::new();
     let mut mvp = 0;
     let mut daily_task = None;
+    let mut event_update = None;
     if let Some(state) = ctx.player_state {
         let outcome = state.write(Some(commander.0), |doc| {
             if request.system == 1 {
@@ -352,10 +353,11 @@ pub(crate) fn battle_finish_with_tasks(
                 if boss
                     && request.score.unwrap_or_default() > 1
                     && let Some(chapter_id) = chapter_id
-                    && let Some(points) =
+                    && let Some((points, info)) =
                         crate::gm_event::award_points(doc, ctx.clock.unix_seconds(), chapter_id)
                 {
-                    rewards.push(points);
+                    rewards.extend(points);
+                    event_update = Some(info);
                 }
                 drops = rewards;
             }
@@ -396,11 +398,12 @@ pub(crate) fn battle_finish_with_tasks(
                 drops.clear();
                 ship_exps.clear();
                 mvp = 0;
+                event_update = None;
             }
         }
         daily_task = outcome.and_then(Result::ok).flatten();
     }
-    let reply = crate::router::Reply::from(Sc40004 {
+    let mut reply = crate::router::Reply::from(Sc40004 {
         result: u32::from(!valid),
         drop_info: drops,
         extra_drop_info: Vec::new(),
@@ -410,6 +413,9 @@ pub(crate) fn battle_finish_with_tasks(
         commander_exp: Vec::new(),
         hp_drop_info: Vec::new(),
     });
+    if let Some(activity_info) = event_update {
+        reply = reply.with_push(11201, &crate::proto::Sc11201 { activity_info });
+    }
     Some(match daily_task {
         Some(task) => task.with_pushes(reply),
         None => reply,

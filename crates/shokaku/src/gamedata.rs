@@ -54,6 +54,12 @@ pub struct ShipStatistics {
     pub name: String,
     pub nationality: u32,
     #[serde(default)]
+    pub attrs: Value,
+    #[serde(default)]
+    pub attrs_growth: Value,
+    #[serde(default)]
+    pub attrs_growth_extra: Value,
+    #[serde(default)]
     pub rarity: Option<u32>,
     #[serde(rename = "type", default)]
     pub kind: Option<u32>,
@@ -635,6 +641,7 @@ impl GameData {
             "expedition_daily_template",
             "item_virtual_data_statistics",
             "equip_data_statistics",
+            "equip_data_by_quality",
             "world_chapter_colormask",
             "world_chapter_random",
             "world_chapter_template",
