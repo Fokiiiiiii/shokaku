@@ -1,10 +1,10 @@
+use super::meta_character::owned_ship;
 use crate::{
     inventory::ledger::{Cost, DropKind, Inventory},
     network::router::{Commander, Ctx},
     packet::Packet,
-    proto::{Cs63301, Cs70001, Sc12001, Sc12010, Sc63302, Sc70002, Shipinfo},
+    proto::{Cs63301, Cs70001, Sc63302, Sc70002},
 };
-use prost::Message;
 use std::collections::BTreeMap;
 
 const INVALID: u32 = 1;
@@ -31,32 +31,6 @@ impl Packet for RepairLegacy {
     const RESPONSE: u16 = 4466;
     type Request = Cs70001;
     type Response = Sc70002;
-}
-
-fn owned_ship(ctx: &Ctx<'_>, commander: Commander, ship_id: u32) -> Option<Shipinfo> {
-    let snapshot = ctx.snapshot?;
-    for frame in snapshot.frames() {
-        let ship = match frame.packet_id {
-            12001 => {
-                let ships = Sc12001::decode(frame.payload.as_slice()).ok()?.shiplist;
-                ships.into_iter().find(|ship| ship.id == ship_id)
-            }
-            12010 => {
-                let ships = Sc12010::decode(frame.payload.as_slice()).ok()?.ship_list;
-                ships.into_iter().find(|ship| ship.id == ship_id)
-            }
-            _ => None,
-        };
-        if let Some(mut ship) = ship {
-            if let Some(bytes) = ctx.player_state?.read(Some(commander.0), |doc| {
-                doc.meta_ship_updates.get(&ship_id).cloned()
-            })? {
-                ship = Shipinfo::decode(bytes.as_slice()).ok()?;
-            }
-            return Some(ship);
-        }
-    }
-    None
 }
 
 pub fn repair(ctx: &Ctx<'_>, commander: Commander, req: Cs63301) -> Option<Sc63302> {

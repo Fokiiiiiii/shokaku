@@ -294,20 +294,8 @@ pub fn equip(ctx: &Ctx<'_>, commander: Commander, request: Cs14201) -> Option<Sc
     let snapshot = ctx.snapshot?;
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let mut state = initial_state(ctx, doc).ok_or(())?;
-        if !crate::login::roster::Roster::new(snapshot, ctx.grant, doc)
-            .owned_ids()
-            .contains(&request.ship_id)
-        {
-            return Err(());
-        }
-        let ship_template_id = crate::wire::WireMessage::parse(
-            &crate::login::roster::Roster::new(snapshot, ctx.grant, doc)
-                .ship_bytes(request.ship_id)
-                .ok_or(())?,
-        )
-        .and_then(|ship| ship.last_varint(3))
-        .and_then(|id| u32::try_from(id).ok())
-        .ok_or(())?;
+        let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, doc);
+        let ship_template_id = roster.ship(request.ship_id).ok_or(())?.template_id;
         let current = state
             .owners
             .iter()
@@ -617,7 +605,6 @@ pub fn craft(ctx: &Ctx<'_>, commander: Commander, request: Cs14209) -> Option<Sc
         }
         let mut gold = u64::from(number(base_upgrade, "create_use_gold"));
         let mut template_id = base_id;
-        let mut current_points = points;
         let mut spent_threshold = create_pt;
         let mut target_seen = request.template_id == base_id;
         for _ in 0..32 {
@@ -631,7 +618,8 @@ pub fn craft(ctx: &Ctx<'_>, commander: Commander, request: Cs14209) -> Option<Sc
             let threshold = spent_threshold
                 .checked_add(number(upgrade, "upgrade_use_pt"))
                 .ok_or(())?;
-            if current_points < threshold {
+            let increases_rarity = number(current, "rarity") < number(next, "rarity");
+            if points < threshold || (template_id != base_id && increases_rarity) {
                 break;
             }
             gold = gold
@@ -646,15 +634,14 @@ pub fn craft(ctx: &Ctx<'_>, commander: Commander, request: Cs14209) -> Option<Sc
                     count: u64::from(count),
                 });
             }
-            current_points = current_points.min(threshold);
             spent_threshold = threshold;
             template_id = next_id;
             target_seen |= template_id == request.template_id;
-            if number(current, "rarity") < number(next, "rarity") {
+            if increases_rarity {
                 break;
             }
         }
-        if template_id != request.template_id || !target_seen {
+        if !target_seen {
             return Err(());
         }
         if gold > 0 {
@@ -690,7 +677,7 @@ pub fn craft(ctx: &Ctx<'_>, commander: Commander, request: Cs14209) -> Option<Sc
             attr_temp_1: 0,
             attr_temp_2: 0,
             effect: number(stats.get(&template_id).ok_or(())?, "effect_id"),
-            pt: current_points.saturating_sub(spent_threshold),
+            pt: points - spent_threshold,
         };
         store_weapon(&mut state, &info, 0);
         if !state.valid() {

@@ -199,12 +199,16 @@ fn upgrade_star_inner(
         return None;
     }
     let rarity = data.ship_statistics(current_template)?.rarity?;
-    let mut materials = Vec::new();
+    let mut returned_slots = Vec::new();
     for id in &request.material_id_list {
         let material = raw_ship(&roster, *id)?;
         let material_template_id = ship_varint(&material, 2)?;
         let material_template = data.ship_template(material_template_id)?;
-        if ship_varint(&material, 8)? != 0
+        if doc
+            .ship_locks
+            .get(id)
+            .copied()
+            .unwrap_or(ship_varint(&material, 8)? != 0)
             || data.is_meta(material_template_id)
             || data.is_blueprint(material_template.group_type)
             || (material_template.group_type != template.group_type
@@ -216,7 +220,9 @@ fn upgrade_star_inner(
         {
             return None;
         }
-        materials.push(material);
+        returned_slots.extend(
+            crate::ship::equipment_build_quick::effective_slots(&roster, doc, *id)?.into_values(),
+        );
     }
     let (baseline, mut ledger) = inventory(ctx, doc)?;
     let mut to_spend = Vec::new();
@@ -234,18 +240,14 @@ fn upgrade_star_inner(
     if !request.material_id_list.is_empty() {
         crate::equipment::spweapon::return_ships_to_bag(ctx, doc, &request.material_id_list)?;
     }
-    for material in &materials {
-        for equip in material.repeated(5).filter_map(|value| value.as_bytes()) {
-            let equip = crate::wire::WireMessage::parse(equip)?;
-            if let Some(equipment_id) = ship_varint(&equip, 1).filter(|id| *id > 0) {
-                adjust_equipment(doc, equipment_id, 1)?;
-            }
-            if let Some(skin_id) = ship_varint(&equip, 2).filter(|id| *id > 0) {
-                adjust_equip_skin(doc, skin_id, 1)?;
-            }
+    for slot in returned_slots {
+        if slot.id != 0 {
+            adjust_equipment(doc, slot.id, 1)?;
+        }
+        if slot.skin_id != 0 {
+            adjust_equip_skin(doc, slot.skin_id, 1)?;
         }
     }
-    let old_skills: BTreeSet<_> = template.buff_list.iter().copied().collect();
     let next_skills: BTreeSet<_> = next_template.buff_list.iter().copied().collect();
     let mut skills = Vec::new();
     for field in ship.fields.iter().filter(|field| field.tag == 10) {
@@ -255,7 +257,7 @@ fn upgrade_star_inner(
             skills.push(field.clone());
         }
     }
-    for skill_id in next_skills.difference(&old_skills) {
+    for skill_id in &next_skills {
         let exists = skills.iter().any(|field: &crate::wire::WireField| {
             field
                 .value
@@ -282,10 +284,24 @@ fn upgrade_star_inner(
     ship.set_varint(19, u64::from(max_level));
     for id in &request.material_id_list {
         doc.ship_advancement.remove(id);
+        doc.ship_development.remove(id);
+        doc.ship_equipment.remove(id);
+        doc.ship_equipment_upgrades.remove(id);
+        if let Some(equipment) = &mut doc.ship_equipment_build {
+            equipment.ships.remove(id);
+        }
         doc.ship_advancement_removed.insert(*id);
     }
     doc.inventory = Some(ledger);
-    doc.ship_advancement.insert(request.ship_id, ship.encode());
+    let bytes = ship.encode();
+    if let Some(saved) = doc.ship_development.get_mut(&request.ship_id) {
+        let mut progress = Shipinfo::decode(saved.as_slice()).ok()?;
+        let updated = normalized_ship(&bytes)?;
+        progress.template_id = updated.template_id;
+        progress.skill_id_list = updated.skill_id_list;
+        *saved = progress.encode_to_vec();
+    }
+    doc.ship_advancement.insert(request.ship_id, bytes);
     if let Some(academy) = &mut doc.academy {
         academy.ship_updates.remove(&request.ship_id);
         academy.world_intimacy.remove(&request.ship_id);
@@ -370,8 +386,7 @@ fn equip_skin_inner(
             ))
         });
     let old_skin = match saved_slot {
-        Some(slot) if slot.id != 0 => slot.skin_id,
-        Some(_) => return None,
+        Some(slot) => slot.skin_id,
         None => ship_varint(&raw_slot.as_ref()?.1, 2).unwrap_or_default(),
     };
     if request.equip_skin_id == 0 && old_skin == 0 {

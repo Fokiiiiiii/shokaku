@@ -116,24 +116,14 @@ impl Packet for QuickTactics {
     type Response = Sc63320;
 }
 
-fn owned_ship(ctx: &Ctx<'_>, commander: Commander, ship_id: u32) -> Option<Shipinfo> {
+pub(super) fn owned_ship(ctx: &Ctx<'_>, commander: Commander, ship_id: u32) -> Option<Shipinfo> {
     let snapshot = ctx.snapshot?;
-    for frame in snapshot.frames() {
-        let ships = match frame.packet_id {
-            12001 => Sc12001::decode(frame.payload.as_slice()).ok()?.shiplist,
-            12010 => Sc12010::decode(frame.payload.as_slice()).ok()?.ship_list,
-            _ => continue,
-        };
-        if let Some(mut ship) = ships.into_iter().find(|ship| ship.id == ship_id) {
-            if let Some(bytes) = ctx.player_state?.read(Some(commander.0), |doc| {
-                doc.meta_ship_updates.get(&ship_id).cloned()
-            })? {
-                ship = Shipinfo::decode(bytes.as_slice()).ok()?;
-            }
-            return Some(ship);
-        }
-    }
-    None
+    ctx.player_state?.read(Some(commander.0), |doc| {
+        let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, doc);
+        let bytes = roster.ship_bytes(ship_id)?;
+        let bytes = crate::login::snapshot::normalize_snapshot_ship(&bytes)?;
+        Shipinfo::decode(bytes.as_slice()).ok()
+    })?
 }
 
 fn save_ship(ctx: &Ctx<'_>, commander: Commander, ship: &Shipinfo) -> Option<bool> {

@@ -36,7 +36,7 @@ fn enhancing_and_remoulding_return_material_equipment_on_relogin() {
     for (name, contents) in [
         (
             "ship_data_template",
-            r#"{"101":{"group_type":10,"star":1,"strengthen_id":1,"equip_1":[1]}}"#,
+            r#"{"101":{"group_type":10,"star":1,"strengthen_id":1,"equip_1":[1]},"111":{"group_type":11,"star":1,"strengthen_id":1,"equip_1":[1]}}"#,
         ),
         ("equip_skin_template", r#"{"601":{"equip_type":[1]}}"#),
         (
@@ -89,7 +89,7 @@ fn enhancing_and_remoulding_return_material_equipment_on_relogin() {
                     for id in [target, material] {
                         let ship = Shipinfo {
                             id,
-                            template_id: 101,
+                            template_id: if !remould && id == material { 111 } else { 101 },
                             level: 10,
                             equip_info_list: vec![EquipskinInfo {
                                 id: 500,
@@ -99,6 +99,10 @@ fn enhancing_and_remoulding_return_material_equipment_on_relogin() {
                         };
                         doc.regular_build_exchange_ships
                             .insert(id, ship.encode_to_vec());
+                    }
+                    if !remould {
+                        doc.ship_locks.insert(target, true);
+                        doc.ship_locks.insert(material, true);
                     }
                     doc.ship_equipment_build
                         .get_or_insert_with(Default::default)
@@ -148,6 +152,26 @@ fn enhancing_and_remoulding_return_material_equipment_on_relogin() {
             .result,
             0
         );
+        if !remould {
+            let attempt = ship_development::mod_ship(
+                &ctx,
+                commander,
+                Cs12017 {
+                    ship_id: target,
+                    material_id_list: vec![material],
+                },
+            )
+            .unwrap();
+            assert_ne!(attempt.result, 0);
+            state
+                .write(Some(commander.0), |doc| {
+                    doc.ship_locks.remove(&material);
+                    Ok::<_, ()>(())
+                })
+                .unwrap()
+                .ok()
+                .unwrap();
+        }
         let result = if remould {
             ship_development::remould(
                 &ctx,
@@ -201,6 +225,21 @@ fn enhancing_and_remoulding_return_material_equipment_on_relogin() {
             skins.equip_skin_list,
             vec![Equipskininfo { id: 601, count: 1 }]
         );
+        if !remould {
+            let ship = state
+                .read(Some(commander.0), |doc| {
+                    Shipinfo::decode(doc.ship_development[&target].as_slice()).unwrap()
+                })
+                .unwrap();
+            assert_eq!(
+                ship.strength_list
+                    .iter()
+                    .find(|attr| attr.id == 2)
+                    .unwrap()
+                    .exp,
+                10
+            );
+        }
         let items = Sc15001::decode(frames[&15001].as_slice()).unwrap();
         assert!(
             !items
