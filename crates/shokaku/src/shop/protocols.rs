@@ -1,6 +1,6 @@
 use crate::{
     inventory::ledger::{Cost, Drop, DropKind, Inventory, Ledger},
-    network::router::{Commander, Ctx},
+    network::router::{Commander, Ctx, Reply},
     packet::{Packet, Required},
     player::document::SupportShopState,
     proto::Shipinfo,
@@ -334,7 +334,7 @@ pub fn medal_purchase(
     ctx: &Ctx<'_>,
     commander: Commander,
     req: MedalPurchaseRequest,
-) -> Option<MedalPurchaseResponse> {
+) -> Option<Reply<MedalPurchaseResponse>> {
     let state = ctx.player_state?;
     let snapshot = ctx.snapshot?;
     let data = ctx.gamedata?;
@@ -346,26 +346,35 @@ pub fn medal_purchase(
         .medal_goods()
         .find_map(|(id, value)| (*id == goods_id).then_some(value))
     else {
-        return Some(MedalPurchaseResponse {
-            result: Some(INVALID),
-            drop_list: Vec::new(),
-        });
+        return Some(
+            MedalPurchaseResponse {
+                result: Some(INVALID),
+                drop_list: Vec::new(),
+            }
+            .into(),
+        );
     };
     let Some(goods) = medal_goods_row(raw) else {
-        return Some(MedalPurchaseResponse {
-            result: Some(INVALID),
-            drop_list: Vec::new(),
-        });
+        return Some(
+            MedalPurchaseResponse {
+                result: Some(INVALID),
+                drop_list: Vec::new(),
+            }
+            .into(),
+        );
     };
     let all_goods = data
         .medal_goods()
         .filter_map(|(id, value)| medal_goods_row(value).map(|row| (*id, row)))
         .collect::<BTreeMap<_, _>>();
     if !medal_stock(&all_goods, commander.0, next).contains(&goods_id) {
-        return Some(MedalPurchaseResponse {
-            result: Some(INVALID),
-            drop_list: Vec::new(),
-        });
+        return Some(
+            MedalPurchaseResponse {
+                result: Some(INVALID),
+                drop_list: Vec::new(),
+            }
+            .into(),
+        );
     }
     let base = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
     let highest_ship_id = snapshot
@@ -380,6 +389,16 @@ pub fn medal_purchase(
         .max()
         .unwrap_or(0);
     let result = state.write(Some(commander.0), |doc| {
+        let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, doc);
+        let highest_ship_id = roster
+            .owned_ids()
+            .iter()
+            .chain(&doc.retired_ships)
+            .chain(&doc.ship_advancement_removed)
+            .copied()
+            .max()
+            .unwrap_or_default()
+            .max(highest_ship_id);
         let support = doc
             .support_shop
             .get_or_insert_with(SupportShopState::default);
@@ -445,31 +464,52 @@ pub fn medal_purchase(
         let granted = base.grant(&spent, &inventory_drops).map_err(|_| INVALID)?;
         *ledger = granted;
         support.medal_purchases.insert(goods_id, purchased + total);
-        for ship in new_ships {
+        for ship in &new_ships {
             support.ships.insert(ship.id, ship.encode_to_vec());
         }
-        Ok(response_drops
-            .into_iter()
-            .map(|((kind, id), number)| crate::proto::Dropinfo {
-                r#type: kind,
-                id,
-                number: number as u32,
-            })
-            .collect::<Vec<_>>())
+        Ok((
+            response_drops
+                .into_iter()
+                .map(|((kind, id), number)| crate::proto::Dropinfo {
+                    r#type: kind,
+                    id,
+                    number: number as u32,
+                })
+                .collect::<Vec<_>>(),
+            new_ships,
+        ))
     })?;
     match result {
-        Ok(drop_list) => Some(MedalPurchaseResponse {
-            result: Some(0),
-            drop_list,
-        }),
-        Err(crate::player::store::StoreError::Rejected(code)) => Some(MedalPurchaseResponse {
-            result: Some(code),
-            drop_list: Vec::new(),
-        }),
-        Err(crate::player::store::StoreError::Persist(_)) => Some(MedalPurchaseResponse {
-            result: Some(INVALID),
-            drop_list: Vec::new(),
-        }),
+        Ok((drop_list, ships)) => Some(medal_purchase_reply(drop_list, ships)),
+        Err(crate::player::store::StoreError::Rejected(code)) => Some(
+            MedalPurchaseResponse {
+                result: Some(code),
+                drop_list: Vec::new(),
+            }
+            .into(),
+        ),
+        Err(crate::player::store::StoreError::Persist(_)) => Some(
+            MedalPurchaseResponse {
+                result: Some(INVALID),
+                drop_list: Vec::new(),
+            }
+            .into(),
+        ),
+    }
+}
+
+fn medal_purchase_reply(
+    drop_list: Vec<crate::proto::Dropinfo>,
+    ships: Vec<Shipinfo>,
+) -> Reply<MedalPurchaseResponse> {
+    let reply = Reply::from(MedalPurchaseResponse {
+        result: Some(0),
+        drop_list,
+    });
+    if ships.is_empty() {
+        reply
+    } else {
+        reply.with_push(12042, &crate::proto::Sc12042 { ship_list: ships })
     }
 }
 
@@ -634,6 +674,36 @@ fn requisition_fits_dock(owned: usize, requested: u32, capacity: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn medal_ship_purchase_pushes_the_created_dock_entry() {
+        let ship = Shipinfo {
+            id: 123,
+            template_id: 105011,
+            ..Default::default()
+        };
+        let award = crate::proto::Dropinfo {
+            r#type: 4,
+            id: 105011,
+            number: 1,
+        };
+        let reply = medal_purchase_reply(vec![award], vec![ship.clone()]);
+        assert_eq!(reply.response.result, Some(0));
+        assert_eq!(reply.response.drop_list[0].id, ship.template_id);
+        assert_eq!(reply.pushes.len(), 1);
+        assert_eq!(reply.pushes[0].packet_id, 12042);
+        assert_eq!(
+            crate::proto::Sc12042::decode(reply.pushes[0].payload.as_slice())
+                .unwrap()
+                .ship_list,
+            [ship]
+        );
+        assert!(
+            medal_purchase_reply(Vec::new(), Vec::new())
+                .pushes
+                .is_empty()
+        );
+    }
 
     #[test]
     fn requisition_and_skin_preview_messages_use_the_lua_wire_fields() {

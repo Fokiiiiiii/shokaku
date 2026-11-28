@@ -45,7 +45,9 @@ pub(crate) fn register(router: Router) -> Router {
         )
         .authed::<crate::backyard::ops::Rename, _>(crate::backyard::ops::rename)
         .authed::<crate::backyard::pop::PopEvents, _>(crate::backyard::pop::route)
-        .authed::<crate::backyard::layout::RemoveShip, _>(crate::backyard::layout::remove_ship)
+        .authed_with_pushes::<crate::backyard::layout::RemoveShip, _>(
+            crate::backyard::layout::remove_ship,
+        )
         .authed_silent_with_pushes::<crate::backyard::layout::PutFurniture, _>(
             crate::backyard::layout::put_furniture,
         )

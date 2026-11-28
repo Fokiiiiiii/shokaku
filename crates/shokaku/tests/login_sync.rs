@@ -364,6 +364,22 @@ fn real_snapshot_over_tcp() {
     let response = read_frame(&mut other).unwrap().unwrap();
     assert_eq!((response.packet_id, response.packet_index), (10027, 7));
     let response = CommanderSearchResponse::decode(response.payload.as_slice()).unwrap();
+    assert_eq!(
+        (response.commander_id, response.level),
+        (Some(expected_commander_id), Some(expected_level))
+    );
+    send(
+        &mut other,
+        10026,
+        9,
+        &CommanderSearchRequest {
+            account_id: Some(190002),
+        }
+        .encode_to_vec(),
+    );
+    let response = read_frame(&mut other).unwrap().unwrap();
+    assert_eq!((response.packet_id, response.packet_index), (10027, 9));
+    let response = CommanderSearchResponse::decode(response.payload.as_slice()).unwrap();
     assert_eq!((response.commander_id, response.level), (Some(0), Some(0)));
     send(
         &mut client,

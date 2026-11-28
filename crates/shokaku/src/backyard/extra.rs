@@ -70,7 +70,7 @@ fn save_dorm(doc: &mut PlayerDocument, dorm: &proto::Sc19001) {
     });
 }
 
-fn settlement(dorm: &proto::Sc19001, now: u32) -> (u32, u32, u32) {
+pub(super) fn settlement(dorm: &proto::Sc19001, now: u32) -> (u32, u32, u32) {
     let ship_count = dorm.ship_list.iter().filter(|ship| ship.floor == 1).count() as u32;
     let elapsed = now.saturating_sub(dorm.load_time);
     let ticks = elapsed / SETTLEMENT_INTERVAL_SECONDS;
@@ -79,8 +79,43 @@ fn settlement(dorm: &proto::Sc19001, now: u32) -> (u32, u32, u32) {
     (
         fed_ticks.saturating_mul(SHIP_EXP_PER_TICK),
         fed_ticks.saturating_mul(per_tick_food),
-        now.saturating_add(SETTLEMENT_INTERVAL_SECONDS),
+        now.saturating_add(SETTLEMENT_INTERVAL_SECONDS - elapsed % SETTLEMENT_INTERVAL_SECONDS),
     )
+}
+
+pub(super) fn award_exp(
+    ctx: &Ctx<'_>,
+    doc: &mut PlayerDocument,
+    ship_id: u32,
+    exp: u32,
+) -> Result<u32, ()> {
+    use crate::fleet::naval_academy::{add_ship_exp, ship_from_document};
+    if exp == 0
+        || doc.retired_ships.contains(&ship_id)
+        || doc.ship_advancement_removed.contains(&ship_id)
+    {
+        return Ok(0);
+    }
+    let mut ship = ship_from_document(ctx, doc, ship_id).ok_or(())?;
+    if let Some(&max_level) = doc.ship_max_level_updates.get(&ship_id) {
+        ship.max_level = max_level;
+    }
+    if ship.level >= ship.max_level {
+        return Ok(0);
+    }
+    if let Some(data) = ctx.gamedata {
+        add_ship_exp(&mut ship, exp, data).ok_or(())?;
+        if ship.level == ship.max_level {
+            ship.exp = 0;
+        }
+    } else {
+        ship.exp = ship.exp.checked_add(exp).ok_or(())?;
+    }
+    doc.academy
+        .get_or_insert_with(Default::default)
+        .ship_updates
+        .insert(ship_id, ship.encode_to_vec());
+    Ok(exp)
 }
 
 fn region_offset(region: &str) -> i64 {
@@ -272,8 +307,11 @@ pub fn ship_exp(
             return Ok::<_, ()>(None);
         };
         let (exp, food, next_timestamp) = settlement(&dorm, now);
+        for ship in dorm.ship_list.iter().filter(|ship| ship.floor == 1) {
+            award_exp(ctx, doc, ship.id, exp)?;
+        }
         dorm.food = dorm.food.saturating_sub(food);
-        dorm.load_time = now;
+        dorm.load_time = next_timestamp.saturating_sub(SETTLEMENT_INTERVAL_SECONDS);
         dorm.load_exp = exp;
         dorm.load_food = food;
         dorm.next_timestamp = next_timestamp;

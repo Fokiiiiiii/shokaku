@@ -3,7 +3,7 @@ mod common;
 use prost::Message;
 use shokaku::{
     login::{Region, snapshot::Snapshot},
-    proto::{Cs18203, Cs19006, Cs19026, Cs19101, Sc18204, Sc19007, Sc19027, Sc19102},
+    proto::{Cs18203, Cs19006, Cs19026, Cs19101, Sc18204, Sc19001, Sc19007, Sc19027, Sc19102},
     protocol::read_frame,
 };
 
@@ -80,7 +80,26 @@ fn rank_self_dorm_settlement_and_visit_have_client_responses() {
     );
     let frame = read_frame(&mut auth).unwrap().unwrap();
     assert_eq!((frame.packet_id, frame.packet_index), (19102, 34));
-    assert!(Sc19102::decode(frame.payload.as_slice()).unwrap().lv > 0);
+    let visit = Sc19102::decode(frame.payload.as_slice()).unwrap();
+    let own = Sc19001::decode(snapshot.payload(19001).unwrap()).unwrap();
+    assert_eq!(visit.lv, own.lv);
+    assert_eq!(visit.furniture_put_list, own.furniture_put_list);
+
+    common::send(
+        &mut auth,
+        19101,
+        35,
+        &Cs19101 {
+            user_id: profile.commander_id + 1,
+        }
+        .encode_to_vec(),
+    );
+    let frame = read_frame(&mut auth).unwrap().unwrap();
+    assert_eq!((frame.packet_id, frame.packet_index), (19102, 35));
+    assert_eq!(
+        Sc19102::decode(frame.payload.as_slice()).unwrap(),
+        Sc19102::default()
+    );
 
     drop((auth, server));
     std::fs::remove_file(state_path).unwrap();

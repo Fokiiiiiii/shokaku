@@ -327,7 +327,13 @@ fn empty_payload(id: u16) -> Option<Vec<u8>> {
         20202 => Sc20202::default().encode_to_vec(),
         20203 => Sc20203::default().encode_to_vec(),
         20204 => Sc20204::default().encode_to_vec(),
-        19001 => Sc19001::default().encode_to_vec(),
+        19001 => Sc19001 {
+            lv: 1,
+            floor_num: 1,
+            exp_pos: 2,
+            ..Sc19001::default()
+        }
+        .encode_to_vec(),
         28000 => Sc28000::default().encode_to_vec(),
         12031 => Sc12031::default().encode_to_vec(),
         30001 => Sc30001::default().encode_to_vec(),
@@ -674,7 +680,11 @@ mod tests {
                 20202 => check::<Sc20202>(&frame.payload),
                 20203 => check::<Sc20203>(&frame.payload),
                 20204 => check::<Sc20204>(&frame.payload),
-                19001 => check::<Sc19001>(&frame.payload),
+                19001 => {
+                    check::<Sc19001>(&frame.payload);
+                    let dorm = Sc19001::decode(frame.payload.as_slice()).unwrap();
+                    assert_eq!((dorm.lv, dorm.floor_num, dorm.exp_pos), (1, 1, 2));
+                }
                 28000 => check::<Sc28000>(&frame.payload),
                 12031 => check::<Sc12031>(&frame.payload),
                 30001 => check::<Sc30001>(&frame.payload),

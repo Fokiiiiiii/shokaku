@@ -5,7 +5,7 @@ use crate::{
     inventory::ledger::{Cost, Drop, DropKind, Inventory},
     network::router::{Commander, Ctx},
     packet::Packet,
-    proto::{Cs14015, Cs15002, Cs15004, Dropinfo, Sc14016, Sc15003},
+    proto::{Cs14015, Cs15002, Cs15004, Dropinfo, Sc14016, Sc15003, Sc25001},
 };
 
 const INVALID: u32 = 1;
@@ -71,6 +71,58 @@ fn total(values: &[(u32, u32)]) -> Vec<Cost> {
         .collect()
 }
 
+fn transformed_counts(
+    baseline: &[u8],
+    doc: &crate::player::document::PlayerDocument,
+    source: u32,
+    target: u32,
+) -> Option<[(u32, u32); 2]> {
+    let projected = crate::login::projection::equipment(baseline, doc)?;
+    let bag = crate::proto::Sc14001::decode(projected.as_slice()).ok()?;
+    let count = |id| {
+        bag.equip_list
+            .iter()
+            .find(|row| row.id == id)
+            .map_or(0, |row| row.count)
+    };
+    Some([
+        (source, count(source).checked_sub(1)?),
+        (target, count(target).checked_add(1)?),
+    ])
+}
+
+#[cfg(test)]
+#[test]
+fn equipment_transform_preserves_baseline_and_saved_counts() {
+    use crate::proto::{Equipinfo, Sc14001};
+    let baseline = Sc14001 {
+        equip_list: vec![
+            Equipinfo { id: 100, count: 3 },
+            Equipinfo { id: 200, count: 2 },
+        ],
+        ..Default::default()
+    }
+    .encode_to_vec();
+    let mut doc = crate::player::document::PlayerDocument::default();
+    assert_eq!(
+        transformed_counts(&baseline, &doc, 100, 200),
+        Some([(100, 2), (200, 3)])
+    );
+    doc.equipment_inventory_deltas.extend([(100, -1), (200, 2)]);
+    assert_eq!(
+        transformed_counts(&baseline, &doc, 100, 200),
+        Some([(100, 1), (200, 5)])
+    );
+    doc.equipment
+        .get_or_insert_with(Default::default)
+        .counts
+        .extend([(100, 1), (200, 0)]);
+    assert_eq!(
+        transformed_counts(&baseline, &doc, 100, 200),
+        Some([(100, 0), (200, 1)])
+    );
+}
+
 pub fn transform_equipment(
     ctx: &Ctx<'_>,
     commander: Commander,
@@ -100,25 +152,8 @@ pub fn transform_equipment(
             return Err(());
         }
         let mut equipment = doc.equipment.clone().unwrap_or_default();
-        let base_count = snapshot
-            .payload(14001)
-            .and_then(|payload| crate::proto::Sc14001::decode(payload).ok())
-            .and_then(|message| {
-                message
-                    .equip_list
-                    .into_iter()
-                    .find(|item| item.id == request.equip_id)
-                    .map(|item| item.count)
-            })
-            .unwrap_or(0);
-        let count = equipment
-            .counts
-            .get(&request.equip_id)
-            .copied()
-            .unwrap_or(base_count);
-        if count == 0 {
-            return Err(());
-        }
+        let baseline = snapshot.payload(14001).ok_or(())?;
+        let counts = transformed_counts(baseline, doc, request.equip_id, target).ok_or(())?;
         let coin = u64::from(number(formula, "coin_consume").unwrap_or(0));
         let mut costs = Vec::new();
         if coin > 0 {
@@ -165,15 +200,7 @@ pub fn transform_equipment(
             });
         }
         ledger = inventory.grant(&ledger, &returns).map_err(|_| ())?;
-        equipment.counts.insert(request.equip_id, count - 1);
-        let target_count = equipment
-            .counts
-            .get(&target)
-            .copied()
-            .unwrap_or(0)
-            .checked_add(1)
-            .ok_or(())?;
-        equipment.counts.insert(target, target_count);
+        equipment.counts.extend(counts);
         if !equipment.valid() {
             return Err(());
         }
@@ -220,7 +247,7 @@ fn random_index(len: usize, draw: impl FnOnce(usize) -> usize) -> Option<usize> 
 pub fn use_item(ctx: &Ctx<'_>, commander: Commander, request: Cs15002) -> Option<Sc15003> {
     let snapshot = ctx.snapshot?;
     let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
-    let mut drops = Vec::<Drop>::new();
+    let mut drops = Vec::<Dropinfo>::new();
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         if request.count == 0 {
             return Err(());
@@ -232,6 +259,77 @@ pub fn use_item(ctx: &Ctx<'_>, commander: Commander, request: Cs15002) -> Option
             id: request.id,
             count: u64::from(request.count),
         };
+        if matches!(usage, "usage_skin_discount" | "usage_shop_discount") {
+            let [shop_id] = request.arg.as_slice() else {
+                return Err(());
+            };
+            if request.count != 1 {
+                return Err(());
+            }
+            let discount = crate::shop::skin_coupon::voucher_discount(
+                item.usage_arg.as_ref().ok_or(())?,
+                usage,
+                *shop_id,
+            )
+            .ok_or(())?;
+            drops.push(crate::shop::skin_coupon::buy_discounted(
+                ctx,
+                doc,
+                &inventory,
+                *shop_id,
+                discount,
+                Some(cost),
+            )?);
+            return Ok(());
+        }
+        if usage == "usage_drop_random_skin" {
+            if !request.arg.is_empty() {
+                return Err(());
+            }
+            let extras = item
+                .display_icon
+                .as_ref()
+                .map(parse_choices)
+                .unwrap_or_default();
+            drops = crate::shop::skin_coupon::open_pack(
+                ctx,
+                doc,
+                &inventory,
+                cost,
+                item.usage_arg.as_ref().ok_or(())?,
+                &extras,
+            )?;
+            return Ok(());
+        }
+        if usage == "usage_reduce_commander_time" {
+            let [box_id] = request.arg.as_slice() else {
+                return Err(());
+            };
+            let seconds =
+                crate::player::gamedata::list_entry(item.usage_arg.as_ref().ok_or(())?, 0)
+                    .and_then(Value::as_u64)
+                    .and_then(|n| u32::try_from(n).ok())
+                    .filter(|&n| n != 0)
+                    .ok_or(())?;
+            let mut state = match &doc.meowfficer {
+                Some(state) => state.clone(),
+                None => crate::meowfficer::build::initial_state(
+                    Sc25001::decode(snapshot.payload(25001).ok_or(())?).map_err(|_| ())?,
+                ),
+            };
+            let ledger = crate::meowfficer::quick::accelerate_box(
+                &mut state,
+                &inventory,
+                &doc.inventory.clone().unwrap_or_default(),
+                cost,
+                *box_id,
+                ctx.clock.unix_seconds(),
+                seconds,
+            )?;
+            doc.meowfficer = Some(state);
+            doc.inventory = Some(ledger);
+            return Ok(());
+        }
         if usage == "usage_dorm_lv_up" {
             if request.count != 1 {
                 return Err(());
@@ -318,10 +416,10 @@ pub fn use_item(ctx: &Ctx<'_>, commander: Commander, request: Cs15002) -> Option
                 DROP_ITEM => DropKind::Item,
                 _ => return Err(()),
             };
-            drops.push(Drop {
-                kind: drop_kind.clone(),
+            drops.push(Dropinfo {
+                r#type: kind,
                 id,
-                count: amount,
+                number: u32::try_from(amount).map_err(|_| ())?,
             });
             gains.push(Drop {
                 kind: drop_kind,
@@ -337,21 +435,7 @@ pub fn use_item(ctx: &Ctx<'_>, commander: Commander, request: Cs15002) -> Option
         Ok::<(), ()>(())
     });
     let success = result.is_some_and(|value| value.is_ok());
-    let drop_list = if success {
-        drops
-            .into_iter()
-            .map(|drop| Dropinfo {
-                r#type: match drop.kind {
-                    DropKind::Resource => DROP_RESOURCE,
-                    _ => DROP_ITEM,
-                },
-                id: drop.id,
-                number: u32::try_from(drop.count).unwrap_or(u32::MAX),
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let drop_list = if success { drops } else { Vec::new() };
     Some(Sc15003 {
         result: if success { 0 } else { INVALID },
         drop_list,

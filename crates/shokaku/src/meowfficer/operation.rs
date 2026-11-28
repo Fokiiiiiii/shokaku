@@ -17,13 +17,22 @@ const PLAY_ITEM_COUNTS: [u32; 3] = [1, 2, 3];
 pub(crate) fn refresh(state: &mut MeowfficerState, now: u32, region: &str) {
     let day = crate::meowfficer::economy::day(now, region) + 1;
     let home = crate::meowfficer::home::home(state);
+    let new_clean_day = home.op_days[0] != 0 && home.op_days[0] < day;
     for index in 0..3 {
-        if home.op_days[index] != day {
+        if home.op_days[index] < day {
             for slot in &mut home.slots {
                 slot.op_flag |= 1 << index;
             }
             home.op_days[index] = day;
         }
+    }
+    if new_clean_day
+        && home
+            .slots
+            .iter()
+            .any(|slot| slot.commander_id != 0 && slot.op_flag & 1 != 0)
+    {
+        home.clean = home.clean.saturating_sub(1);
     }
 }
 
@@ -38,6 +47,7 @@ fn operate(
 ) -> Result<(Sc25029, Ledger), ()> {
     let index = kind.checked_sub(1).filter(|n| *n < 3).ok_or(())? as usize;
     refresh(state, now, region);
+    crate::meowfficer::placement::settle(state, templates, now);
     let home = state.home.as_ref().ok_or(())?;
     if !(1..=15).contains(&home.level) {
         return Err(());
@@ -77,19 +87,11 @@ fn operate(
                     .find(|t| t.id == cat.template_id)
                     .ok_or(())?
                     .rarity;
-                let table = crate::meowfficer::placement::LEVEL_EXP
-                    .get(rarity.checked_sub(3).ok_or(())? as usize)
-                    .ok_or(())?;
-                if !(1..=30).contains(&cat.level) {
-                    return Err(());
-                }
-                if cat.level < 30 {
-                    cat.exp = cat.exp.saturating_add(((home_level / 4) + 1).min(4) * 250);
-                    while cat.level < 30 && cat.exp >= table[(cat.level - 1) as usize] {
-                        cat.exp -= table[(cat.level - 1) as usize];
-                        cat.level += 1;
-                    }
-                }
+                (cat.level, cat.exp) = crate::meowfficer::upgrade::add_exp(
+                    cat,
+                    rarity,
+                    ((home_level / 4) + 1).min(4) * 250,
+                );
             }
             _ => cat.home_play_time = Some(now),
         }
@@ -184,6 +186,24 @@ mod tests {
         proto::{Sc11003, Sc15001},
     };
     use prost::Message;
+
+    #[test]
+    fn dirty_home_loses_one_clean_point_at_jp_day_change() {
+        let mut state = MeowfficerState::default();
+        let home = crate::meowfficer::home::home(&mut state);
+        home.clean = 4;
+        home.slots[0].commander_id = 7;
+        refresh(&mut state, 53_999, "JP");
+        assert_eq!(state.home.as_ref().unwrap().clean, 4);
+        refresh(&mut state, 54_000, "JP");
+        let mut state: MeowfficerState =
+            serde_json::from_value(serde_json::to_value(&state).unwrap()).unwrap();
+        refresh(&mut state, 54_001, "JP");
+        assert_eq!(state.home.as_ref().unwrap().clean, 3);
+        state.home.as_mut().unwrap().slots[0].commander_id = 0;
+        refresh(&mut state, 140_400, "JP");
+        assert_eq!(state.home.as_ref().unwrap().clean, 3);
+    }
 
     #[test]
     fn operations_apply_daily_flags_experience_and_rewards() {

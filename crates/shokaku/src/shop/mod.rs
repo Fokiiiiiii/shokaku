@@ -7,4 +7,5 @@ pub mod normal;
 pub mod protocols;
 pub mod refund_info;
 pub(crate) mod routes;
+pub(crate) mod skin_coupon;
 pub mod street;

@@ -183,7 +183,7 @@ pub fn loading_pics(ctx: &Ctx<'_>, commander: Commander, request: Cs11034) -> Op
 
 pub fn project(payload: &[u8], state: &MainProfileState) -> Option<Vec<u8>> {
     let mut wire = WireMessage::parse(payload)?;
-    if !state.common_flags.is_empty() {
+    if !state.common_flags.is_empty() || !state.cancelled_common_flags.is_empty() {
         let mut existing = crate::proto::Sc11003::decode(payload).ok()?.flag_list;
         existing.retain(|flag| !state.cancelled_common_flags.contains(flag));
         existing.extend(state.common_flags.iter().copied());
@@ -275,11 +275,10 @@ mod tests {
         .encode_to_vec();
         let state = MainProfileState {
             cancelled_common_flags: BTreeSet::from([7]),
-            common_flags: BTreeSet::from([9]),
             ..MainProfileState::default()
         };
         let projected =
             crate::proto::Sc11003::decode(project(&payload, &state).unwrap().as_slice()).unwrap();
-        assert_eq!(projected.flag_list, vec![8, 9]);
+        assert_eq!(projected.flag_list, vec![8]);
     }
 }

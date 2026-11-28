@@ -225,18 +225,17 @@ pub(crate) fn ship_from_state(
     commander: Commander,
     ship_id: u32,
 ) -> Option<Shipinfo> {
-    let snapshot = ctx.snapshot?;
     ctx.player_state?.read(Some(commander.0), |doc| {
-        ship_in_document(ctx, snapshot, doc, ship_id)
+        ship_from_document(ctx, doc, ship_id)
     })?
 }
 
-fn ship_in_document(
+pub(crate) fn ship_from_document(
     ctx: &Ctx<'_>,
-    snapshot: &crate::login::snapshot::Snapshot,
     doc: &crate::player::document::PlayerDocument,
     ship_id: u32,
 ) -> Option<Shipinfo> {
+    let snapshot = ctx.snapshot?;
     let bytes = crate::login::roster::Roster::new(snapshot, ctx.grant, doc).ship_bytes(ship_id)?;
     let bytes = crate::login::snapshot::normalize_snapshot_ship(&bytes)?;
     let mut wire = crate::wire::WireMessage::parse(&bytes)?;
@@ -423,7 +422,7 @@ pub fn quick_finish_lesson(
                     .cloned()
             })
             .ok_or(())?;
-        let mut ship = ship_in_document(ctx, snapshot, doc, lesson.ship_id).ok_or(())?;
+        let mut ship = ship_from_document(ctx, doc, lesson.ship_id).ok_or(())?;
         let skill_index = ship
             .skill_id_list
             .iter()

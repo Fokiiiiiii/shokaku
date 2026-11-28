@@ -86,7 +86,7 @@ pub(crate) fn stock(
     Some(ids)
 }
 
-fn next_reset(now: u32, anchor: u32) -> u32 {
+pub(super) fn next_reset(now: u32, anchor: u32) -> u32 {
     if now < anchor {
         return anchor;
     }
@@ -157,18 +157,9 @@ pub(crate) fn stock_for_player(
     commander: Commander,
 ) -> Option<MilitaryShopResponse> {
     let now = ctx.clock.unix_seconds();
-    let anchor = ctx
-        .snapshot
-        .and_then(|snapshot| snapshot.frame(11002).or_else(|| snapshot.frame(11000)))
-        .and_then(|frame| crate::wire::WireMessage::parse(&frame.payload))
-        .and_then(|wire| wire.last_varint(2))
-        .and_then(|value| u32::try_from(value).ok())
-        .unwrap_or(0);
-    let refreshes = doc
-        .arena_shop
-        .as_ref()
-        .filter(|state| state.reset_at == next_reset(now, anchor))
-        .map_or(0, |state| state.refreshes);
+    let anchor = reset_anchor(ctx);
+    let reset_at = next_reset(now, anchor);
+    let refreshes = refresh_count(doc, reset_at);
     let mut result = response(
         MilitaryShopRequest { r#type: Some(0) },
         commander,
@@ -178,14 +169,47 @@ pub(crate) fn stock_for_player(
         ctx.gamedata?.arena_shop(1)?,
     )?;
     if let Some(shop) = &doc.normal_shop {
-        let day = super::normal::period(1, &doc.region, now);
+        let period = purchase_period(doc, now, reset_at);
         for entry in &mut result.arena_shop_list {
             if let Some(id) = entry.shop_id {
-                entry.count = Some(super::normal::count(&shop.purchases, id, day));
+                entry.count = Some(super::normal::count(&shop.purchases, id, period));
             }
         }
     }
     Some(result)
+}
+
+pub(super) fn reset_anchor(ctx: &Ctx<'_>) -> u32 {
+    ctx.snapshot
+        .and_then(|snapshot| snapshot.frame(11002).or_else(|| snapshot.frame(11000)))
+        .and_then(|frame| crate::wire::WireMessage::parse(&frame.payload))
+        .and_then(|wire| wire.last_varint(2))
+        .and_then(|value| u32::try_from(value).ok())
+        .unwrap_or(0)
+}
+
+pub(super) fn refresh_count(doc: &crate::player::document::PlayerDocument, reset_at: u32) -> u32 {
+    doc.arena_shop
+        .as_ref()
+        .filter(|state| state.reset_at == reset_at)
+        .map_or(0, |state| state.refreshes)
+}
+
+fn purchase_period(doc: &crate::player::document::PlayerDocument, now: u32, reset_at: u32) -> i64 {
+    let refreshes = refresh_count(doc, reset_at);
+    if refreshes == 0 {
+        super::normal::period(1, &doc.region, now)
+    } else {
+        -((i64::from(reset_at) << 16) + i64::from(refreshes))
+    }
+}
+
+pub(super) fn current_purchase_period(
+    ctx: &Ctx<'_>,
+    doc: &crate::player::document::PlayerDocument,
+) -> i64 {
+    let now = ctx.clock.unix_seconds();
+    purchase_period(doc, now, next_reset(now, reset_anchor(ctx)))
 }
 
 #[cfg(test)]
@@ -203,6 +227,38 @@ mod tests {
             commodity_list_5: vec![[25, 1]],
             refresh_price: vec![20],
         }
+    }
+
+    #[test]
+    fn repeat_goods_can_be_bought_again_after_each_refresh() {
+        use super::super::normal::{NormalShopState, count};
+        use crate::player::document::{ArenaShopState, PlayerDocument};
+        let mut doc = PlayerDocument {
+            region: "JP".into(),
+            ..Default::default()
+        };
+        let now = 1_700_000_000;
+        let reset_at = next_reset(now, 0);
+        let mut shop = NormalShopState::default();
+        for refreshes in 0..3 {
+            doc.arena_shop = Some(ArenaShopState {
+                reset_at,
+                refreshes,
+            });
+            let period = purchase_period(&doc, now, reset_at);
+            assert_eq!(count(&shop.purchases, 43003, period), 0);
+            shop.purchases.insert(43003, (period, 1));
+            assert_eq!(count(&shop.purchases, 43003, period), 1);
+        }
+        assert_eq!(refresh_count(&doc, reset_at + DAY_SECONDS), 0);
+        assert_eq!(
+            count(
+                &shop.purchases,
+                43003,
+                purchase_period(&doc, reset_at, reset_at + DAY_SECONDS)
+            ),
+            0
+        );
     }
 
     #[test]

@@ -8,7 +8,10 @@ use crate::{
 use prost::Message;
 use serde_json::Value;
 
+mod exchange;
 mod expedition;
+
+pub(crate) use exchange::add_meta_activity;
 
 const VOTE: u32 = 19;
 const EXPEDITION: u32 = 73;
@@ -183,7 +186,9 @@ pub(super) fn route(ctx: &Ctx<'_>, commander: Commander, req: Cs11202) -> Option
     let Some(kind) = template.get("type").and_then(number) else {
         return Some(failed.into());
     };
-    if !matches!(kind, VOTE | EXPEDITION | MANUAL_SIGN) {
+    if !matches!(kind, VOTE | EXPEDITION | MANUAL_SIGN | exchange::COUPON)
+        && !exchange::is_meta_shop(template)
+    {
         return Some(failed.into());
     }
 
@@ -212,6 +217,7 @@ pub(super) fn route(ctx: &Ctx<'_>, commander: Commander, req: Cs11202) -> Option
             })
             .and_then(|bytes| Activityinfo::decode(bytes.as_slice()).ok())
             .or(snapshot_info)
+            .or_else(|| exchange::default_meta_activity(data, req.activity_id))
             .filter(|info| {
                 !permanent.finished.contains(&info.id)
                     && (info.stop_time == 0 || now < info.stop_time)
@@ -264,12 +270,25 @@ pub(super) fn route(ctx: &Ctx<'_>, commander: Commander, req: Cs11202) -> Option
                 &mut reply,
             )?,
             VOTE => vote_packets::cast(data, template, permanent, &mut info, &req)?,
+            exchange::COUPON => {
+                reply.award_list =
+                    exchange::coupon(ctx, doc, inventory.as_ref().ok_or(())?, &mut info, &req)?;
+            }
+            exchange::SELECTABLE_SHOP => {
+                reply.award_list =
+                    exchange::meta(ctx, doc, inventory.as_ref().ok_or(())?, &mut info, &req)?;
+            }
             _ => return Err(()),
         }
-        permanent
+        doc.activity_permanent
+            .get_or_insert_with(Default::default)
             .operation_activities
             .insert(req.activity_id, info.encode_to_vec());
-        let ships = grant(ctx, doc, inventory.as_ref(), &reply.award_list)?;
+        let ships = if kind == exchange::COUPON {
+            Vec::new()
+        } else {
+            grant(ctx, doc, inventory.as_ref(), &reply.award_list)?
+        };
         let mut response = with_ships(Reply::from(reply), ships);
         if kind == EXPEDITION {
             response = response.with_push(

@@ -63,25 +63,50 @@ pub fn remove_ship(
     ctx: &Ctx<'_>,
     commander: Commander,
     request: proto::Cs19004,
-) -> Option<proto::Sc19005> {
-    let result = ctx.player_state.map(|state| {
+) -> Option<Reply<proto::Sc19005>> {
+    let result = ctx.player_state.and_then(|state| {
         state.write(Some(commander.0), |doc| {
-            let Some(mut dorm) = read_dorm(ctx, doc) else {
-                return Ok::<u32, ()>(RESULT_FAILED);
+            let mut dorm = read_dorm(ctx, doc).ok_or(())?;
+            let index = dorm
+                .ship_list
+                .iter()
+                .position(|ship| ship.id == request.ship_id && ship.id != 0)
+                .ok_or(())?;
+            let (exp, consumed_food) = if dorm.ship_list[index].floor == 1 {
+                let (exp, food, _) = super::extra::settlement(&dorm, ctx.clock.unix_seconds());
+                let training = dorm.ship_list.iter().filter(|ship| ship.floor == 1).count() as u32;
+                let awarded = super::extra::award_exp(ctx, doc, request.ship_id, exp)?;
+                (awarded, food / training)
+            } else {
+                (0, 0)
             };
-            let before = dorm.ship_list.len();
-            dorm.ship_list.retain(|ship| ship.id != request.ship_id);
-            if before == dorm.ship_list.len() || request.ship_id == 0 {
-                return Ok::<u32, ()>(RESULT_FAILED);
+            dorm.food -= consumed_food;
+            dorm.ship_list.remove(index);
+            if consumed_food > 0
+                && let Some(data) = ctx.gamedata
+            {
+                crate::backyard::ops::add_starter_furniture(&mut dorm, data);
             }
             save_dorm(doc, &dorm);
-            Ok::<u32, ()>(RESULT_OK)
+            Ok::<_, ()>((exp, (consumed_food > 0).then_some(dorm)))
         })
     });
-    let result = result
-        .and_then(|result| result.and_then(|result| result.ok()))
-        .unwrap_or(RESULT_FAILED);
-    Some(proto::Sc19005 { result, exp: 0 })
+    Some(match result.and_then(Result::ok) {
+        Some((exp, dorm)) => {
+            let reply = Reply::from(proto::Sc19005 {
+                result: RESULT_OK,
+                exp,
+            });
+            match dorm {
+                Some(dorm) => reply.with_push(19001, &dorm),
+                None => reply,
+            }
+        }
+        None => Reply::from(proto::Sc19005 {
+            result: RESULT_FAILED,
+            exp: 0,
+        }),
+    })
 }
 
 pub fn put_furniture(
@@ -262,17 +287,6 @@ fn valid_furniture_layout(dorm: &proto::Sc19001, request: &proto::Cs19008) -> bo
             return false;
         };
         *placed.entry(id).or_insert(0u32) += 1;
-        for child in &furniture.child {
-            let Some(child_id) = child.id.parse::<u32>().ok().filter(|id| *id != 0) else {
-                return false;
-            };
-            let config_id = if owned.contains_key(&child_id) {
-                child_id
-            } else {
-                child_id / 100
-            };
-            *placed.entry(config_id).or_insert(0u32) += 1;
-        }
     }
     placed
         .into_iter()
@@ -319,6 +333,35 @@ mod tests {
             parent: 0,
             ship_id: 0,
         }
+    }
+
+    #[test]
+    fn furniture_on_a_parent_counts_only_once() {
+        let mut table = furniture("1001");
+        table.child.push(proto::Childinfo {
+            id: "100200".into(),
+            x: 1,
+            y: 0,
+        });
+        let dorm = proto::Sc19001 {
+            floor_num: 1,
+            furniture_id_list: [1001, 1002]
+                .into_iter()
+                .map(|id| proto::Furnitureinfo {
+                    id,
+                    count: 1,
+                    get_time: None,
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let mut request = proto::Cs19008 {
+            floor: 1,
+            furniture_put_list: vec![table, furniture("1002")],
+        };
+        assert!(valid_furniture_layout(&dorm, &request));
+        request.furniture_put_list.push(furniture("1002"));
+        assert!(!valid_furniture_layout(&dorm, &request));
     }
 
     #[test]

@@ -27,18 +27,18 @@ const UNSUPPORTED: u32 = 500;
 const OIL_COUNT: u32 = 13;
 const DORM_UPGRADE: u32 = 50011;
 
-fn amount(value: &Value) -> u32 {
+pub(super) fn amount(value: &Value) -> u32 {
     value.as_u64().and_then(|n| n.try_into().ok()).unwrap_or(0)
 }
 
-fn entry(value: &Value, index: usize) -> &Value {
+pub(super) fn entry(value: &Value, index: usize) -> &Value {
     value
         .get(index)
         .or_else(|| value.get((index + 1).to_string()))
         .unwrap_or(&Value::Null)
 }
 
-fn window(value: &Value, region: &str, now: u32) -> bool {
+pub(super) fn window(value: &Value, region: &str, now: u32) -> bool {
     value.as_str() == Some("always")
         || matches!(
             (
@@ -163,7 +163,7 @@ fn transact(
         "buy_oil" => (OIL_COUNT, day),
         "backyard_upgrade" => (DORM_UPGRADE, 0),
         "shop_street_upgrade" => (10, day),
-        "arena_shop" => (req.id, day),
+        "arena_shop" => (req.id, super::arena::current_purchase_period(ctx, doc)),
         "shopping_street" => (
             req.id,
             day * 32 + i64::from(count(&shop.purchases, 10, day)),

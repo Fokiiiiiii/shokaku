@@ -47,6 +47,7 @@ fn reset(
         )
         .map_err(|_| ())?;
     cat.ability.clone_from(&cat.ability_origin);
+    cat.talent_choices.clear();
     cat.used_pt = 0;
     cat.ability_time = now;
     Ok((ledger, cat.clone()))
@@ -176,6 +177,7 @@ mod tests {
                 template_id: 1,
                 ability: vec![102, 201],
                 ability_origin: vec![101],
+                talent_choices: vec![103],
                 used_pt: 1,
                 ..Default::default()
             },
@@ -191,6 +193,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cat.ability, vec![101]);
+        assert!(cat.talent_choices.is_empty());
+        assert!(state.commanders[&7].talent_choices.is_empty());
         assert_eq!(cat.used_pt, 0);
         assert_eq!(
             inventory.effective(&ledger).balance(DropKind::Resource, 1),
