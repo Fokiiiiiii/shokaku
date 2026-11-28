@@ -553,8 +553,8 @@ mod tests {
             "}\n",
         );
         for source in [source.to_owned(), source.replace('\n', "\r\n")] {
-            assert!(has_result_field(&source, "ErrorReply"));
-            assert!(!has_result_field(&source, "DataReply"));
+            assert!(response_has_result(&source, "ErrorReply"));
+            assert!(!response_has_result(&source, "DataReply"));
         }
     }
 

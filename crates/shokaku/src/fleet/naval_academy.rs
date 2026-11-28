@@ -216,17 +216,24 @@ pub(crate) fn ship_from_state(
     commander: Commander,
     ship_id: u32,
 ) -> Option<Shipinfo> {
-    let snapshot = ctx.snapshot?;
     ctx.player_state?.read(Some(commander.0), |doc| {
-        let bytes =
-            crate::login::roster::Roster::new(snapshot, ctx.grant, doc).ship_bytes(ship_id)?;
-        let bytes = crate::login::snapshot::normalize_snapshot_ship(&bytes)?;
-        let mut wire = crate::wire::WireMessage::parse(&bytes)?;
-        if let Some(academy) = &doc.academy {
-            apply_ship_update(&mut wire, academy);
-        }
-        Shipinfo::decode(wire.encode().as_slice()).ok()
+        ship_from_document(ctx, doc, ship_id)
     })?
+}
+
+pub(crate) fn ship_from_document(
+    ctx: &Ctx<'_>,
+    doc: &crate::player::document::PlayerDocument,
+    ship_id: u32,
+) -> Option<Shipinfo> {
+    let snapshot = ctx.snapshot?;
+    let bytes = crate::login::roster::Roster::new(snapshot, ctx.grant, doc).ship_bytes(ship_id)?;
+    let bytes = crate::login::snapshot::normalize_snapshot_ship(&bytes)?;
+    let mut wire = crate::wire::WireMessage::parse(&bytes)?;
+    if let Some(academy) = &doc.academy {
+        apply_ship_update(&mut wire, academy);
+    }
+    Shipinfo::decode(wire.encode().as_slice()).ok()
 }
 
 pub(crate) fn add_ship_exp(

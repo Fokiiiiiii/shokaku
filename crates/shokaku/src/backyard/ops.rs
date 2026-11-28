@@ -48,7 +48,6 @@ impl BackyardState {
         });
         let mut floors = std::collections::BTreeSet::new();
         ships_valid
-            && self.ship_intimacy.len() <= MAX_FLOORS as usize * MAX_SHIPS_PER_FLOOR
             && self
                 .ship_intimacy
                 .iter()
@@ -256,6 +255,34 @@ pub fn rename(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn intimacy_history_can_exceed_the_number_of_dorm_slots() {
+        let mut dorm = proto::Sc19001 {
+            floor_num: 2,
+            exp_pos: 6,
+            ship_list: vec![proto::ShipinfoInDorm {
+                id: 13,
+                floor: 1,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut state = BackyardState {
+            snapshot: dorm.encode_to_vec(),
+            ship_intimacy: (1..=13).map(|id| (id, 5100)).collect(),
+        };
+        assert!(state.valid());
+        dorm.ship_list = (1..=13)
+            .map(|id| proto::ShipinfoInDorm {
+                id,
+                floor: if id <= 6 { 1 } else { 2 },
+                ..Default::default()
+            })
+            .collect();
+        state.snapshot = dorm.encode_to_vec();
+        assert!(!state.valid());
+    }
 
     #[test]
     fn dorm_name_validation_matches_client_length_and_blank_rules() {
