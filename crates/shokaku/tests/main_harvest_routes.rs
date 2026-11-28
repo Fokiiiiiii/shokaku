@@ -73,7 +73,7 @@ fn harvest_resource_transfers_to_level_capacity_and_persists() {
         common::launch(&snapshot_path, &state_path, Some(&gamedata));
     common::login(&mut auth);
 
-    for (kind, expected_primary, expected_field) in [(1, 100, 30), (2, 65, 0)] {
+    for (kind, expected) in [(1, [100, 20, 35, 40]), (2, [100, 55, 0, 40])] {
         common::send(
             &mut auth,
             11013,
@@ -95,24 +95,9 @@ fn harvest_resource_transfers_to_level_capacity_and_persists() {
         let resources = Sc11004::decode(push.payload.as_slice())
             .unwrap()
             .resource_list;
-        let primary_id = kind;
-        let field_id = if kind == 1 { 5 } else { 7 };
-        assert_eq!(
-            resources
-                .iter()
-                .find(|row| row.r#type == primary_id)
-                .unwrap()
-                .num,
-            expected_primary
-        );
-        assert_eq!(
-            resources
-                .iter()
-                .find(|row| row.r#type == field_id)
-                .unwrap()
-                .num,
-            expected_field
-        );
+        let balances =
+            [1, 2, 5, 7].map(|id| resources.iter().find(|row| row.r#type == id).unwrap().num);
+        assert_eq!(balances, expected);
     }
 
     common::send(

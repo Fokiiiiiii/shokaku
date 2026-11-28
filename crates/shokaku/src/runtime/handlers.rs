@@ -275,15 +275,25 @@ impl Handlers {
                 }
                 Some(bytes)
             }
-            10_026 => {
-                let profile = session
-                    .authenticated
+            10_026 => commander_lookup::handle(frame, |id| {
+                let mut profile = self
+                    .snapshot
                     .as_ref()
-                    .and_then(|id| snapshot?.authenticated_profile(*id));
-                commander_lookup::handle(frame, profile).and_then(|response| {
-                    encode_frame(response.packet_id, response.packet_index, &response.payload)
-                })
-            }
+                    .as_ref()
+                    .or_else(|| self.created_snapshot(Some(id)))?
+                    .authenticated_profile(id)?;
+                if let Some(level) = ctx
+                    .player_state
+                    .and_then(|state| state.read(Some(id), |doc| doc.gm.as_ref()?.commander_level))
+                    .flatten()
+                {
+                    profile.level = level;
+                }
+                Some(profile)
+            })
+            .and_then(|response| {
+                encode_frame(response.packet_id, response.packet_index, &response.payload)
+            }),
             _ => self
                 .lobby
                 .dispatch(session.peer, frame, &mut session.authenticated)
