@@ -241,6 +241,49 @@ fn begin(
         return None;
     }
     let public = &mut s.island.public_data;
+    if req.build_id == super::buildings::TECHNOLOGY_SITE {
+        let (&id, tech) = c
+            .technologies
+            .iter()
+            .find(|(_, tech)| tech.formula_id == req.formula_id)?;
+        let ability = u32::try_from(formula.unlock_type).ok()?;
+        if (ability != 0 && !public.ability_list.contains(&ability))
+            || public.tech.finish_list.contains(&id)
+        {
+            return None;
+        }
+        let completed = public
+            .tech
+            .repeat_finish_list
+            .iter()
+            .find(|row| row.id == id)
+            .map_or(0, |row| row.num);
+        let pending = public
+            .build_list
+            .iter()
+            .filter(|b| b.id == req.build_id)
+            .flat_map(|b| {
+                b.ship_appoint_list
+                    .iter()
+                    .filter(|a| a.formula_id == req.formula_id)
+                    .map(|a| a.cost_time_list.len() as u32)
+                    .chain(
+                        b.award_list
+                            .iter()
+                            .filter(|a| a.formula_id == req.formula_id)
+                            .flat_map(|a| a.formula_drop_list.iter().map(|d| d.num)),
+                    )
+            })
+            .fold(0u32, u32::saturating_add);
+        let max = if tech.tech_repeat.first().copied().unwrap_or(0) == 0 {
+            1
+        } else {
+            tech.tech_repeat.get(1).copied().unwrap_or(0)
+        };
+        if max != 0 && completed.saturating_add(pending).saturating_add(req.num) > max {
+            return None;
+        }
+    }
     let build = public
         .build_list
         .iter_mut()

@@ -105,7 +105,7 @@ fn finish_inner(s: &mut Sc21201, c: &IslandConfig, now: u32, req: &Cs21503) -> O
         .iter_mut()
         .find(|x| x.id == a.ship_id)
     {
-        ship.exp = ship.exp.saturating_add(exp);
+        super::ship_care::grant_exp(ship, c, exp)?;
         ship.power = ship
             .power
             .saturating_add(f.stamina_cost.saturating_mul(left))
@@ -189,11 +189,20 @@ fn award_inner(s: &mut Sc21201, c: &IslandConfig, now: u32, req: &Cs21505) -> Op
         });
     }
     let f = c.formulas.get(&formula_id)?;
+    let mut drops = product(f, count, false);
+    grant(s, &drops)?;
+    if count != 0 && req.build_id == super::buildings::TECHNOLOGY_SITE {
+        let (&id, tech) = c
+            .technologies
+            .iter()
+            .find(|(_, tech)| tech.formula_id == formula_id)?;
+        let public = &mut s.island.public_data;
+        super::plant_tech::record_finish(&mut public.tech, id, tech, count);
+        drops.extend(super::plant_tech::production_rewards(public, c, id));
+    }
     let points = f.pt_award.saturating_mul(count);
     let private = s.island.private_data.as_mut()?;
     private.season.pt = private.season.pt.saturating_add(points);
-    let drops = product(f, count, false);
-    grant(s, &drops)?;
     Some(Sc21506 {
         result: 0,
         drop_list: drops,
@@ -332,13 +341,97 @@ mod tests {
     use prost::Message;
 
     #[test]
+    fn research_awards_record_once_and_repeat_completions() {
+        let path =
+            std::env::temp_dir().join(format!("shokaku-research-award-{}", std::process::id()));
+        std::fs::create_dir(&path).unwrap();
+        for (file, json) in [
+            (
+                "island_technology_template",
+                r#"{"220101":{"formula_id":1,"island_level":1,"auto_finish":1},"30":{"formula_id":2,"island_level":1,"auto_finish":1,"tech_repeat":[1,0]}}"#,
+            ),
+            (
+                "island_formula",
+                r#"{"1":{"workload":10,"stamina_cost":1,"production_limit":1},"2":{"workload":10,"stamina_cost":1,"production_limit":10}}"#,
+            ),
+            (
+                "island_ability_template",
+                r#"{"99011":{"type":9,"effect":9011}}"#,
+            ),
+        ] {
+            std::fs::write(path.join(format!("{file}.json")), json).unwrap();
+        }
+        let c = IslandConfig::load(&path).unwrap();
+        let mut s = crate::island::snapshot::initial(7, None);
+        s.island.public_data.build_list.push(PbIslandBuild {
+            id: 702,
+            appoint_list: vec![PbIslandAppointArea {
+                id: 70201,
+                ..Default::default()
+            }],
+            ship_appoint_list: vec![PbIslandShipAppoint {
+                id: 70201,
+                formula_id: 1,
+                start_time: 1,
+                cost_time_list: vec![1],
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let req = Cs21505 {
+            build_id: 702,
+            area_id: 70201,
+            r#type: 1,
+        };
+        let first = award_inner(&mut s, &c, 2, &req).unwrap();
+        assert_eq!(
+            first.drop_list,
+            vec![Dropinfo {
+                r#type: 43,
+                id: 99011,
+                number: 1
+            }]
+        );
+        assert!(award_inner(&mut s, &c, 2, &req).is_none());
+        let a = &mut s.island.public_data.build_list[0].ship_appoint_list[0];
+        a.formula_id = 2;
+        a.cost_time_list = vec![1, 1, 1];
+        award_inner(&mut s, &c, 4, &req).unwrap();
+        award_inner(&mut s, &c, 5, &req).unwrap();
+        let saved = Sc21201::decode(s.encode_to_vec().as_slice()).unwrap();
+        assert_eq!(saved.island.public_data.tech.finish_list, [220101]);
+        assert_eq!(
+            saved.island.public_data.tech.repeat_finish_list,
+            [PbRepeatFinish { id: 30, num: 3 }]
+        );
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
     fn island_production_plant_collect_and_delegation_flow() {
         let path = std::env::temp_dir().join(format!("shokaku-production-{}", std::process::id()));
         std::fs::create_dir_all(&path).unwrap();
         std::fs::write(path.join("island_production_slot.json"), r#"{"10":{"place":101,"formula":[101001]},"11":{"place":101,"formula":[101001]},"12":{"place":101,"formula":[101001]}}"#).unwrap();
         std::fs::write(path.join("island_formula.json"), r#"{"101001":{"workload":1000,"stamina_cost":2,"production_limit":12,"cost":[[1,1]],"commission_cost":[[1,2]],"commission_product":[[2,10]],"drop_display":[[2,3]],"ship_exp":5,"pt_award":2}}"#).unwrap();
+        std::fs::write(
+            path.join("island_chara_template.json"),
+            r#"{"10110":{"power":100,"upgrade_level":[10,4],"upgrade_material":[],"upgrade_power":[]}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            path.join("island_chara_level.json"),
+            r#"{"1":{"level_up_exp":10},"2":{"level_up_exp":20}}"#,
+        )
+        .unwrap();
         let c = IslandConfig::load(&path).unwrap();
         let mut s = crate::island::snapshot::initial(7, None);
+        s.island.public_data.ship_sys.ship_list.push(PbIslandShip {
+            id: 10110,
+            lv: 1,
+            exp: 3,
+            break_lv: 1,
+            ..Default::default()
+        });
         s.island.public_data.build_list.push(PbIslandBuild {
             id: 101,
             appoint_list: vec![PbIslandAppointArea {
@@ -355,7 +448,7 @@ mod tests {
             }),
             ship_appoint_list: vec![PbIslandShipAppoint {
                 id: 10,
-                ship_id: 1,
+                ship_id: 10110,
                 formula_id: 101001,
                 max_times: 2,
                 start_time: 100,
@@ -432,6 +525,8 @@ mod tests {
         .unwrap();
         assert_eq!(final_award.drop_list[0].number, 10);
         let saved = Sc21201::decode(s.encode_to_vec().as_slice()).unwrap();
+        let ship = &saved.island.public_data.ship_sys.ship_list[0];
+        assert_eq!((ship.lv, ship.exp), (2, 3));
         let private = saved.island.private_data.unwrap();
         assert_eq!(
             private.item_list.iter().find(|x| x.id == 2).unwrap().num,

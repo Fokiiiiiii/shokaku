@@ -1,7 +1,7 @@
 use crate::island::config::IslandConfig;
 use crate::proto::{
-    Cs21605, Cs21607, Cs21611, Cs21613, PbIslandBuff, PbIslandItem, PbShipAttr, Sc21201, Sc21606,
-    Sc21608, Sc21612, Sc21614,
+    Cs21605, Cs21607, Cs21611, Cs21613, PbIslandBuff, PbIslandItem, PbIslandShip, PbShipAttr,
+    Sc21201, Sc21606, Sc21608, Sc21612, Sc21614,
 };
 use prost::Message;
 use serde_json::Value;
@@ -101,7 +101,7 @@ fn add_exp(snapshot: &mut Sc21201, config: &IslandConfig, req: &Cs21607) -> Opti
     let index = ship_index(snapshot, req.ship_id)?;
     let template = config.characters.get(&req.ship_id)?;
     let ship = &snapshot.island.public_data.ship_sys.ship_list[index];
-    let max = ship.break_lv * template.upgrade_level[0];
+    let max = ship.break_lv.saturating_mul(template.upgrade_level[0]);
     if ship.lv >= max || req.item_list.is_empty() {
         return None;
     }
@@ -114,7 +114,21 @@ fn add_exp(snapshot: &mut Sc21201, config: &IslandConfig, req: &Cs21607) -> Opti
         exp = exp.saturating_add(number(&book.usage_arg).saturating_mul(item.num));
     }
     take(snapshot, &req.item_list)?;
-    let ship = &mut snapshot.island.public_data.ship_sys.ship_list[index];
+    grant_exp(
+        &mut snapshot.island.public_data.ship_sys.ship_list[index],
+        config,
+        exp,
+    )?;
+    Some(exp)
+}
+
+pub(crate) fn grant_exp(ship: &mut PbIslandShip, config: &IslandConfig, exp: u32) -> Option<()> {
+    if exp == 0 {
+        return Some(());
+    }
+    let max = ship
+        .break_lv
+        .saturating_mul(config.characters.get(&ship.id)?.upgrade_level[0]);
     ship.exp = ship.exp.saturating_add(exp);
     while ship.lv < max {
         let needed = config.chara_levels.get(&ship.lv)?.level_up_exp;
@@ -127,7 +141,7 @@ fn add_exp(snapshot: &mut Sc21201, config: &IslandConfig, req: &Cs21607) -> Opti
     if ship.lv >= max {
         ship.exp = 0;
     }
-    Some(exp)
+    Some(())
 }
 fn upgrade_skill(snapshot: &mut Sc21201, config: &IslandConfig, id: u32) -> Option<()> {
     let index = ship_index(snapshot, id)?;

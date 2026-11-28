@@ -2,6 +2,7 @@ pub mod actions;
 pub mod auto_collection;
 pub(crate) mod book;
 pub(crate) mod book_award;
+mod buildings;
 pub(crate) mod card_chat;
 pub(crate) mod card_social;
 #[allow(dead_code)]

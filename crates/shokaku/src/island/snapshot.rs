@@ -1,4 +1,6 @@
 use prost::Message;
+
+use super::buildings::{self, TECHNOLOGY_SITE};
 use serde::{Deserialize, Serialize};
 
 use crate::proto::{
@@ -9,7 +11,6 @@ use crate::proto::{
 const INITIAL_LEVEL: u32 = 1;
 const INITIAL_SCENE: u32 = 1004;
 const INITIAL_SEASON: u32 = 5;
-const TECHNOLOGY_SITE: u32 = 702;
 const INITIAL_TECHNOLOGY_SLOT: u32 = 70201;
 const MAX_SNAPSHOT_BYTES: usize = 262_144;
 
@@ -45,13 +46,16 @@ pub(crate) fn initial(
     commander: u32,
     config: Option<&crate::player::gamedata::GameData>,
 ) -> Sc21201 {
-    let public_data = PbIslandPublic {
+    let mut public_data = PbIslandPublic {
         id: commander,
         level: INITIAL_LEVEL,
         storage_level: INITIAL_LEVEL,
         agora_level: INITIAL_LEVEL,
         ..Default::default()
     };
+    if let Some(data) = config {
+        buildings::refresh(&mut public_data, &data.island);
+    }
     let mut private_data = PbIslandPrivate::default();
     private_data.season.id = config
         .and_then(|data| data.island.season().map(|season| season.0))
@@ -87,7 +91,10 @@ pub fn route(
     request: Cs21200,
 ) -> Option<Sc21201> {
     if request.island_id != commander.0 {
-        return None;
+        let mut overview = initial(request.island_id, ctx.gamedata);
+        overview.island.private_data = None;
+        overview.player_position = PbPlayerPosRecord::default();
+        return Some(overview);
     }
     let state = ctx.player_state?;
     state
@@ -112,6 +119,7 @@ pub fn route(
                 });
             }
             if let Some(data) = ctx.gamedata {
+                buildings::refresh(&mut snapshot.island.public_data, &data.island);
                 if let Some(private) = snapshot.island.private_data.as_mut() {
                     let dress = &mut private.user_dress;
                     let colors = data.island.ids("initial_dress_colordiff");

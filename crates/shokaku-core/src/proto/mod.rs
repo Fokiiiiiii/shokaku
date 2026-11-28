@@ -10172,6 +10172,12 @@ impl crate::packet::Required for PbIslandBuff {
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
+pub struct Sc21519 {
+    #[prost(message, required, tag = "1")]
+    pub build: PbIslandBuild,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
 pub struct PbIslandBuild {
     #[prost(uint32, required, tag = "1")]
     pub id: u32,

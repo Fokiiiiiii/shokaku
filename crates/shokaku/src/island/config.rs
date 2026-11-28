@@ -40,6 +40,9 @@ pub(crate) struct IslandConfig {
     pub(crate) assistants: BTreeMap<u32, Assistant>,
     pub(crate) manage_ranks: BTreeMap<u32, ManageRank>,
     pub(crate) production_slots: BTreeMap<u32, ProductionSlot>,
+    pub(crate) production_places: BTreeMap<u32, ProductionPlace>,
+    pub(crate) ranch_animals: BTreeMap<u32, RanchAnimal>,
+    pub(crate) skins: BTreeMap<u32, IslandSkin>,
     pub(crate) formulas: BTreeMap<u32, Formula>,
     pub(crate) technologies: BTreeMap<u32, Technology>,
     spawns: BTreeMap<u32, Spawn>,
@@ -78,10 +81,30 @@ pub(crate) struct WildObject {
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct ProductionSlot {
     pub(crate) place: u32,
+    #[serde(default)]
+    pub(crate) r#type: u32,
+    #[serde(default)]
+    pub(crate) unlock_type: u32,
     #[serde(default, deserialize_with = "list")]
     pub(crate) formula: Vec<u32>,
     #[serde(default)]
     pub(crate) activity_formula: Value,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub(crate) struct ProductionPlace {
+    pub(crate) unlock_type: u32,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub(crate) struct RanchAnimal {
+    pub(crate) slot_id: u32,
+    pub(crate) unlock: u32,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub(crate) struct IslandSkin {
+    pub(crate) ship_group: u32,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -648,6 +671,9 @@ impl IslandConfig {
             assistants: source.rows("island_manage_assistant")?,
             manage_ranks: source.rows("island_manage_rank")?,
             production_slots: source.rows("island_production_slot")?,
+            production_places: source.rows("island_production_place")?,
+            ranch_animals: source.rows("island_ranch_animal")?,
+            skins: source.rows("island_skin_template")?,
             formulas: source.rows("island_formula")?,
             technologies: source.rows("island_technology_template")?,
             spawns,

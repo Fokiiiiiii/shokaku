@@ -35,7 +35,9 @@ pub(crate) fn transaction<T>(
             Some(saved) => Sc21201::decode(saved.snapshot.as_slice()).map_err(|_| ())?,
             None => crate::island::snapshot::initial(commander.0, ctx.gamedata),
         };
+        super::buildings::refresh(&mut snapshot.island.public_data, config);
         let value = f(&mut snapshot, config, ctx.clock.unix_seconds()).ok_or(())?;
+        super::buildings::refresh(&mut snapshot.island.public_data, config);
         let saved = crate::island::snapshot::IslandState {
             snapshot: snapshot.encode_to_vec(),
         };

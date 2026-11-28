@@ -8,12 +8,14 @@ use crate::{
     packet::Packet,
     player::gamedata::{GameData, ShipStatistics, list_entry},
     proto::{
-        Cs18201, Cs18203, Displayinfo, RankInfoP18, Sc11003, Sc17001, Sc18202, Sc18204, Shipinfo,
+        Cs18201, Cs18203, Displayinfo, RankInfoP18, Sc11003, Sc17001, Sc18202, Sc18204, Sc21201,
+        Shipinfo,
     },
 };
 
 const COLLECTION_RANK_TYPE: u32 = 2;
 const POWER_RANK_TYPE: u32 = 1;
+const ISLAND_SEASON_RANK_TYPE: u32 = 11;
 const PAGE_SIZE: usize = 20;
 
 pub struct Page;
@@ -32,13 +34,25 @@ impl Packet for SelfRank {
     type Response = Sc18204;
 }
 
-fn rank_row(ctx: &Ctx<'_>, commander: Commander, kind: u32) -> Option<RankInfoP18> {
+fn rank_row(
+    ctx: &Ctx<'_>,
+    commander: Commander,
+    kind: u32,
+    act_id: Option<u32>,
+) -> Option<RankInfoP18> {
     let snapshot = ctx.snapshot?;
     let state = ctx.player_state?;
     let player = Sc11003::decode(snapshot.frame(11003)?.payload.as_slice()).ok()?;
     state.read(Some(commander.0), |doc| {
         let roster = Roster::new(snapshot, ctx.grant, doc).with_ship_index();
-        let point = if kind == POWER_RANK_TYPE {
+        let mut arena_rank = doc.exercise.rank.max(1);
+        let point = if kind == ISLAND_SEASON_RANK_TYPE {
+            let island = Sc21201::decode(doc.island.as_ref()?.snapshot.as_slice())
+                .ok()?
+                .island;
+            arena_rank = island.public_data.level;
+            season_points(island.private_data.as_ref()?, act_id?)?
+        } else if kind == POWER_RANK_TYPE {
             bay_power(ctx.gamedata, &roster)
         } else {
             let archive = snapshot
@@ -82,7 +96,7 @@ fn rank_row(ctx: &Ctx<'_>, commander: Commander, kind: u32) -> Option<RankInfoP1
                 .and_then(|commander| commander.name.clone())
                 .unwrap_or(player.name),
             lv: player.level,
-            arena_rank: doc.exercise.rank.max(1),
+            arena_rank,
             display,
         })
     })?
@@ -156,14 +170,33 @@ fn collection_count(groups: &BTreeSet<u32>, nationality: impl Fn(u32) -> Option<
         .count() as u32
 }
 
+fn season_points(private: &crate::proto::PbIslandPrivate, id: u32) -> Option<u32> {
+    if id != 0 && private.season.id == id {
+        return Some(private.season.pt);
+    }
+    private
+        .season_review_list
+        .iter()
+        .find(|review| review.id == id)?
+        .count_list
+        .iter()
+        .find(|row| row.key == crate::island::packets::SEASON_REVIEW_POINTS)
+        .map(|row| row.value)
+}
+
 pub fn page(ctx: &Ctx<'_>, commander: Commander, req: Cs18201) -> Option<Sc18202> {
-    if !matches!(req.r#type, POWER_RANK_TYPE | COLLECTION_RANK_TYPE) {
+    if !matches!(
+        req.r#type,
+        POWER_RANK_TYPE | COLLECTION_RANK_TYPE | ISLAND_SEASON_RANK_TYPE
+    ) {
         return Some(Sc18202 { list: Vec::new() });
     }
     let start = req.page.saturating_sub(1) as usize * PAGE_SIZE;
     Some(Sc18202 {
         list: if start == 0 {
-            rank_row(ctx, commander, req.r#type).into_iter().collect()
+            rank_row(ctx, commander, req.r#type, req.act_id)
+                .into_iter()
+                .collect()
         } else {
             Vec::new()
         },
@@ -171,10 +204,13 @@ pub fn page(ctx: &Ctx<'_>, commander: Commander, req: Cs18201) -> Option<Sc18202
 }
 
 pub fn self_rank(ctx: &Ctx<'_>, commander: Commander, req: Cs18203) -> Option<Sc18204> {
-    if !matches!(req.r#type, POWER_RANK_TYPE | COLLECTION_RANK_TYPE) {
+    if !matches!(
+        req.r#type,
+        POWER_RANK_TYPE | COLLECTION_RANK_TYPE | ISLAND_SEASON_RANK_TYPE
+    ) {
         return Some(Sc18204 { point: 0, rank: 0 });
     }
-    let Some(row) = rank_row(ctx, commander, req.r#type) else {
+    let Some(row) = rank_row(ctx, commander, req.r#type, req.act_id) else {
         return Some(Sc18204 { point: 0, rank: 0 });
     };
     Some(Sc18204 {

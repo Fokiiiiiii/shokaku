@@ -29,6 +29,9 @@ fn update<T>(
             None => crate::island::snapshot::initial(commander.0, ctx.gamedata),
         };
         let result = f(&mut snapshot).ok_or(())?;
+        if let Some(data) = ctx.gamedata {
+            super::buildings::refresh(&mut snapshot.island.public_data, &data.island);
+        }
         let saved = crate::island::snapshot::IslandState {
             snapshot: snapshot.encode_to_vec(),
         };

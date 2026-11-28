@@ -121,14 +121,83 @@ fn finish_inner(s: &mut Sc21201, c: &IslandConfig, id: u32) -> Option<()> {
     {
         return None;
     }
-    if tech.tech_repeat.first().copied().unwrap_or(0) == 0 {
-        p.tech.finish_list.push(id);
-    } else {
-        p.tech
-            .repeat_finish_list
-            .push(PbRepeatFinish { id, num: 1 });
-    }
+    record_finish(&mut p.tech, id, tech, 1);
     Some(())
+}
+
+pub(crate) fn production_rewards(
+    public: &mut PbIslandPublic,
+    config: &IslandConfig,
+    tech_id: u32,
+) -> Vec<Dropinfo> {
+    let (kind, effect) = match tech_id {
+        520001 => (2, 602),
+        530001 => (2, 603),
+        540001 => (2, 604),
+        _ => (
+            9,
+            match tech_id {
+                140101 => 70202,
+                210101..=210104 => 9021 + tech_id - 210101,
+                220101..=220104 => 9011 + tech_id - 220101,
+                310101..=310104 => 9001 + tech_id - 310101,
+                320101..=320102 => 9111 + tech_id - 320101,
+                330101..=330104 => 9101 + tech_id - 330101,
+                510101 => 9062,
+                520101 => 9072,
+                530101 => 9082,
+                540101 => 9092,
+                620101 => 9042,
+                630101 => 9202,
+                640101 => 9204,
+                650101 => 9206,
+                660101 => 9208,
+                _ => return Vec::new(),
+            },
+        ),
+    };
+    let Some((&id, _)) = config
+        .abilities
+        .iter()
+        .find(|(_, row)| row.r#type == kind && row.effect == effect)
+    else {
+        return Vec::new();
+    };
+    if public.ability_list.contains(&id) {
+        return Vec::new();
+    }
+    public.ability_list.push(id);
+    vec![Dropinfo {
+        r#type: 43,
+        id,
+        number: 1,
+    }]
+}
+
+pub(crate) fn record_finish(
+    state: &mut PbIslandTech,
+    id: u32,
+    tech: &super::config::Technology,
+    count: u32,
+) {
+    if count == 0 {
+        return;
+    }
+    if tech.tech_repeat.first().copied().unwrap_or(0) == 0 {
+        if !state.finish_list.contains(&id) {
+            state.finish_list.push(id);
+        }
+    } else if let Some(entry) = state
+        .repeat_finish_list
+        .iter_mut()
+        .find(|entry| entry.id == id)
+    {
+        entry.num = entry.num.saturating_add(count);
+    } else {
+        state
+            .repeat_finish_list
+            .push(PbRepeatFinish { id, num: count });
+    }
 }
 macro_rules! handler {
     ($name:ident, $req:ty, $resp:ident, $body:expr) => {

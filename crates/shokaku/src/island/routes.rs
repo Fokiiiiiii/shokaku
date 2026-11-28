@@ -26,15 +26,23 @@ pub(crate) fn register(router: Router) -> Router {
         .authed::<crate::island::card_social::Label, _>(crate::island::card_social::label)
         .authed::<crate::island::book::Card, _>(crate::island::book::card)
         .authed::<crate::island::book::Condition, _>(crate::island::book::condition)
-        .authed::<crate::island::book::Unlock, _>(crate::island::book::unlock)
+        .authed_with_pushes::<crate::island::book::Unlock, _>(|ctx, commander, req| {
+            super::buildings::with_pushes(ctx, commander, req, super::book::unlock)
+        })
         .authed::<crate::island::book::Points, _>(crate::island::book::points)
         .authed::<crate::island::book_award::Award, _>(crate::island::book_award::award)
         .authed::<crate::island::tasks::Accept, _>(crate::island::tasks::accept)
         .authed::<crate::island::tasks::Trace, _>(crate::island::tasks::trace)
         .authed::<crate::island::tasks::Update, _>(crate::island::tasks::update)
-        .authed::<crate::island::tasks::Submit, _>(crate::island::tasks::submit)
-        .authed::<crate::island::extra::SubmitAll, _>(crate::island::extra::submit_all)
-        .authed::<crate::island::extra::AchievementAward, _>(crate::island::extra::award)
+        .authed_with_pushes::<crate::island::tasks::Submit, _>(|ctx, commander, req| {
+            super::buildings::with_pushes(ctx, commander, req, super::tasks::submit)
+        })
+        .authed_with_pushes::<crate::island::extra::SubmitAll, _>(|ctx, commander, req| {
+            super::buildings::with_pushes(ctx, commander, req, super::extra::submit_all)
+        })
+        .authed_with_pushes::<crate::island::extra::AchievementAward, _>(|ctx, commander, req| {
+            super::buildings::with_pushes(ctx, commander, req, super::extra::award)
+        })
         .authed_silent::<crate::island::extra::AchievementUpdate, _>(crate::island::extra::update)
         .authed::<crate::island::extra::Fishing, _>(crate::island::extra::fishing)
         .authed::<crate::island::fishing_exchange::Finish, _>(
@@ -73,7 +81,9 @@ pub(crate) fn register(router: Router) -> Router {
         .authed::<crate::island::delegation::Exchange, _>(crate::island::delegation::exchange)
         .authed::<crate::island::delegation::Start, _>(crate::island::delegation::start)
         .authed::<crate::island::production::Finish, _>(crate::island::production::finish)
-        .authed::<crate::island::production::Award, _>(crate::island::production::award)
+        .authed_with_pushes::<crate::island::production::Award, _>(|ctx, commander, req| {
+            super::buildings::with_pushes(ctx, commander, req, super::production::award)
+        })
         .authed::<crate::island::production::Collect, _>(crate::island::production::collect)
         .authed::<crate::island::production::Plant, _>(crate::island::production::plant)
         .authed::<crate::island::wild::Gather, _>(crate::island::wild::gather)
@@ -88,7 +98,9 @@ pub(crate) fn register(router: Router) -> Router {
         .authed::<crate::island::auto_collection::List, _>(crate::island::auto_collection::list)
         .authed::<crate::island::plant_tech::Harvest, _>(crate::island::plant_tech::harvest)
         .authed::<crate::island::plant_tech::Stop, _>(crate::island::plant_tech::stop)
-        .authed::<crate::island::plant_tech::Unlock, _>(crate::island::plant_tech::unlock)
+        .authed_with_pushes::<crate::island::plant_tech::Unlock, _>(|ctx, commander, req| {
+            super::buildings::with_pushes(ctx, commander, req, super::plant_tech::unlock)
+        })
         .authed::<crate::island::plant_tech::Finish, _>(crate::island::plant_tech::finish)
         .authed::<crate::island::order_manage::Load, _>(crate::island::order_manage::load_route)
         .authed::<crate::island::order_manage::Open, _>(crate::island::order_manage::open_route)

@@ -320,22 +320,12 @@ impl Router {
             .next()
             .unwrap_or("");
         let source = include_str!("../../../shokaku-core/src/proto/mod.rs");
-        let declaration = format!("pub struct {name} {{\n");
-        let has_result = source
-            .split_once(&declaration)
-            .and_then(|(_, rest)| rest.split_once("\n}"))
-            .is_some_and(|(body, _)| {
-                body.lines().collect::<Vec<_>>().windows(2).any(|lines| {
-                    lines[0].contains("tag = \"1\"")
-                        && lines[1].trim_start().starts_with("pub result:")
-                })
-            });
         self.handlers.insert(
             P::REQUEST,
             Handler {
                 run,
                 response: P::RESPONSE,
-                has_result,
+                has_result: response_has_result(source, name),
                 failure_payload: P::failure_response().map(|message| message.encode_to_vec()),
             },
         );
@@ -384,6 +374,22 @@ impl Router {
             })
         })
     }
+}
+
+fn response_has_result(source: &str, name: &str) -> bool {
+    let declaration = format!("pub struct {name} {{");
+    source
+        .split_once(&declaration)
+        .and_then(|(_, rest)| {
+            rest.strip_prefix("\r\n")
+                .or_else(|| rest.strip_prefix('\n'))
+        })
+        .and_then(|rest| rest.split_once("\n}"))
+        .is_some_and(|(body, _)| {
+            body.lines().zip(body.lines().skip(1)).any(|(attr, field)| {
+                attr.contains("tag = \"1\"") && field.trim_start().starts_with("pub result:")
+            })
+        })
 }
 
 fn frames<R: Message>(request: &Frame, id: u16, result: Reply<R>) -> Option<Vec<Frame>> {
@@ -511,6 +517,26 @@ mod tests {
             single.dispatch_all(&ctx, &session, &frame).unwrap().len(),
             1
         );
+    }
+
+    #[test]
+    fn detects_result_fields_in_lf_and_crlf_protocol_sources() {
+        let source = concat!(
+            "pub struct ErrorReply {\n",
+            "    #[prost(uint32, required, tag = \"1\")]\n",
+            "    pub result: u32,\n",
+            "}\n",
+            "pub struct DataReply {\n",
+            "    #[prost(uint32, required, tag = \"1\")]\n",
+            "    pub value: u32,\n",
+            "    #[prost(uint32, required, tag = \"2\")]\n",
+            "    pub result: u32,\n",
+            "}\n",
+        );
+        for source in [source.to_owned(), source.replace('\n', "\r\n")] {
+            assert!(response_has_result(&source, "ErrorReply"));
+            assert!(!response_has_result(&source, "DataReply"));
+        }
     }
 
     #[test]

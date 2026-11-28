@@ -5,7 +5,8 @@ use prost::Message;
 use shokaku::{
     login::{Region, snapshot::Snapshot},
     proto::{
-        Cs21002, Cs21004, Cs21008, Cs21010, Cs21200, Sc21003, Sc21005, Sc21009, Sc21011, Sc21201,
+        Cs21002, Cs21004, Cs21008, Cs21010, Cs21200, Cs21202, Sc21003, Sc21005, Sc21009, Sc21011,
+        Sc21201, Sc21203,
     },
     protocol::read_frame,
 };
@@ -73,6 +74,37 @@ fn island_actions_persist_and_validate() {
         &Cs21200 { island_id: id }.encode_to_vec(),
     );
     let mut island: Sc21201 = read(&mut auth);
+    for (code, result) in [(&first.invite_code, 1), (&second.invite_code, 0)] {
+        common::send(
+            &mut auth,
+            21202,
+            8,
+            &Cs21202 {
+                island_id: 0,
+                code: Some(code.clone()),
+            }
+            .encode_to_vec(),
+        );
+        let reply: Sc21203 = read(&mut auth);
+        assert_eq!(reply.result, result);
+        if result == 0 {
+            assert_eq!(reply.island_id, id);
+            assert_eq!(reply.player_list[0].id, id);
+        }
+    }
+    let other_id = id + 1;
+    common::send(
+        &mut auth,
+        21200,
+        9,
+        &Cs21200 {
+            island_id: other_id,
+        }
+        .encode_to_vec(),
+    );
+    let overview: Sc21201 = read(&mut auth);
+    assert_eq!(overview.island.public_data.id, other_id);
+    assert!(overview.island.private_data.is_none());
     assert_eq!(island.island.public_data.flag_list, vec![1, 4]);
     assert_eq!(island.island.public_data.name, "青い島");
     assert_eq!(
