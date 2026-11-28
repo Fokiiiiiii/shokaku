@@ -4,7 +4,9 @@ mod common;
 use prost::Message;
 use shokaku::{
     login::{Region, snapshot::Snapshot},
-    proto::{Cs11705, Cs11710, Cs12406, Cs12408, Sc11706, Sc11711, Sc12407, Sc12409},
+    proto::{
+        Cs11705, Cs11710, Cs12406, Cs12408, Cs12410, Sc11706, Sc11711, Sc12407, Sc12409, Sc12411,
+    },
     protocol::read_frame,
 };
 
@@ -121,6 +123,12 @@ fn love_letter_saved_snapshot_is_restored_after_restart() {
         r#"{"42":{"exp_up":200,"exp_upper_limit":12000}}"#,
     )
     .unwrap();
+    let body = "\u{691c}\u{8a3c}\u{7528}\u{306e}\u{672c}\u{6587}";
+    std::fs::write(
+        gamedata.join("love_letters.json"),
+        serde_json::to_vec(&serde_json::json!({"7": body})).unwrap(),
+    )
+    .unwrap();
     let (server, _, mut authenticated) = common::launch(&path, &state_path, Some(&gamedata));
     common::login(&mut authenticated);
     common::send(
@@ -178,10 +186,22 @@ fn love_letter_saved_snapshot_is_restored_after_restart() {
     .unwrap();
     assert_eq!(response.medal_list[0].exp, 599);
     assert_eq!(response.medal_list[0].level, 2);
-    assert_eq!(response.letter_list[0].letter_id_list, [7, 7]);
+    assert_eq!(response.letter_list[0].letter_id_list, [7, 7, 7]);
     assert_eq!(response.converted_letter_list[0].letter_id_list, [7]);
     assert_eq!(response.converted_list[0].year, 2025);
     assert_eq!(response.rewarded_list, [3]);
+    common::send(
+        &mut authenticated,
+        12410,
+        74,
+        &Cs12410 { letter_id: 7 }.encode_to_vec(),
+    );
+    let frame = read_frame(&mut authenticated).unwrap().unwrap();
+    assert_eq!((frame.packet_id, frame.packet_index), (12411, 74));
+    assert_eq!(
+        Sc12411::decode(frame.payload.as_slice()).unwrap().content,
+        body
+    );
     drop(server);
     std::fs::remove_file(state_path).unwrap();
     std::fs::remove_dir_all(gamedata).unwrap();

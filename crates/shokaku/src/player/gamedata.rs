@@ -545,6 +545,8 @@ pub struct GameData {
     medal_goods: BTreeMap<u32, Value>,
     medal_templates: BTreeMap<u32, Value>,
     pub(crate) instagram: crate::social::instagram_posts::PostConfig,
+    pub(crate) love_letter_texts: BTreeMap<u32, String>,
+    pub(crate) legacy_love_letters: BTreeMap<u32, crate::mail::love_letter_repair::LegacyLetter>,
     pub(crate) love_letter_rewards: BTreeMap<u32, serde_json::Value>,
     pub(crate) love_letter_content: BTreeMap<u32, crate::mail::love_letter_unlock::Letter>,
     pub(crate) love_letter_characters: BTreeMap<u32, crate::mail::love_letter_data::Character>,
@@ -876,6 +878,14 @@ impl GameData {
             medal_goods,
             medal_templates,
             instagram: crate::social::instagram_posts::PostConfig::load(&source)?,
+            love_letter_texts: match read_json(source.root.join("love_letters.json")) {
+                Err(error) if error.kind() == ErrorKind::NotFound => BTreeMap::new(),
+                result => result?,
+            },
+            legacy_love_letters: match source.required_rows("loveletter_2018_2021") {
+                Err(error) if error.kind() == ErrorKind::NotFound => BTreeMap::new(),
+                result => result?,
+            },
             love_letter_rewards: source.values("lover_reward")?,
             love_letter_content: source.rows("lover_letter_content")?,
             love_letter_characters: source.rows("lover_character_template")?,

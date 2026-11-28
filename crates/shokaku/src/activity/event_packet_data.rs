@@ -220,22 +220,6 @@ pub fn main_scene_tracking(
 ) {
 }
 
-pub struct LoveLetterMailCheck;
-impl Packet for LoveLetterMailCheck {
-    const REQUEST: u16 = 30_016;
-    const RESPONSE: u16 = 30_017;
-    type Request = proto::Cs30016;
-    type Response = proto::Sc30017;
-}
-
-pub fn love_letter_mail_check(
-    _ctx: &Ctx<'_>,
-    _commander: Commander,
-    _request: proto::Cs30016,
-) -> Option<proto::Sc30017> {
-    Some(proto::Sc30017 { years: Vec::new() })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

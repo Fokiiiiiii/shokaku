@@ -59,6 +59,10 @@ impl LoveLetterState {
                 })
                 .collect()
         };
+        let mut unlocked = self.letters.clone();
+        for (&group, gifts) in &self.converted_letters {
+            unlocked.entry(group).or_default().extend_from_slice(gifts);
+        }
         proto::Sc12407 {
             converted_list: self
                 .converted
@@ -79,7 +83,7 @@ impl LoveLetterState {
                     level: medal.level,
                 })
                 .collect(),
-            letter_list: groups(&self.letters),
+            letter_list: groups(&unlocked),
             converted_letter_list: groups(&self.converted_letters),
         }
     }
@@ -204,7 +208,7 @@ mod tests {
         assert!(state.valid());
         let data = state.snapshot();
         assert_eq!(data.medal_list[0].exp, 100);
-        assert_eq!(data.letter_list[0].letter_id_list, vec![7, 7]);
+        assert_eq!(data.letter_list[0].letter_id_list, vec![7, 7, 7]);
         assert_eq!(data.converted_letter_list[0].letter_id_list, vec![7]);
         assert_eq!(data.converted_list[0].year, 2025);
         assert_eq!(data.rewarded_list, vec![3]);
@@ -247,5 +251,23 @@ mod tests {
                 .is_none()
             );
         }
+    }
+
+    #[test]
+    fn gifts_appear_as_opened_and_replacing_gifts_keeps_manual_unlocks() {
+        let mut state = LoveLetterState {
+            letters: BTreeMap::from([(42, vec![1, 2])]),
+            converted_letters: BTreeMap::from([(42, vec![2, 3]), (43, vec![4])]),
+            ..Default::default()
+        };
+        let saved: LoveLetterState =
+            serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+        let list = saved.snapshot().letter_list;
+        assert_eq!(list[0].letter_id_list, [1, 2, 2, 3]);
+        assert_eq!(list[1].letter_id_list, [4]);
+        state.converted_letters = BTreeMap::from([(42, vec![5])]);
+        let list = state.snapshot().letter_list;
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].letter_id_list, [1, 2, 5]);
     }
 }

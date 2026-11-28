@@ -133,19 +133,44 @@ pub fn content(
     _commander: crate::network::router::Commander,
     request: proto::Cs12410,
 ) -> Option<proto::Sc12411> {
-    let value = ctx
-        .gamedata?
-        .love_letter_content
-        .get(&request.letter_id)
-        .and_then(|letter| letter.content.clone())
-        .unwrap_or_default();
-    Some(proto::Sc12411 { content: value })
+    let data = ctx.gamedata?;
+    Some(proto::Sc12411 {
+        content: letter_text(
+            request.letter_id,
+            &data.love_letter_texts,
+            &data.love_letter_content,
+        )
+        .unwrap_or_default()
+        .to_owned(),
+    })
+}
+
+pub(super) fn letter_text<'a>(
+    id: u32,
+    texts: &'a BTreeMap<u32, String>,
+    letters: &'a BTreeMap<u32, crate::mail::love_letter_unlock::Letter>,
+) -> Option<&'a str> {
+    texts
+        .get(&id)
+        .map(String::as_str)
+        .filter(|text| !text.is_empty())
+        .or_else(|| letters.get(&id)?.content.as_deref())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{mail::love_letter_data::Character, mail::love_letter_unlock::Letter};
+
+    #[test]
+    fn letter_body_is_resolved_by_id_from_server_texts() {
+        let texts = BTreeMap::from([(101, "First letter".into()), (102, "Second letter".into())]);
+        assert_eq!(
+            letter_text(102, &texts, &BTreeMap::new()),
+            Some("Second letter")
+        );
+        assert_eq!(letter_text(103, &texts, &BTreeMap::new()), None);
+    }
 
     #[test]
     fn gift_matching_uses_item_year_and_related_group() {

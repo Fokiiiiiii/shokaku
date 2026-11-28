@@ -7328,6 +7328,16 @@ impl crate::packet::Required for Cs50006 {
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
+pub struct Sc50008 {
+    #[prost(message, required, tag = "1")]
+    pub player: FriendInfo,
+}
+
+impl crate::packet::Required for Sc50008 {
+    const REQUIRED: &'static [u32] = &[1];
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
 pub struct Cs50009 {
     #[prost(uint32, required, tag = "1")]
     pub id: u32,
@@ -28524,6 +28534,13 @@ pub fn describe(packet_id: u16) -> Option<Descriptor> {
             name: "SC_50007",
             decode: |bytes| {
                 let message = <Sc50007 as prost::Message>::decode(bytes).ok()?;
+                Some(format!("{message:?}"))
+            },
+        }),
+        50008 => Some(Descriptor {
+            name: "SC_50008",
+            decode: |bytes| {
+                let message = <Sc50008 as prost::Message>::decode(bytes).ok()?;
                 Some(format!("{message:?}"))
             },
         }),
