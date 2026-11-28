@@ -287,7 +287,6 @@ pub fn mod_ship(
         let mut ship = development_ship(doc, &roster, request.ship_id).ok_or(())?;
         if request.material_id_list.is_empty()
             || request.material_id_list.len() > MAX_MOD_MATERIALS
-            || doc.ship_locks.get(&request.ship_id) == Some(&true)
             || data.is_blueprint(data.ship_template(ship.template_id).ok_or(())?.group_type)
             || data.is_meta(ship.template_id)
         {
@@ -310,13 +309,14 @@ pub fn mod_ship(
             request.ship_id,
             &request.material_id_list,
         )?;
-        if !valid_upgrade_materials(data, doc, &roster, &ship, &materials)? {
-            return Err(());
-        }
         let mut gains = [0u64; 5];
         for id in &materials {
             let material = development_ship(doc, &roster, *id).ok_or(())?;
             let material_template = data.ship_template(material.template_id).ok_or(())?;
+            if data.is_blueprint(material_template.group_type) || data.is_meta(material.template_id)
+            {
+                return Err(());
+            }
             let config = data
                 .strengthen(material_template.strengthen_id.ok_or(())?)
                 .ok_or(())?;
@@ -433,7 +433,7 @@ fn validate_materials(
         || unique.contains(&target)
         || unique
             .iter()
-            .any(|id| !roster.owned_ids().contains(id) || doc.ship_locks.get(id) == Some(&true))
+            .any(|id| roster.ship(*id).is_none_or(|ship| ship.effective_locked))
     {
         return Err(());
     }

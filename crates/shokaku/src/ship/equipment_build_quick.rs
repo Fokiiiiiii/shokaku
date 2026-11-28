@@ -34,10 +34,9 @@ impl ShipEquipmentState {
             && self.ships.iter().all(|(&ship, slots)| {
                 ship != 0
                     && slots.len() <= MAX_SHIP_EQUIP_POSITIONS as usize
-                    && slots.iter().all(|(&pos, item)| {
-                        (1..=MAX_SHIP_EQUIP_POSITIONS).contains(&pos)
-                            && (item.id != 0 || item.skin_id == 0)
-                    })
+                    && slots
+                        .keys()
+                        .all(|pos| (1..=MAX_SHIP_EQUIP_POSITIONS).contains(pos))
             })
     }
 }
@@ -241,7 +240,7 @@ pub fn route_equip(ctx: &Ctx<'_>, commander: Commander, request: Cs12006) -> Opt
             request.pos,
             EquippedItem {
                 id: request.equip_id,
-                skin_id: 0,
+                skin_id: slot.skin_id,
             },
         );
         let equipment = doc

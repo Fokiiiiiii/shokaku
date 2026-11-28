@@ -8,7 +8,10 @@ use shokaku::{
     network::router::{Commander, Ctx, FixedClock},
     player::gamedata::GameData,
     player::state::PlayerState,
-    proto::{Cs12027, Cs12029, Cs12036, Cs12038, Cs22011, ItemInfo, Sc14001},
+    proto::{
+        Cs12006, Cs12027, Cs12029, Cs12036, Cs12038, Cs22011, EquipskinInfo, ItemInfo, Sc14001,
+        Sc14101, Shipinfo, Shipskill, StrengthInfo, TransformInfo,
+    },
     protocol::{Frame, read_frame},
     ship::dockyard as ship_dockyard,
 };
@@ -50,6 +53,12 @@ fn dockyard_changes_survive_reload_and_skin_removal() {
             value: shokaku::wire::WireValue::LengthDelimited(vec![8, 0, 16, 0]),
         });
     }
+    initial_ship
+        .fields
+        .iter_mut()
+        .find(|field| field.tag == 5)
+        .unwrap()
+        .value = shokaku::wire::WireValue::LengthDelimited(vec![8, 1, 16, 0]);
     let material_id = snapshot.owned_ship_ids().last().unwrap() + 1;
     let equipment_id = 900_001;
     let mut material = initial_ship.clone();
@@ -57,8 +66,21 @@ fn dockyard_changes_survive_reload_and_skin_removal() {
     material.set_varint(8, 0);
     material.fields.retain(|field| field.tag != 5);
     let mut slot = shokaku::wire::WireMessage::default();
-    slot.set_varint(1, u64::from(equipment_id));
-    slot.set_varint(2, 0);
+    slot.set_varint(1, 900_002);
+    slot.set_varint(2, 3003);
+    let progress = Shipinfo {
+        id: ship_id,
+        template_id: original_template,
+        level: 1,
+        transform_list: vec![TransformInfo { id: 700, level: 1 }],
+        strength_list: vec![StrengthInfo { id: 2, exp: 77 }],
+        skill_id_list: vec![Shipskill {
+            skill_id: 200,
+            skill_lv: 4,
+            skill_exp: 20,
+        }],
+        ..Default::default()
+    };
     material.fields.push(shokaku::wire::WireField {
         tag: 5,
         value: shokaku::wire::WireValue::LengthDelimited(slot.encode()),
@@ -68,6 +90,20 @@ fn dockyard_changes_survive_reload_and_skin_removal() {
             .write(Some(commander.0), |doc| {
                 doc.ship_advancement.insert(ship_id, initial_ship.encode());
                 doc.ship_advancement.insert(material_id, material.encode());
+                doc.ship_development
+                    .insert(ship_id, progress.encode_to_vec());
+                doc.ship_equipment_build
+                    .get_or_insert_with(Default::default)
+                    .ships
+                    .entry(material_id)
+                    .or_default()
+                    .insert(
+                        1,
+                        shokaku::ship::equipment_build_quick::EquippedItem {
+                            id: equipment_id,
+                            skin_id: 3002,
+                        },
+                    );
                 doc.equipment_skin_deltas.insert(3001, 1);
                 doc.inventory
                     .get_or_insert_with(Default::default)
@@ -132,7 +168,7 @@ fn dockyard_changes_survive_reload_and_skin_removal() {
     .unwrap();
     fs::write(
         data_path.join("equip_data_template.json"),
-        r#"{"900001":{}}"#,
+        r#"{"900001":{"type":42}}"#,
     )
     .unwrap();
     fs::write(
@@ -300,6 +336,32 @@ fn dockyard_changes_survive_reload_and_skin_removal() {
             .copied()),
         Some(None)
     );
+    for equip_id in [equipment_id, 0] {
+        assert_eq!(
+            shokaku::ship::equipment_build_quick::route_equip(
+                &ctx,
+                commander,
+                Cs12006 {
+                    ship_id,
+                    equip_id,
+                    pos: 1,
+                    r#type: 0
+                },
+            )
+            .unwrap()
+            .result,
+            0,
+        );
+        assert_eq!(
+            state.read(Some(commander.0), |doc| doc
+                .ship_equipment_build
+                .as_ref()
+                .unwrap()
+                .ships[&ship_id][&1]
+                .skin_id),
+            Some(3001)
+        );
+    }
     drop(state);
     let reloaded = PlayerState::load(
         &state_path,
@@ -326,16 +388,62 @@ fn dockyard_changes_survive_reload_and_skin_removal() {
         })
         .unwrap();
     let mut input = login.as_slice();
-    let bag = std::iter::from_fn(|| read_frame(&mut input).unwrap())
-        .find(|frame| frame.packet_id == 14001)
-        .unwrap();
-    let bag = Sc14001::decode(bag.payload.as_slice()).unwrap();
-    let returned = bag
-        .equip_list
+    let frames: Vec<_> = std::iter::from_fn(|| read_frame(&mut input).unwrap()).collect();
+    let payload = |id| {
+        frames
+            .iter()
+            .find(|frame| frame.packet_id == id)
+            .unwrap()
+            .payload
+            .as_slice()
+    };
+    let bag = Sc14001::decode(payload(14001)).unwrap();
+    assert_eq!(
+        bag.equip_list
+            .iter()
+            .find(|item| item.id == equipment_id)
+            .unwrap()
+            .count,
+        13
+    );
+    assert!(!bag.equip_list.iter().any(|item| item.id == 900_002));
+    let skins = Sc14101::decode(payload(14101)).unwrap();
+    assert!(
+        skins
+            .equip_skin_list
+            .iter()
+            .any(|item| item.id == 3002 && item.count == 1)
+    );
+    assert!(
+        !skins
+            .equip_skin_list
+            .iter()
+            .any(|item| matches!(item.id, 3001 | 3003) && item.count != 0)
+    );
+    let dock: Vec<_> = frames
         .iter()
-        .find(|item| item.id == equipment_id)
+        .filter(|frame| matches!(frame.packet_id, 12001 | 12010))
+        .flat_map(|frame| {
+            shokaku::wire::WireMessage::parse(&frame.payload)
+                .unwrap()
+                .fields
+        })
+        .filter(|field| field.tag == 1)
+        .filter_map(|field| shokaku::wire::WireMessage::parse(field.value.as_bytes()?))
+        .collect();
+    assert!(
+        !dock
+            .iter()
+            .any(|ship| ship.last_varint(1) == Some(u64::from(material_id)))
+    );
+    let target = dock
+        .iter()
+        .find(|ship| ship.last_varint(1) == Some(u64::from(ship_id)))
         .unwrap();
-    assert_eq!(returned.count, 13);
+    assert_eq!(target.last_varint(2), Some(u64::from(target_template)));
+    let equipped =
+        EquipskinInfo::decode(target.repeated(5).next().unwrap().as_bytes().unwrap()).unwrap();
+    assert_eq!((equipped.id, equipped.skin_id), (0, 3001));
     let ctx = Ctx {
         grant: None,
         player_state: Some(&reloaded),
@@ -355,6 +463,19 @@ fn dockyard_changes_survive_reload_and_skin_removal() {
     assert_eq!(query.ship_list.len(), 1);
     assert_eq!(query.ship_list[0].id, ship_id);
     assert_eq!(query.ship_list[0].max_level, 110);
+    assert_eq!(query.ship_list[0].strength_list, progress.strength_list);
+    assert_eq!(query.ship_list[0].transform_list, progress.transform_list);
+    assert_eq!(
+        query.ship_list[0].skill_id_list,
+        [
+            progress.skill_id_list[0].clone(),
+            Shipskill {
+                skill_id: 201,
+                skill_lv: 1,
+                skill_exp: 0
+            },
+        ]
+    );
     assert_eq!(
         ship_dockyard::equip_skin(
             &ctx,
@@ -376,5 +497,6 @@ fn dockyard_changes_survive_reload_and_skin_removal() {
             .copied()),
         Some(Some(1))
     );
+    fs::remove_file(state_path).unwrap();
     fs::remove_dir_all(data_path).unwrap();
 }
