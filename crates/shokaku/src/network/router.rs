@@ -320,16 +320,7 @@ impl Router {
             .next()
             .unwrap_or("");
         let source = include_str!("../../../shokaku-core/src/proto/mod.rs");
-        let declaration = format!("pub struct {name} {{\n");
-        let has_result = source
-            .split_once(&declaration)
-            .and_then(|(_, rest)| rest.split_once("\n}"))
-            .is_some_and(|(body, _)| {
-                body.lines().collect::<Vec<_>>().windows(2).any(|lines| {
-                    lines[0].contains("tag = \"1\"")
-                        && lines[1].trim_start().starts_with("pub result:")
-                })
-            });
+        let has_result = has_result_field(source, name);
         self.handlers.insert(
             P::REQUEST,
             Handler {
@@ -384,6 +375,17 @@ impl Router {
             })
         })
     }
+}
+
+fn has_result_field(source: &str, name: &str) -> bool {
+    let declaration = format!("pub struct {name} {{");
+    let Some((_, body)) = source.split_once(&declaration) else {
+        return false;
+    };
+    let lines = body.lines().take_while(|line| *line != "}");
+    lines.clone().zip(lines.skip(1)).any(|(attribute, field)| {
+        attribute.contains("tag = \"1\"") && field.trim_start().starts_with("pub result:")
+    })
 }
 
 fn frames<R: Message>(request: &Frame, id: u16, result: Reply<R>) -> Option<Vec<Frame>> {
@@ -447,6 +449,25 @@ mod tests {
             TestRequest { value: Some(2) }.encode_to_vec(),
         );
         (router, clock, session, frame)
+    }
+
+    #[test]
+    fn result_field_detection_handles_lf_and_crlf() {
+        for newline in ["\n", "\r\n"] {
+            let source = [
+                "pub struct NoResult {",
+                "    #[prost(uint32, required, tag = \"1\")]",
+                "    pub value: u32,",
+                "}",
+                "pub struct WithResult {",
+                "    #[prost(uint32, required, tag = \"1\")]",
+                "    pub result: u32,",
+                "}",
+            ]
+            .join(newline);
+            assert!(!has_result_field(&source, "NoResult"));
+            assert!(has_result_field(&source, "WithResult"));
+        }
     }
 
     #[test]

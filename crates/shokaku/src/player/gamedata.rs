@@ -704,6 +704,11 @@ impl GameData {
             "black_friday_battlepass_event_award",
             "child_event_special",
             "child_plan",
+            "activity_event_sign",
+            "activity_event_chequer",
+            "activity_coloring_template",
+            "coloring_awards",
+            "drop_packs",
         ] {
             if source.path(name).is_file() {
                 world_tables.insert(name.to_owned(), source.values(name)?);

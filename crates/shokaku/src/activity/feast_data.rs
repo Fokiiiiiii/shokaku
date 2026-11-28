@@ -1,5 +1,4 @@
 use crate::{
-    login::roster::Roster,
     network::router::{Commander, Ctx, Router},
     packet::Packet,
     proto::*,
@@ -22,7 +21,7 @@ pub fn router(router: Router) -> Router {
     router.authed::<FeastData, _>(get_feast_data)
 }
 
-fn get_feast_data(ctx: &Ctx<'_>, commander: Commander, req: Cs26156) -> Option<Sc26157> {
+pub fn get_feast_data(ctx: &Ctx<'_>, commander: Commander, req: Cs26156) -> Option<Sc26157> {
     let Some(data) = ctx.gamedata else {
         return Some(empty_response(1));
     };
@@ -35,18 +34,21 @@ fn get_feast_data(ctx: &Ctx<'_>, commander: Commander, req: Cs26156) -> Option<S
     }
 
     let (party_size, invited_groups) = feast_config(activity, data);
+    let legacy_activity = legacy_activity(data);
     let snapshot = ctx.snapshot?;
-    let party_groups = ctx.player_state?.read(Some(commander.0), |doc| {
-        let roster = Roster::new(snapshot, ctx.grant, doc);
-        let groups = roster
-            .owned_ids()
-            .iter()
-            .filter_map(|id| data.ship_template(*id).map(|ship| ship.group_type))
-            .collect::<BTreeSet<_>>();
-        choose_party(&groups, &invited_groups, party_size)
+    let (refresh_time, party_groups) = ctx.player_state?.read(Some(commander.0), |doc| {
+        if let Some(party) = doc
+            .event_packet_data
+            .as_ref()
+            .and_then(|state| state.saved_party(req.act_id, legacy_activity))
+        {
+            return (party.refresh_time, party.ship_group_ids.clone());
+        }
+        let groups = owned_groups(ctx, snapshot, doc, data);
+        (0, choose_party(&groups, &invited_groups, party_size))
     })?;
 
-    Some(feast_response(now, party_groups, invited_groups))
+    Some(feast_response(refresh_time, party_groups, invited_groups))
 }
 
 fn empty_response(ret: u32) -> Sc26157 {
@@ -61,14 +63,7 @@ fn empty_response(ret: u32) -> Sc26157 {
 fn feast_response(now: u32, party_groups: Vec<u32>, invited_groups: Vec<u32>) -> Sc26157 {
     Sc26157 {
         ret: 0,
-        party_roles: party_groups
-            .into_iter()
-            .map(|group| PPartyRole {
-                tid: group,
-                bubble: group % 5 + 1,
-                speech_bubble: group % 2 + 1,
-            })
-            .collect(),
+        party_roles: super::event_packet_data::party_roles(now, &party_groups),
         special_roles: invited_groups
             .into_iter()
             .map(|group| PSpecialRole {
@@ -79,6 +74,24 @@ fn feast_response(now: u32, party_groups: Vec<u32>, invited_groups: Vec<u32>) ->
             .collect(),
         refresh_time: Some(now),
     }
+}
+
+pub(super) fn owned_groups(
+    ctx: &Ctx<'_>,
+    snapshot: &crate::login::snapshot::Snapshot,
+    doc: &crate::player::document::PlayerDocument,
+    data: &crate::player::gamedata::GameData,
+) -> BTreeSet<u32> {
+    let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, doc);
+    roster
+        .owned_ids()
+        .iter()
+        .filter_map(|id| roster.ship(*id))
+        .map(|ship| {
+            data.ship_template(ship.template_id)
+                .map_or(ship.template_id / 10, |template| template.group_type)
+        })
+        .collect()
 }
 
 fn choose_party(owned: &BTreeSet<u32>, invited: &[u32], size: usize) -> Vec<u32> {
@@ -121,7 +134,15 @@ fn feast_config(activity: &Value, data: &crate::player::gamedata::GameData) -> (
     (party_size, invited.into_iter().collect())
 }
 
-fn is_open_feast(activity: &Value, now: u32) -> bool {
+pub(super) fn legacy_activity(data: &crate::player::gamedata::GameData) -> Option<u32> {
+    let mut ids = data
+        .world_configs("activity_template")
+        .filter(|(_, row)| row.get("type").and_then(Value::as_u64) == Some(FEAST_ACTIVITY_TYPE));
+    let (id, _) = ids.next()?;
+    ids.next().is_none().then_some(id)
+}
+
+pub(super) fn is_open_feast(activity: &Value, now: u32) -> bool {
     if activity.get("type").and_then(Value::as_u64) != Some(FEAST_ACTIVITY_TYPE) {
         return false;
     }
