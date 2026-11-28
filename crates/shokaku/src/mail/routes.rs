@@ -1,15 +1,11 @@
 use crate::network::router::Router;
-use crate::network::routes::packet;
-use crate::{packet::Packet, proto::*};
-
-packet!(LoveLetterMailRepair, Cs30018, Sc30019, 30018);
 
 pub(crate) fn register(router: Router) -> Router {
     router
-        .authed::<crate::activity::event_packet_data::LoveLetterMailCheck, _>(
-            crate::activity::event_packet_data::love_letter_mail_check,
+        .authed::<crate::mail::love_letter_repair::Check, _>(crate::mail::love_letter_repair::check)
+        .authed::<crate::mail::love_letter_repair::Repair, _>(
+            crate::mail::love_letter_repair::repair,
         )
-        .authed::<LoveLetterMailRepair, _>(crate::chapter::battle_packets::love_letter_repair)
         .authed::<crate::mail::lists::Inbox, _>(crate::mail::lists::inbox)
         .authed::<crate::mail::lists::Archive, _>(crate::mail::lists::archive)
         .authed::<crate::mail::lists::Titles, _>(crate::mail::lists::titles)

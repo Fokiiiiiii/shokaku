@@ -49,7 +49,7 @@ fn love_letter_unlock_validates_order_and_survives_restart() {
     );
     let frame = read_frame(&mut client).unwrap().unwrap();
     let response = Sc12407::decode(frame.payload.as_slice()).unwrap();
-    assert_eq!(response.letter_list[0].letter_id_list, [9]);
+    assert_eq!(response.letter_list[0].letter_id_list, [9, 9]);
     drop(server);
     std::fs::remove_file(state_path).unwrap();
     std::fs::remove_dir_all(data).unwrap();

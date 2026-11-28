@@ -1,5 +1,5 @@
 use crate::{
-    network::router::{Commander, Ctx},
+    network::router::{Commander, Ctx, Reply},
     packet::Packet,
     player::store::StoreError,
     proto::*,
@@ -243,38 +243,47 @@ pub fn send_request(ctx: &Ctx<'_>, commander: Commander, req: Cs50003) -> Option
     })
 }
 
-pub fn accept_request(ctx: &Ctx<'_>, commander: Commander, req: Cs50006) -> Option<Sc50007> {
-    let result = update(ctx, commander, |social| {
-        let Some(index) = social
-            .requests
-            .iter()
-            .position(|bytes| request_id(bytes) == Some(req.id))
-        else {
-            return RESULT_INVALID;
-        };
-        if social.friends.len() >= MAX_FRIENDS {
-            return RESULT_LIMIT;
+fn accept(social: &mut FriendSocialState, id: u32) -> Result<FriendInfo, u32> {
+    let index = social
+        .requests
+        .iter()
+        .position(|bytes| request_id(bytes) == Some(id))
+        .ok_or(RESULT_INVALID)?;
+    if social.friends.len() >= MAX_FRIENDS {
+        return Err(RESULT_LIMIT);
+    }
+    let player = MsgInfo::decode(social.requests[index].as_slice())
+        .map_err(|_| RESULT_INVALID)?
+        .player;
+    let friend = FriendInfo {
+        id: player.id,
+        name: player.name,
+        lv: player.lv,
+        adv: String::new(),
+        online: 0,
+        pre_online_time: 0,
+        display: player.display,
+    };
+    social.requests.remove(index);
+    social
+        .blacklist
+        .retain(|bytes| !PlayerInfo::decode(bytes.as_slice()).is_ok_and(|player| player.id == id));
+    social.friends.push(friend.encode_to_vec());
+    Ok(friend)
+}
+
+fn accept_reply(result: Result<FriendInfo, u32>) -> Reply<Sc50007> {
+    match result {
+        Ok(player) => {
+            Reply::from(Sc50007 { result: RESULT_OK }).with_push(50008, &Sc50008 { player })
         }
-        let Ok(message) = MsgInfo::decode(social.requests[index].as_slice()) else {
-            return RESULT_INVALID;
-        };
-        social.requests.remove(index);
-        let player = message.player;
-        let friend = FriendInfo {
-            id: player.id,
-            name: player.name,
-            lv: player.lv,
-            adv: String::new(),
-            online: 0,
-            pre_online_time: 0,
-            display: player.display,
-        };
-        social.friends.push(friend.encode_to_vec());
-        RESULT_OK
-    })?;
-    Some(Sc50007 {
-        result: result.unwrap_or(RESULT_INVALID),
-    })
+        Err(result) => Sc50007 { result }.into(),
+    }
+}
+
+pub fn accept_request(ctx: &Ctx<'_>, commander: Commander, req: Cs50006) -> Option<Reply<Sc50007>> {
+    let result = update(ctx, commander, |social| accept(social, req.id))?;
+    Some(accept_reply(result.unwrap_or(Err(RESULT_INVALID))))
 }
 
 pub fn reject_request(ctx: &Ctx<'_>, commander: Commander, req: Cs50009) -> Option<Sc50010> {
@@ -320,6 +329,36 @@ pub fn project(_payload: &[u8], state: &FriendSocialState) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn acceptance_removes_request_and_block_and_pushes_saved_friend() {
+        let player = PlayerInfo {
+            id: 12,
+            name: "Player".into(),
+            lv: 50,
+            ..Default::default()
+        };
+        let mut state = FriendSocialState {
+            requests: vec![
+                MsgInfo {
+                    player: player.clone(),
+                    ..Default::default()
+                }
+                .encode_to_vec(),
+            ],
+            blacklist: vec![player.encode_to_vec()],
+            ..Default::default()
+        };
+        let reply = accept_reply(accept(&mut state, 12));
+        assert_eq!(reply.response.result, 0);
+        assert!(state.requests.is_empty());
+        assert!(state.blacklist.is_empty());
+        assert_eq!(reply.pushes.len(), 1);
+        assert_eq!(reply.pushes[0].packet_id, 50008);
+        let pushed = Sc50008::decode(reply.pushes[0].payload.as_slice()).unwrap();
+        assert_eq!(pushed.player.encode_to_vec(), state.friends[0]);
+        assert!(accept_reply(accept(&mut state, 12)).pushes.is_empty());
+    }
 
     #[test]
     fn projection_uses_persisted_friend_and_request_records() {

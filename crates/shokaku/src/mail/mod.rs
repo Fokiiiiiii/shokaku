@@ -3,6 +3,7 @@ pub mod lists;
 pub mod love_letter_data;
 pub mod love_letter_gifts;
 pub mod love_letter_realize;
+pub(crate) mod love_letter_repair;
 pub mod love_letter_reward;
 pub mod love_letter_unlock;
 pub mod operations;

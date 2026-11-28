@@ -1043,6 +1043,11 @@ pub fn project_with_data(
             && let Some(inv) = &inventory
         {
             payload = inventory::project_items(&payload, inv)?;
+            if let Some(mailbox) = &doc.mailbox
+                && !mailbox.used_letter_groups.is_empty()
+            {
+                payload = crate::mail::love_letter_repair::project_bag(&payload, mailbox)?;
+            }
         }
         if original.packet_id == 14101 && !doc.equipment_skin_deltas.is_empty() {
             payload = inventory::project_equipment_skins(&payload, &doc.equipment_skin_deltas)?;

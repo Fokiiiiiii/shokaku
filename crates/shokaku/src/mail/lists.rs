@@ -15,6 +15,8 @@ const MAX_MAIL_BYTES: usize = 65536;
 pub struct Mailbox {
     pub inbox: BTreeMap<u32, Vec<u8>>,
     pub archive: BTreeMap<u32, Vec<u8>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) used_letter_groups: BTreeMap<u32, BTreeMap<u32, usize>>,
 }
 
 impl Mailbox {
@@ -53,18 +55,7 @@ impl Mailbox {
         content: String,
         attachment_list: Vec<proto::Dropinfo>,
     ) -> Option<proto::Sc30001> {
-        if self.inbox.len() + self.archive.len() >= MAX_MAILS {
-            return None;
-        }
-        let id = self
-            .inbox
-            .keys()
-            .next_back()
-            .max(self.archive.keys().next_back())
-            .copied()
-            .unwrap_or(0)
-            .checked_add(1)?
-            .max(now);
+        let id = self.next_id(now)?;
         let mail = proto::MailInfo {
             id,
             date: now,
@@ -77,6 +68,22 @@ impl Mailbox {
         };
         self.inbox.insert(id, mail.encode_to_vec());
         Some(self.counts())
+    }
+
+    pub(super) fn next_id(&self, now: u32) -> Option<u32> {
+        if self.inbox.len() + self.archive.len() >= MAX_MAILS {
+            return None;
+        }
+        Some(
+            self.inbox
+                .keys()
+                .next_back()
+                .max(self.archive.keys().next_back())
+                .copied()
+                .unwrap_or(0)
+                .checked_add(1)?
+                .max(now),
+        )
     }
 
     pub fn valid(&self) -> bool {

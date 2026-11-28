@@ -36,7 +36,7 @@ pub(crate) fn register(router: Router, gm_enabled: bool) -> Router {
                 crate::social::friend_social::send_request(ctx, commander, request)
             }
         })
-        .authed::<crate::social::friend_social::AcceptRequest, _>(
+        .authed_with_pushes::<crate::social::friend_social::AcceptRequest, _>(
             crate::social::friend_social::accept_request,
         )
         .authed::<crate::social::friend_social::RejectRequest, _>(

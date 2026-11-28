@@ -1,7 +1,5 @@
 use crate::inventory::ledger::{Cost, DropKind, Inventory, InventoryError, Ledger};
-use crate::proto::{
-    Cs30018, Cs40001, Cs40003, Cs40007, QuickReward, Sc30019, Sc40002, Sc40004, Sc40008,
-};
+use crate::proto::{Cs40001, Cs40003, Cs40007, QuickReward, Sc40002, Sc40004, Sc40008};
 use prost::Message;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -74,17 +72,6 @@ impl BattlePacketState {
             && self.quick_periods.len() <= 10_000
             && self.quick_counts.values().all(|count| *count <= 100)
     }
-}
-
-pub fn love_letter_repair(
-    _ctx: &crate::network::router::Ctx<'_>,
-    _commander: crate::network::router::Commander,
-    _request: Cs30018,
-) -> Option<Sc30019> {
-    Some(Sc30019 {
-        ret: 7,
-        drop_list: Vec::new(),
-    })
 }
 
 pub fn battle_begin(
