@@ -15,6 +15,8 @@ pub struct Dorm3dState {
     #[serde(default)]
     pub daily_vigor_day: u32,
     #[serde(default)]
+    pub vigor_week: u32,
+    #[serde(default)]
     pub daily_vigor_used: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weekly_task: Option<Dorm3dWeeklyTask>,
@@ -30,6 +32,10 @@ pub struct Dorm3dState {
     pub ships: BTreeMap<u32, Vec<u8>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub ins: BTreeMap<u32, Vec<u8>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub visit_days: BTreeMap<u32, u32>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub gifts_given: BTreeMap<u32, u32>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -39,6 +45,8 @@ pub struct Dorm3dWeeklyTask {
     pub progress: u32,
     pub last_day: u32,
     pub week: u32,
+    #[serde(default)]
+    pub submitted: u32,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

@@ -1,6 +1,7 @@
 use crate::{
     network::router::{Commander, Ctx, Reply},
     packet::Packet,
+    player::document::Dorm3dState,
     proto::*,
 };
 use prost::Message;
@@ -70,10 +71,96 @@ fn add_content(ins: &mut ApartmentIns, kind: u32, id: u32, now: u32) -> bool {
     true
 }
 
+pub(crate) fn with_unlocks<T>(reply: T, list: Vec<ActInfo>) -> Reply<T> {
+    let reply = Reply::from(reply);
+    if list.is_empty() {
+        reply
+    } else {
+        reply.with_push(28025, &Sc28025 { list })
+    }
+}
+
+pub(crate) fn unlock(
+    ctx: &Ctx<'_>,
+    state: &mut Dorm3dState,
+    group: u32,
+    event: Option<(u32, u32)>,
+) -> Vec<ActInfo> {
+    let Some(data) = ctx.gamedata else {
+        return vec![];
+    };
+    let Some(rows) = data.dorm3d_rows("ins_unlock") else {
+        return vec![];
+    };
+    let Some(ship) = super::actions::owned_ship(ctx, state, group) else {
+        return vec![];
+    };
+    let now = ctx.clock.unix_seconds();
+    let room = data
+        .dorm3d("dorm_template", group)
+        .and_then(|row| number(row, "bind_room"));
+    let mut ins = super::settings::ins(ctx, state, group).unwrap_or(ApartmentIns {
+        ship_group: group,
+        ..Default::default()
+    });
+    let mut unlocked = Vec::new();
+    for row in rows.values() {
+        let (Some(kind), Some(id), Some(trigger), Some(threshold)) = (
+            number(row, "type"),
+            number(row, "content"),
+            number(row, "trigger_type"),
+            number(row, "trigger_num"),
+        ) else {
+            continue;
+        };
+        let table = match kind {
+            1 => "ins_chat_group",
+            2 => "ins_telephone_group",
+            3 => "ins_template",
+            _ => continue,
+        };
+        if data
+            .dorm3d(table, id)
+            .and_then(|row| number(row, "ship_group"))
+            != Some(group)
+        {
+            continue;
+        }
+        let progress = match trigger {
+            101 => ship.favor_lv,
+            151 | 152 => state
+                .visit_days
+                .get(&group)
+                .copied()
+                .unwrap_or(u32::from(ship.visit_time != 0)),
+            153 => room
+                .and_then(|id| super::actions::owned_room(ctx, state, id))
+                .map_or(0, |room| room.collections.len() as u32),
+            157 => state.gifts_given.get(&group).copied().unwrap_or_default(),
+            _ => event
+                .filter(|(kind, _)| *kind == trigger)
+                .map_or(0, |(_, count)| count),
+        };
+        if progress >= threshold && add_content(&mut ins, kind, id, now) {
+            unlocked.push(ActInfo {
+                ship_id: group,
+                r#type: kind,
+                act_id: id,
+                time: now,
+            });
+        }
+    }
+    if !unlocked.is_empty() {
+        state.ins.insert(group, ins.encode_to_vec());
+    }
+    unlocked
+}
+
 pub fn route(ctx: &Ctx<'_>, commander: Commander, req: Cs28023) -> Option<Reply<Sc28024>> {
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
-        let data = ctx.gamedata.ok_or(())?;
-        let rows = data.dorm3d_rows("ins_unlock").ok_or(())?;
+        ctx.gamedata
+            .and_then(|data| data.dorm3d_rows("ins_unlock"))
+            .ok_or(())?;
         let mut state = doc.dorm3d.clone().unwrap_or_default();
         let mut progress = doc.dorm3d_events.clone();
         let mut seen = BTreeSet::new();
@@ -81,7 +168,6 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, req: Cs28023) -> Option<Reply<
         if req.event_list.len() > MAX_EVENTS {
             return Err(());
         }
-        let now = ctx.clock.unix_seconds();
         for event in &req.event_list {
             if !valid_kind(event.event_type)
                 || event.value == 0
@@ -103,47 +189,12 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, req: Cs28023) -> Option<Reply<
             } else {
                 count.saturating_add(event.value).min(MAX_PROGRESS)
             };
-            let mut ins = state
-                .ins
-                .get(&event.ship_id)
-                .and_then(|v| ApartmentIns::decode(v.as_slice()).ok())
-                .or_else(|| {
-                    ctx.snapshot
-                        .and_then(|s| s.payload(28000))
-                        .and_then(|v| Sc28000::decode(v).ok())
-                        .and_then(|v| v.ins.into_iter().find(|v| v.ship_group == event.ship_id))
-                })
-                .unwrap_or(ApartmentIns {
-                    ship_group: event.ship_id,
-                    ..Default::default()
-                });
-            for row in rows.values() {
-                if number(row, "trigger_type") != Some(event.event_type)
-                    || number(row, "trigger_num").is_none_or(|n| n > *count)
-                {
-                    continue;
-                }
-                let kind = number(row, "type").ok_or(())?;
-                let id = number(row, "content").ok_or(())?;
-                let table = match kind {
-                    1 => "ins_chat_group",
-                    2 => "ins_telephone_group",
-                    3 => "ins_template",
-                    _ => return Err(()),
-                };
-                let content = data.dorm3d(table, id).ok_or(())?;
-                if number(content, "ship_group") == Some(event.ship_id)
-                    && add_content(&mut ins, kind, id, now)
-                {
-                    unlocked.push(ActInfo {
-                        ship_id: event.ship_id,
-                        r#type: kind,
-                        act_id: id,
-                        time: now,
-                    });
-                }
-            }
-            state.ins.insert(event.ship_id, ins.encode_to_vec());
+            unlocked.extend(unlock(
+                ctx,
+                &mut state,
+                event.ship_id,
+                Some((event.event_type, *count)),
+            ));
         }
         if !valid_state(&progress) || !crate::dorm3d::overview::valid_state(&state) {
             return Err(());
@@ -153,10 +204,7 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, req: Cs28023) -> Option<Reply<
         Ok::<_, ()>(unlocked)
     })?;
     match result {
-        Ok(list) if !list.is_empty() => {
-            Some(Reply::from(Sc28024 { result: 0 }).with_push(28025, &Sc28025 { list }))
-        }
-        Ok(_) => Some(Reply::from(Sc28024 { result: 0 })),
+        Ok(list) => Some(with_unlocks(Sc28024 { result: 0 }, list)),
         Err(_) => Some(Reply::from(Sc28024 { result: 1 })),
     }
 }

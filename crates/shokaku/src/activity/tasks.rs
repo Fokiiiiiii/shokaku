@@ -149,7 +149,7 @@ fn number(row: &Value, key: &str) -> u32 {
         .and_then(|n| u32::try_from(n).ok())
         .unwrap_or(0)
 }
-fn awards(row: &Value) -> Vec<Dropinfo> {
+pub(crate) fn awards(row: &Value) -> Vec<Dropinfo> {
     row.get("award_display")
         .cloned()
         .and_then(|v| crate::player::gamedata::value_entries_from(v).ok())
@@ -469,6 +469,27 @@ fn apply_drops(
 
 pub fn submit_one(ctx: &Ctx<'_>, commander: Commander, request: Cs20005) -> Option<Reply<Sc20006>> {
     let data = ctx.gamedata?;
+    if crate::dorm3d::weekly::config(data).is_some_and(|(id, _, _)| id == request.id) {
+        let claimed = ctx.player_state?.write(Some(commander.0), |doc| {
+            if !request.choice_award.is_empty() {
+                return Err(());
+            }
+            let mut state = doc.dorm3d.clone().unwrap_or_default();
+            let drops = crate::dorm3d::weekly::claim(ctx, &mut state).ok_or(())?;
+            doc.dorm3d = Some(state);
+            Ok::<_, ()>(drops)
+        })?;
+        return Some(Reply::from(match claimed {
+            Ok(award_list) => Sc20006 {
+                result: 0,
+                award_list,
+            },
+            Err(_) => Sc20006 {
+                result: 1,
+                award_list: vec![],
+            },
+        }));
+    }
     let base = initial(ctx)?;
     let region = ctx.snapshot?.region();
     let inventory = inv(ctx)?;
@@ -553,13 +574,14 @@ pub fn submit(ctx: &Ctx<'_>, commander: Commander, request: Cs20011) -> Option<R
     let region = ctx.snapshot?.region();
     let inventory = inv(ctx)?;
     let now = ctx.clock.unix_seconds();
+    let dorm_task = crate::dorm3d::weekly::config(data).map(|(id, _, _)| id);
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let mut state = doc.tasks.clone().unwrap_or_default();
         let ids: Vec<_> = request
             .id_list
             .iter()
             .copied()
-            .filter(|id| claimable_today(*id, &state, now, region))
+            .filter(|id| Some(*id) != dorm_task && claimable_today(*id, &state, now, region))
             .collect();
         let mut ledger = doc.inventory.clone().unwrap_or_default();
         for id in &ids {
@@ -601,6 +623,15 @@ pub fn submit(ctx: &Ctx<'_>, commander: Commander, request: Cs20011) -> Option<R
         let ledger = apply_drops(&inventory, &ledger, &drops)?;
         doc.tasks = Some(state);
         doc.inventory = Some(ledger);
+        let mut ids = ids;
+        if let Some(id) = dorm_task.filter(|id| request.id_list.contains(id)) {
+            let mut state = doc.dorm3d.clone().unwrap_or_default();
+            if let Some(awards) = crate::dorm3d::weekly::claim(ctx, &mut state) {
+                doc.dorm3d = Some(state);
+                ids.push(id);
+                drops.extend(awards);
+            }
+        }
         Ok::<_, ()>((ids, drops, added))
     })?;
     let (id_list, award_list, added) = result.unwrap_or_default();
@@ -616,6 +647,12 @@ pub fn submit(ctx: &Ctx<'_>, commander: Commander, request: Cs20011) -> Option<R
 
 pub fn quick(ctx: &Ctx<'_>, commander: Commander, request: Cs20013) -> Option<Reply<Sc20014>> {
     let data = ctx.gamedata?;
+    if crate::dorm3d::weekly::config(data).is_some_and(|(id, _, _)| id == request.id) {
+        return Some(Reply::from(Sc20014 {
+            result: 1,
+            award_list: vec![],
+        }));
+    }
     let base = initial(ctx)?;
     let inventory = inv(ctx)?;
     let now = ctx.clock.unix_seconds();
@@ -786,7 +823,7 @@ fn weekly_base(ctx: &Ctx<'_>) -> Option<WeeklyState> {
     })
 }
 
-fn week_start(now: u32, region: crate::login::Region) -> u32 {
+pub(crate) fn week_start(now: u32, region: crate::login::Region) -> u32 {
     let anchor = i64::from(crate::login::monday_reference(region));
     let now = i64::from(now);
     (anchor + (now - anchor).div_euclid(604_800) * 604_800).max(0) as u32

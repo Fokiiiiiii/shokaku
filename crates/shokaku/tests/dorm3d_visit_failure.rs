@@ -17,6 +17,7 @@ fn visit_returns_failure_when_store_is_unavailable() {
     assert_eq!(
         record_visit(&ctx, Commander(1), Cs28036 { ship_id: 20220 })
             .unwrap()
+            .response
             .result,
         1
     );

@@ -59,7 +59,12 @@ pub fn valid_state(state: &Dorm3dState) -> bool {
         || state.daily_vigor_used > 1_000_000)
 }
 
-pub fn project(payload: &[u8], state: &Dorm3dState) -> Option<Vec<u8>> {
+pub fn project(
+    payload: &[u8],
+    state: &Dorm3dState,
+    now: u32,
+    region: crate::login::Region,
+) -> Option<Vec<u8>> {
     if !valid_state(state) {
         return None;
     }
@@ -67,9 +72,7 @@ pub fn project(payload: &[u8], state: &Dorm3dState) -> Option<Vec<u8>> {
     replace_records(&mut message, 8, &state.rooms)?;
     replace_records(&mut message, 2, &state.ships)?;
     replace_records(&mut message, 9, &state.ins)?;
-    if state.daily_vigor_day != 0 {
-        message.set_varint(7, u64::from(state.daily_vigor_used));
-    }
+    message.set_varint(7, u64::from(super::weekly::vigor_used(state, now, region)));
     if !state.furniture.is_empty() {
         let mut pending = state.furniture.clone();
         let mut fields = Vec::new();
@@ -178,30 +181,6 @@ pub fn project_livingarea_cover(payload: &[u8], state: &Dorm3dState) -> Option<V
     Some(message.encode())
 }
 
-pub fn project_tasks(payload: &[u8], state: &Dorm3dState) -> Option<Vec<u8>> {
-    if !valid_state(state) {
-        return None;
-    }
-    let Some(task) = &state.weekly_task else {
-        return Some(payload.to_vec());
-    };
-    let mut message = WireMessage::parse(payload)?;
-    for field in &mut message.fields {
-        if field.tag != 1 {
-            continue;
-        }
-        let Some(bytes) = field.value.as_bytes() else {
-            continue;
-        };
-        let mut info = WireMessage::parse(bytes)?;
-        if info.varint(1) == Some(u64::from(task.id)) {
-            info.set_varint(2, u64::from(task.progress));
-            field.value = WireValue::LengthDelimited(info.encode());
-        }
-    }
-    Some(message.encode())
-}
-
 fn replace_records(
     message: &mut WireMessage,
     tag: u32,
@@ -283,7 +262,7 @@ mod tests {
             ..Default::default()
         };
         assert!(valid_state(&state));
-        let payload = project(&[56, 1], &state).unwrap();
+        let payload = project(&[56, 1], &state, 0, crate::login::Region::Jp).unwrap();
         let snapshot = shokaku_core::proto::Sc28000::decode(payload.as_slice()).unwrap();
         assert_eq!(
             snapshot
@@ -330,31 +309,6 @@ mod tests {
             ..Default::default()
         };
         assert!(!valid_state(&state));
-    }
-
-    #[test]
-    fn projects_weekly_task_progress_override() {
-        let payload = shokaku_core::proto::Sc20001 {
-            info: vec![shokaku_core::proto::Taskinfo {
-                id: 7311,
-                progress: 1,
-                accept_time: 10,
-                submit_time: 0,
-            }],
-        }
-        .encode_to_vec();
-        let state = Dorm3dState {
-            weekly_task: Some(crate::player::document::Dorm3dWeeklyTask {
-                id: 7311,
-                progress: 2,
-                last_day: 4,
-                week: 1,
-            }),
-            ..Default::default()
-        };
-        let projected = project_tasks(&payload, &state).unwrap();
-        let snapshot = shokaku_core::proto::Sc20001::decode(projected.as_slice()).unwrap();
-        assert_eq!(snapshot.info[0].progress, 2);
     }
 
     #[test]
