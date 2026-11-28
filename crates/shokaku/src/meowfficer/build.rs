@@ -381,4 +381,34 @@ mod tests {
         assert!(claim(&mut state, 1, 10, &templates, 6040, 0).is_err());
         assert_eq!(state.boxes[0].finish_time, 0);
     }
+
+    #[test]
+    fn expanded_bag_can_claim_commander_101() {
+        let (_, templates) = fixture();
+        let mut state = MeowfficerState {
+            boxes: vec![MeowfficerBox {
+                id: 1,
+                pool_id: 1,
+                finish_time: 100,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        for id in 1..=100 {
+            state.commanders.insert(
+                id,
+                Meowfficer {
+                    template_id: 22021,
+                    level: 1,
+                    ..Default::default()
+                },
+            );
+        }
+        assert!(claim(&mut state, 1, 100, &templates, 100, 0).is_err());
+        assert_eq!(
+            claim(&mut state, 1, 110, &templates, 100, 0).unwrap().0,
+            101
+        );
+        assert!(meowfficer::validate(&state));
+    }
 }

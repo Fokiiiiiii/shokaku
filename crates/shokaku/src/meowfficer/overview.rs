@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 pub const COMMANDER_BOX_COUNT: usize = 10;
 pub const COMMANDER_HOME_NUMBER: usize = 8;
 pub const COMMANDER_PRESET_COUNT: usize = 3;
-pub const MAX_COMMANDERS: usize = 100;
+pub const MAX_COMMANDERS: usize = 200;
 
 pub fn validate(state: &MeowfficerState) -> bool {
     if state.commanders.len() > MAX_COMMANDERS
@@ -197,13 +197,21 @@ pub fn home_route(
     request: crate::proto::Cs25026,
 ) -> Option<crate::proto::Sc25027> {
     let base = state(ctx, commander)?;
+    let templates: Vec<_> = ctx
+        .gamedata
+        .into_iter()
+        .flat_map(|data| data.commander_templates())
+        .cloned()
+        .collect();
+    let now = ctx.clock.unix_seconds();
     ctx.player_state?
         .write(Some(commander.0), |doc| {
             let is_new = doc.meowfficer.is_none();
             let state = doc.meowfficer.get_or_insert(base);
             if is_new || state.home.is_some() {
-                crate::meowfficer::operation::refresh(state, ctx.clock.unix_seconds(), &doc.region);
+                crate::meowfficer::operation::refresh(state, now, &doc.region);
             }
+            crate::meowfficer::placement::settle(state, &templates, now);
             Ok::<_, ()>(home_response(request.r#type, state.home.as_ref()))
         })?
         .ok()

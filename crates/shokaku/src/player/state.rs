@@ -1668,7 +1668,7 @@ mod tests {
     fn rejects_overlarge_meowfficer_state_on_load() {
         let path = path();
         let mut document: serde_json::Value = serde_json::from_str(STATE).unwrap();
-        let commanders: serde_json::Map<String, serde_json::Value> = (1..=101)
+        let commanders: serde_json::Map<String, serde_json::Value> = (1..=201)
             .map(|id| {
                 (
                     id.to_string(),

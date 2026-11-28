@@ -5,7 +5,7 @@ use crate::{
     inventory::ledger::{Cost, Drop, DropKind, Inventory},
     network::router::{Commander, Ctx},
     packet::Packet,
-    proto::{Cs14015, Cs15002, Cs15004, Dropinfo, Sc14016, Sc15003},
+    proto::{Cs14015, Cs15002, Cs15004, Dropinfo, Sc14016, Sc15003, Sc25001},
 };
 
 const INVALID: u32 = 1;
@@ -232,6 +232,35 @@ pub fn use_item(ctx: &Ctx<'_>, commander: Commander, request: Cs15002) -> Option
             id: request.id,
             count: u64::from(request.count),
         };
+        if usage == "usage_reduce_commander_time" {
+            let [box_id] = request.arg.as_slice() else {
+                return Err(());
+            };
+            let seconds =
+                crate::player::gamedata::list_entry(item.usage_arg.as_ref().ok_or(())?, 0)
+                    .and_then(Value::as_u64)
+                    .and_then(|n| u32::try_from(n).ok())
+                    .filter(|&n| n != 0)
+                    .ok_or(())?;
+            let mut state = match &doc.meowfficer {
+                Some(state) => state.clone(),
+                None => crate::meowfficer::build::initial_state(
+                    Sc25001::decode(snapshot.payload(25001).ok_or(())?).map_err(|_| ())?,
+                ),
+            };
+            let ledger = crate::meowfficer::quick::accelerate_box(
+                &mut state,
+                &inventory,
+                &doc.inventory.clone().unwrap_or_default(),
+                cost,
+                *box_id,
+                ctx.clock.unix_seconds(),
+                seconds,
+            )?;
+            doc.meowfficer = Some(state);
+            doc.inventory = Some(ledger);
+            return Ok(());
+        }
         if usage == "usage_dorm_lv_up" {
             if request.count != 1 {
                 return Err(());

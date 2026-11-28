@@ -24,7 +24,7 @@ fn binary_rejects_overlarge_meowfficer_state_before_listening() {
         std::process::id(),
         profile.commander_id
     ));
-    let commanders: serde_json::Map<String, serde_json::Value> = (1..=101)
+    let commanders: serde_json::Map<String, serde_json::Value> = (1..=201)
         .map(|id| {
             (
                 id.to_string(),
@@ -236,13 +236,14 @@ fn binary_serves_commander_home_boxes_and_login_state() {
 fn quick_finish_route_consumes_tools_and_refreshes_boxes() {
     use shokaku::{
         inventory::ledger::{DropKind, Inventory},
-        proto::{Cs25037, Sc25038},
+        proto::{Cs15002, Cs25037, Sc15003, Sc25038},
     };
     let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
         eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
         return;
     };
     let path = std::path::PathBuf::from(path);
+    let gamedata = std::env::var_os("SHOKAKU_TEST_GAMEDATA").map(std::path::PathBuf::from);
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let profile = snapshot.authenticated_profile(190001).unwrap();
     let inventory = Inventory::from_login(
@@ -263,17 +264,36 @@ fn quick_finish_route_consumes_tools_and_refreshes_boxes() {
     std::fs::write(&state_path, serde_json::json!({
         "region":"JP", "account_id":190001, "commander_id":profile.commander_id,
         "exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]},
-        "guild_membership":"not_joined", "inventory":{"deltas":[{"kind":"Item","id":20010,"amount":2-base}]},
-        "meowfficer":{"boxes":[{"id":1,"pool_id":1,"begin_time":now-10,"finish_time":now+3600}]}
+        "guild_membership":"not_joined", "inventory":{"deltas":[{"kind":"Item","id":20010,"amount":(if gamedata.is_some() { 3 } else { 2 })-base}]},
+        "meowfficer":{"boxes":[{"id":1,"pool_id":1,"begin_time":now-10,"finish_time":now+(if gamedata.is_some() { 4800 } else { 3600 })}]}
     }).to_string()).unwrap();
-    let (server, _, mut client) = common::launch(&path, &state_path, None);
+    let (server, _, mut client) = common::launch(&path, &state_path, gamedata.as_deref());
     common::login(&mut client);
-    let req = Cs25037 {
-        item_cnt: 2,
-        affect_cnt: 1,
-        finish_cnt: 0,
-    };
-    common::send(&mut client, 25037, 8, &req.encode_to_vec());
+    if gamedata.is_some() {
+        let mut single = Cs15002 {
+            id: 20010,
+            count: 1,
+            arg: vec![2],
+        };
+        common::send(&mut client, 15002, 6, &single.encode_to_vec());
+        let frame = read_frame(&mut client).unwrap().unwrap();
+        assert_eq!(frame.packet_id, 15003);
+        assert_ne!(Sc15003::decode(frame.payload.as_slice()).unwrap().result, 0);
+        single.arg[0] = 1;
+        common::send(&mut client, 15002, 7, &single.encode_to_vec());
+        let frame = read_frame(&mut client).unwrap().unwrap();
+        assert_eq!(frame.packet_id, 15003);
+        let response = Sc15003::decode(frame.payload.as_slice()).unwrap();
+        assert_eq!(response.result, 0);
+        assert!(response.drop_list.is_empty());
+    }
+    let req = [8, 2, 16, 0, 24, 1];
+    let counts = Cs25037::decode(req.as_slice()).unwrap();
+    assert_eq!(
+        (counts.item_cnt, counts.affect_cnt, counts.finish_cnt),
+        (2, 1, 0)
+    );
+    common::send(&mut client, 25037, 8, &req);
     let frame = read_frame(&mut client).unwrap().unwrap();
     assert_eq!(frame.packet_id, 25038);
     assert_eq!(Sc25038::decode(frame.payload.as_slice()).unwrap().result, 0);
@@ -288,7 +308,7 @@ fn quick_finish_route_consumes_tools_and_refreshes_boxes() {
         Sc25035::decode(frame.payload.as_slice()).unwrap().box_list[0].finish_time,
         now + 1200
     );
-    common::send(&mut client, 25037, 10, &req.encode_to_vec());
+    common::send(&mut client, 25037, 10, &req);
     let frame = read_frame(&mut client).unwrap().unwrap();
     assert_eq!(Sc25038::decode(frame.payload.as_slice()).unwrap().result, 1);
     drop(server);

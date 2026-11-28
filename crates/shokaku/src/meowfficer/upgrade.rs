@@ -1,18 +1,22 @@
 use crate::{
     inventory::ledger::{Cost, DropKind, Inventory},
     network::router::{Commander, Ctx},
-    player::document::{Meowfficer, MeowfficerState},
+    player::{
+        document::{Meowfficer, MeowfficerState, PlayerDocument},
+        gamedata::{CommanderAbilityTemplate, GameData},
+    },
     proto::{Cs25008, Cs25010, Sc25001, Sc25009, Sc25011},
     wire::WireMessage,
 };
 use prost::Message;
 use std::collections::BTreeSet;
 
-const MAX_LEVEL: u32 = 30;
+pub(crate) const MAX_LEVEL: u32 = 30;
 const MAX_MATERIALS: usize = 10;
 const OFFER_COUNT: usize = 4;
 const MAX_UPGRADE_OFFERS: usize = 2;
-const EXP_SHARE: f64 = 0.7;
+const EXP_SHARE: f64 = 7000.0;
+const RATE_SCALE: f64 = 10000.0;
 const SAME_GROUP_RATE: f64 = 1.2;
 const SAME_GROUP_SKILL_EXP: u32 = 1;
 const SKILL_LEVEL_EXP: [u32; 3] = [0, 1, 3];
@@ -59,7 +63,7 @@ fn template_cost(rarity: u32) -> u32 {
     }
 }
 
-fn add_exp(cat: &Meowfficer, rarity: u32, gained: u32) -> (u32, u32) {
+pub(crate) fn add_exp(cat: &Meowfficer, rarity: u32, gained: u32) -> (u32, u32) {
     let mut level = cat.level.clamp(1, MAX_LEVEL);
     let mut exp = cat.exp;
     if level == MAX_LEVEL {
@@ -104,10 +108,6 @@ fn feeds_forbidden(state: &MeowfficerState, fleets: &[Vec<u8>], id: u32) -> bool
         .home
         .as_ref()
         .is_some_and(|home| home.slots.iter().any(|slot| slot.commander_id == id))
-        || state
-            .presets
-            .iter()
-            .any(|preset| preset.commander_ids.contains(&id))
         || fleets.iter().any(|raw| {
             WireMessage::parse(raw).is_some_and(|wire| {
                 wire.repeated(4).any(|field| {
@@ -119,6 +119,55 @@ fn feeds_forbidden(state: &MeowfficerState, fleets: &[Vec<u8>], id: u32) -> bool
                 })
             })
         })
+}
+
+fn feed_fleets<'a>(
+    doc: &'a PlayerDocument,
+    snapshot: Option<&'a [Vec<u8>]>,
+) -> Option<&'a [Vec<u8>]> {
+    doc.fleet_groups.as_deref().or(snapshot)
+}
+
+fn consume_material(state: &mut MeowfficerState, id: u32) {
+    state.commanders.remove(&id);
+    for preset in &mut state.presets {
+        for slot in &mut preset.commander_ids {
+            if *slot == id {
+                *slot = 0;
+            }
+        }
+    }
+}
+
+fn material_exp<'a>(
+    material: &Meowfficer,
+    rarity: u32,
+    same_group: bool,
+    ability: impl Fn(u32) -> Option<&'a CommanderAbilityTemplate>,
+) -> f64 {
+    let mut fixed = 0.0;
+    let mut ratio = 0.0;
+    for effect in material
+        .ability
+        .iter()
+        .filter_map(|&id| ability(id))
+        .flat_map(|a| &a.add)
+    {
+        if effect[3].as_u64() == Some(202) {
+            let amount = effect[4].as_f64().unwrap_or(0.0);
+            match effect[0].as_u64() {
+                Some(1) => fixed += amount,
+                Some(2) => ratio += amount,
+                _ => {}
+            }
+        }
+    }
+    let earned: f64 = (1..material.level)
+        .map(|level| f64::from(level_exp(level, rarity)))
+        .sum();
+    let base = f64::from(template_exp(rarity))
+        + (earned + f64::from(material.exp)) * EXP_SHARE / RATE_SCALE;
+    base * if same_group { SAME_GROUP_RATE } else { 1.0 } * (1.0 + ratio / RATE_SCALE) + fixed
 }
 
 fn candidate_choices(
@@ -266,11 +315,15 @@ pub fn feed_route(ctx: &Ctx<'_>, commander: Commander, request: Cs25008) -> Opti
     let snapshot = ctx.snapshot?;
     let base = base_state(ctx)?;
     let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
-    let fleets = snapshot.fleet_groups()?;
+    let login_fleets = snapshot.fleet_groups();
+    let now = ctx.clock.unix_seconds();
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let mut state = doc.meowfficer.clone().unwrap_or(base);
-        let target = state.commanders.get(&request.targetid).cloned().ok_or(())?;
+        let fleets = feed_fleets(doc, login_fleets.as_deref()).ok_or(())?;
         let data = ctx.gamedata.ok_or(())?;
+        let templates: Vec<_> = data.commander_templates().cloned().collect();
+        crate::meowfficer::placement::settle(&mut state, &templates, now);
+        let target = state.commanders.get(&request.targetid).cloned().ok_or(())?;
         let target_template = data
             .commander_templates()
             .find(|t| t.id == target.template_id)
@@ -284,11 +337,10 @@ pub fn feed_route(ctx: &Ctx<'_>, commander: Commander, request: Cs25008) -> Opti
         }
         let mut seen = BTreeSet::new();
         let mut exp_gain = 0.0f64;
-        let mut projected_exp = 0u32;
         let mut skill_gain = 0u32;
         let mut gold_cost = 0u64;
         for id in &request.materialid {
-            if *id == request.targetid || !seen.insert(*id) || feeds_forbidden(&state, &fleets, *id)
+            if *id == request.targetid || !seen.insert(*id) || feeds_forbidden(&state, fleets, *id)
             {
                 return Err(());
             }
@@ -301,18 +353,9 @@ pub fn feed_route(ctx: &Ctx<'_>, commander: Commander, request: Cs25008) -> Opti
                 .find(|t| t.id == material.template_id)
                 .ok_or(())?;
             let same = material.template_id / 10 == target.template_id / 10;
-            if !same && add_exp(&target, target_template.rarity, projected_exp).0 >= MAX_LEVEL {
-                return Err(());
-            }
-            let mut earned = 0u64;
-            for level in 1..material.level {
-                earned = earned.saturating_add(u64::from(level_exp(level, template.rarity)));
-            }
-            let base_exp = f64::from(template_exp(template.rarity))
-                + ((earned + u64::from(material.exp)) as f64 * EXP_SHARE);
-            exp_gain += base_exp * if same { SAME_GROUP_RATE } else { 1.0 };
-            projected_exp =
-                projected_exp.saturating_add(base_exp.floor().clamp(0.0, u32::MAX as f64) as u32);
+            exp_gain += material_exp(material, template.rarity, same, |id| {
+                data.commander_ability(id)
+            });
             if same {
                 skill_gain = skill_gain.saturating_add(SAME_GROUP_SKILL_EXP);
             }
@@ -342,15 +385,8 @@ pub fn feed_route(ctx: &Ctx<'_>, commander: Commander, request: Cs25008) -> Opti
         target.level = level;
         target.exp = exp;
         add_skill_exp(target, skill_gain);
-        for id in &request.materialid {
-            state.commanders.remove(id);
-            for preset in &mut state.presets {
-                for slot in &mut preset.commander_ids {
-                    if slot == id {
-                        *slot = 0;
-                    }
-                }
-            }
+        for &id in &request.materialid {
+            consume_material(&mut state, id);
         }
         doc.meowfficer = Some(state);
         doc.inventory = Some(ledger);
@@ -363,8 +399,15 @@ pub fn feed_route(ctx: &Ctx<'_>, commander: Commander, request: Cs25008) -> Opti
 
 pub fn talent_route(ctx: &Ctx<'_>, commander: Commander, request: Cs25010) -> Option<Sc25011> {
     let base = base_state(ctx)?;
+    let templates: Vec<_> = ctx
+        .gamedata
+        .into_iter()
+        .flat_map(GameData::commander_templates)
+        .cloned()
+        .collect();
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let mut state = doc.meowfficer.clone().unwrap_or(base);
+        crate::meowfficer::placement::settle(&mut state, &templates, ctx.clock.unix_seconds());
         let cat = state.commanders.get_mut(&request.commanderid).ok_or(())?;
         let total = cat.level / 5;
         if total <= cat.used_pt {
@@ -395,6 +438,61 @@ pub fn talent_route(ctx: &Ctx<'_>, commander: Commander, request: Cs25010) -> Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn material_exp_applies_fixed_after_ratios_and_rounds_the_total_once() {
+        let ability: CommanderAbilityTemplate = serde_json::from_value(serde_json::json!({
+            "id": 5071, "group_id": 507, "worth": 1, "next": 0,
+            "add": [[2, [], [], 202, 1000], [1, [], [], 202, 5], [2, [], [], 201, 1000]]
+        }))
+        .unwrap();
+        let cat = Meowfficer {
+            level: 1,
+            exp: 1,
+            ability: vec![5071],
+            ..Default::default()
+        };
+        let exp = material_exp(&cat, 3, true, |id| (id == 5071).then_some(&ability));
+        assert_eq!(exp.floor() as u32, 269);
+        assert_eq!((exp + exp).floor() as u32, 539);
+        let level_seven = Meowfficer {
+            level: 7,
+            exp: 470,
+            ..Default::default()
+        };
+        assert_eq!(
+            material_exp(&level_seven, 3, false, |_| None).floor() as u32,
+            1999
+        );
+    }
+
+    #[test]
+    fn current_fleet_overrides_login_and_consumption_clears_only_matching_preset_slots() {
+        use crate::player::document::MeowfficerPreset;
+        let mut state = MeowfficerState {
+            presets: vec![MeowfficerPreset {
+                id: 1,
+                commander_ids: vec![7, 8],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        state.commanders.insert(7, Meowfficer::default());
+        let login = vec![vec![8, 1, 34, 4, 8, 1, 16, 7]];
+        let mut doc = PlayerDocument::default();
+        assert!(feeds_forbidden(
+            &state,
+            feed_fleets(&doc, Some(&login)).unwrap(),
+            7
+        ));
+        doc.fleet_groups = Some(vec![vec![8, 1, 34, 4, 8, 2, 16, 8]]);
+        let fleets = feed_fleets(&doc, Some(&login)).unwrap();
+        assert!(!feeds_forbidden(&state, fleets, 7));
+        assert!(feeds_forbidden(&state, fleets, 8));
+        consume_material(&mut state, 7);
+        assert!(!state.commanders.contains_key(&7));
+        assert_eq!(state.presets[0].commander_ids, [0, 8]);
+    }
 
     #[test]
     fn feeding_exp_respects_rarity_caps_and_skill_exp() {
