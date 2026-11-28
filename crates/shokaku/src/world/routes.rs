@@ -37,7 +37,7 @@ pub(crate) fn register(router: Router, gm_enabled: bool) -> Router {
             crate::world::port_tasks::trigger_daily_tasks,
         )
         .authed::<crate::world::state::WorldActivate, _>(crate::world::state::activate)
-        .authed::<crate::world::state::WorldMapOp, _>(move |ctx, commander, request| {
+        .authed_with_pushes::<crate::world::state::WorldMapOp, _>(move |ctx, commander, request| {
             crate::world::state::map_op(ctx, commander, request, gm_enabled)
         })
         .authed::<crate::world::state::WorldMapReq, _>(crate::world::state::map_request)

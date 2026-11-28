@@ -7,7 +7,6 @@ const CURRENT_TEMPLATE_IDS: std::ops::RangeInclusive<u32> = 19..=23;
 const ARCHIVE_SUMMON_COST: u32 = 100;
 const CURRENT_SUMMON_COST: u32 = 100;
 const BOSS_HP: u32 = 50_000;
-const BOSS_DAMAGE_PER_FIGHT: u32 = 10_000;
 const AUTO_BATTLE_SECONDS: u32 = 900;
 const AUTO_BATTLE_OIL_COSTS: [u32; 18] =
     [0, 40, 20, 20, 10, 10, 10, 10, 10, 5, 5, 5, 5, 5, 5, 5, 5, 1];
@@ -141,8 +140,9 @@ pub fn activate(
             last_time: now.saturating_add(86_400),
             kill_time: 0,
             fight_count: 0,
-            damage: BOSS_DAMAGE_PER_FIGHT,
+            damage: 0,
         });
+        state.pending_boss = None;
         state.support = [0; 3];
         state.auto_fight_finish_time = 0;
         state.auto_battle = None;

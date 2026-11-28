@@ -1,0 +1,461 @@
+#[allow(dead_code)]
+mod common;
+
+use prost::Message;
+use shokaku::{
+    login::{Region, snapshot::Snapshot},
+    proto::*,
+    protocol::read_frame,
+};
+use std::{fs, net::TcpStream};
+
+#[test]
+fn limit_challenge_keeps_best_time_and_awards_frame_once() {
+    let Some(path) = common::rewrite_fixture(100, 10, false) else {
+        return;
+    };
+    let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
+    let (server, state_path, _, _) = common::start(&path, &snapshot);
+    drop(server);
+    let tables = common::gamedata_dir();
+    let months: std::collections::BTreeMap<_, _> = (1..=12)
+        .map(|id| (id, serde_json::json!({"stage": [10001]})))
+        .collect();
+    fs::write(
+        tables.join("constellation_challenge_month.json"),
+        serde_json::to_vec(&months).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        tables.join("expedition_constellation_challenge_template.json"),
+        r#"{"10001":{"dungeon_id":5103,"award_display":[[14,201,1]]}}"#,
+    )
+    .unwrap();
+    let (server, _, mut auth) = common::launch(&path, &state_path, Some(&tables));
+    common::login(&mut auth);
+    for (score, total_time) in [(4, 110), (3, 90), (4, 120), (1, 10)] {
+        let a: Sc40004 = request(
+            &mut auth,
+            40003,
+            Cs40003 {
+                system: 14,
+                data: 5103,
+                score: Some(score),
+                total_time,
+                ..Default::default()
+            },
+        );
+        assert_eq!(a.result, 0);
+    }
+    let a: Sc24023 = request(
+        &mut auth,
+        24022,
+        Cs24022 {
+            challengeids: vec![10001],
+        },
+    );
+    assert_eq!(a.result, 0);
+    assert_eq!(
+        a.drop_list,
+        vec![Dropinfo {
+            r#type: 14,
+            id: 201,
+            number: 1
+        }]
+    );
+    drop(auth);
+    drop(server);
+    let (_server, _, mut auth) = common::launch(&path, &state_path, Some(&tables));
+    common::login(&mut auth);
+    let a: Sc24021 = request(&mut auth, 24020, Cs24020 { r#type: 0 });
+    assert_eq!(a.pass_ids, vec![10001]);
+    assert_eq!(
+        a.times,
+        vec![Kvdata {
+            key: 10001,
+            value: 90
+        }]
+    );
+    assert_eq!(
+        a.awards,
+        vec![Kvdata {
+            key: 10001,
+            value: 1
+        }]
+    );
+    let a: Sc24023 = request(
+        &mut auth,
+        24022,
+        Cs24022 {
+            challengeids: vec![10001],
+        },
+    );
+    assert_ne!(a.result, 0);
+    let doc: serde_json::Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
+    assert_eq!(
+        doc["attire"]["earned_icon_frames"],
+        serde_json::json!([201])
+    );
+    fs::remove_file(state_path).unwrap();
+}
+
+#[test]
+fn fuel_commission_can_be_cancelled_and_stays_cancelled_after_refresh() {
+    let Some(path) = common::rewrite_fixture_custom(100, 10, false, |player| {
+        player
+            .resource_list
+            .retain(|row| !matches!(row.r#type, 2 | 4));
+        player.resource_list.extend([
+            Resource { r#type: 2, num: 50 },
+            Resource { r#type: 4, num: 1 },
+        ]);
+    }) else {
+        return;
+    };
+    let bytes = fs::read(&path).unwrap();
+    let mut input = bytes.as_slice();
+    let mut rewritten = Vec::new();
+    let mut found = false;
+    let collections = Sc13002 {
+        max_team: 2,
+        collection_list: vec![Collectioninfo {
+            id: 1,
+            ..Default::default()
+        }],
+    }
+    .encode_to_vec();
+    while let Some(mut frame) = read_frame(&mut input).unwrap() {
+        if frame.packet_id == 13002 {
+            found = true;
+            frame.payload.clone_from(&collections);
+        }
+        rewritten.extend(
+            shokaku::protocol::encode_frame(frame.packet_id, frame.packet_index, &frame.payload)
+                .unwrap(),
+        );
+    }
+    if !found {
+        rewritten.extend(shokaku::protocol::encode_frame(13002, 0, &collections).unwrap());
+    }
+    fs::write(&path, rewritten).unwrap();
+    let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
+    let bytes = shokaku_core::wire::WireMessage::parse(snapshot.payload(12001).unwrap()).unwrap();
+    let ship = shokaku_core::wire::WireMessage::parse(bytes.length_delimited(1).unwrap()).unwrap();
+    let ship_id = ship.last_varint(1).unwrap() as u32;
+    let template = ship.last_varint(2).unwrap() as u32;
+    let (server, state_path, _, _) = common::start(&path, &snapshot);
+    drop(server);
+    let tables = common::gamedata_dir();
+    fs::write(
+        tables.join("ship_data_statistics.json"),
+        serde_json::json!({
+            (template.to_string()): {"name":"Test ship","nationality":1,"type":2,"rarity":2}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        tables.join("collection_template.json"),
+        r#"{"1":{"ship_num":1,"ship_lv":1,"ship_type":[2],"collect_time":300,"oil":10}}"#,
+    )
+    .unwrap();
+    let (server, _, mut auth) = common::launch(&path, &state_path, Some(&tables));
+    common::login(&mut auth);
+    let a: Sc13004 = request(
+        &mut auth,
+        13003,
+        Cs13003 {
+            id: 1,
+            ship_id_list: vec![ship_id],
+        },
+    );
+    assert_eq!(a.result, 0);
+    let a: Sc13010 = request(&mut auth, 13009, Cs13009 { r#type: 0 });
+    assert_eq!(a.collection_list[0].ship_id_list, vec![ship_id]);
+    let a: Sc13008 = request(&mut auth, 13007, Cs13007 { id: 1 });
+    assert_eq!(a.result, 0);
+    drop(auth);
+    drop(server);
+    let (_server, _, mut auth) = common::launch(&path, &state_path, Some(&tables));
+    common::login(&mut auth);
+    let a: Sc13010 = request(&mut auth, 13009, Cs13009 { r#type: 0 });
+    assert_eq!(a.collection_list[0].finish_time, 0);
+    assert!(a.collection_list[0].ship_id_list.is_empty());
+    let doc: shokaku::player::document::PlayerDocument =
+        serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
+    let inventory = shokaku::inventory::ledger::Inventory::from_login(
+        snapshot.payload(11003).unwrap(),
+        snapshot.payload(15001).unwrap(),
+    )
+    .unwrap()
+    .effective(&doc.inventory.unwrap());
+    use shokaku::inventory::ledger::DropKind::Resource as Currency;
+    assert_eq!(inventory.balance(Currency, 2), 40);
+    assert_eq!(inventory.balance(Currency, 4), 1);
+    fs::remove_file(state_path).unwrap();
+}
+
+fn request<T: Message + Default>(client: &mut TcpStream, packet: u16, body: impl Message) -> T {
+    common::send(client, packet, packet, &body.encode_to_vec());
+    let reply = read_frame(client).unwrap().unwrap();
+    assert_eq!(reply.packet_id, packet + 1);
+    T::decode(reply.payload.as_slice()).unwrap()
+}
+
+fn map_op(
+    client: &mut TcpStream,
+    act: u32,
+    arg: Option<u32>,
+    cell: Option<&Chaptercellpos>,
+) -> Sc33104 {
+    request(
+        client,
+        33103,
+        Cs33103 {
+            act,
+            group_id: 1,
+            act_arg_1: arg,
+            act_arg_2: None,
+            pos_list: cell.cloned().into_iter().collect(),
+        },
+    )
+}
+
+#[test]
+fn world_sector_and_port_state_survive_relogin() {
+    let Some(path) = common::rewrite_fixture(100, 10, false) else {
+        return;
+    };
+    let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
+    let ship = *snapshot.owned_ship_ids().iter().next().unwrap();
+    let (server, state_path, _, _) = common::start(&path, &snapshot);
+    drop(server);
+    let mut doc: serde_json::Value =
+        serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
+    doc["world"] = serde_json::json!({
+        "map_id": 11, "enter_map_id": 11, "map_template": 1011001,
+        "camp": 1, "action_power": 200, "action_power_extra": 0,
+        "last_recover_timestamp": 0, "exchange_count": 0, "row": 2, "column": 2,
+        "ship_ids": [ship, 999], "world_fleets": {"1":[999],"2":[ship]},
+        "active_fleet": 2, "fleet_positions": {"1":[2,1],"2":[2,2]},
+        "ship_hp": {(ship.to_string()): 2000, "999": 3000},
+        "world_items": {"100": 3, "2000009": 1}
+    });
+    fs::write(&state_path, doc.to_string()).unwrap();
+
+    let tables = common::gamedata_dir();
+    let grid = serde_json::json!(
+        (0..7)
+            .flat_map(|row| (0..7).map(move |col| (row, col, true)))
+            .collect::<Vec<_>>()
+    );
+    fs::write(
+        tables.join("world_chapter_template.json"),
+        serde_json::json!({
+            "1011001": {"grids": grid, "difficulty": 1},
+            "1001001": {"grids": grid, "port_id": [1, "5 2"]}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    for (table, rows) in [
+        (
+            "world_chapter_random",
+            r#"{"11":{"complete_effect":2},"1":{"entrance_ui":1,"template_id":[[1001001,100,0,10000]]}}"#,
+        ),
+        (
+            "world_event_data",
+            r#"{"1":{"effect":[999]},"106":{"effect":[37]}}"#,
+        ),
+        (
+            "world_effect_data",
+            r#"{"999":{"effect_type":11},"37":{"effect_type":49}}"#,
+        ),
+        (
+            "world_item_data_template",
+            r#"{"2000009":{"usage":"usage_world_healing","usage_arg":[1,1000]}}"#,
+        ),
+        (
+            "world_newshop_data",
+            r#"{"123":{"frequency":1,"price_type":12,"price_id":100,"price_num":1,"item_type":12,"item_id":101,"item_num":3}}"#,
+        ),
+        (
+            "world_task_data",
+            r#"{"42":{"server_type":1,"complete_condition":2,"complete_parameter":[100],"complete_parameter_num":4,"item_retrieve":1,"show":[[12,101,2]]},"219000":{"server_type":3,"complete_condition":2,"complete_parameter":[100],"complete_parameter_num":10,"item_retrieve":1,"show":[]},"43":{"server_type":1,"complete_condition":8,"complete_parameter":[37],"complete_parameter_num":1,"show":[]}}"#,
+        ),
+    ] {
+        fs::write(tables.join(format!("{table}.json")), rows).unwrap();
+    }
+    let (server, _, mut auth) = common::launch(&path, &state_path, Some(&tables));
+    common::login(&mut auth);
+    let daily: Sc33414 = request(&mut auth, 33413, Cs33413 { r#type: 0 });
+    assert!(daily.task_list.contains(&219000));
+    let daily: Sc33416 = request(
+        &mut auth,
+        33415,
+        Cs33415 {
+            task_list: vec![219000],
+        },
+    );
+    assert_eq!(daily.task_list[0].progress, 3);
+    let event: Sc33206 = request(&mut auth, 33205, Cs33205 { task_id: 43 });
+    assert_eq!(event.task.unwrap().progress, 0);
+    let a: Sc33206 = request(&mut auth, 33205, Cs33205 { task_id: 42 });
+    assert_eq!(a.task.unwrap().progress, 3);
+    let a: Sc33208 = request(&mut auth, 33207, Cs33207 { task_id: 42 });
+    assert_ne!(a.result, 0);
+    let a: Sc33302 = request(
+        &mut auth,
+        33301,
+        Cs33301 {
+            id: 2_000_009,
+            count: 1,
+            arg: vec![ship],
+        },
+    );
+    assert_eq!(a.result, 0);
+    let a: Sc33410 = request(
+        &mut auth,
+        33409,
+        Cs33409 {
+            elite_fleet_list: vec![
+                Elitefleetinfo {
+                    ship_id_list: vec![ship],
+                    commanders: vec![Commandersinfo { pos: 1, id: 7 }],
+                },
+                Elitefleetinfo {
+                    ship_id_list: vec![999],
+                    ..Default::default()
+                },
+            ],
+        },
+    );
+    assert_eq!(a.result, 0);
+    assert_eq!(a.group_list[0].ship_list[0].hp_rant, 3000);
+    assert_eq!(a.group_list[1].ship_list[0].hp_rant, 3000);
+    let a: Sc33107 = request(&mut auth, 33106, Cs33106 { id: 11 });
+    let map = a.map.unwrap();
+    let mut enemies = Vec::new();
+    let mut salvage = None;
+    for cell in map.pos_list {
+        for item in cell.item_list {
+            if item.item_type == 6 {
+                enemies.push((item.item_id.unwrap(), cell.pos.clone()));
+            } else if item.item_id == Some(106) {
+                salvage = Some(cell.pos.clone());
+            }
+        }
+    }
+    assert_eq!(enemies.len(), 2);
+    assert_ne!(map_op(&mut auth, 25, Some(11), None).result, 0);
+    for (stage, cell) in enemies {
+        let a: Sc33104 = request(
+            &mut auth,
+            33103,
+            Cs33103 {
+                act: 1,
+                group_id: 1,
+                act_arg_1: Some(cell.row),
+                act_arg_2: Some(cell.column),
+                pos_list: Vec::new(),
+            },
+        );
+        assert_eq!(a.result, 0);
+        let a: Sc40002 = request(
+            &mut auth,
+            40001,
+            Cs40001 {
+                system: 51,
+                data: stage,
+                ship_id_list: vec![ship],
+                ..Default::default()
+            },
+        );
+        assert_eq!(a.result, 0);
+        let a: Sc40004 = request(
+            &mut auth,
+            40003,
+            Cs40003 {
+                system: 51,
+                data: stage,
+                score: Some(4),
+                statistics: vec![Statisticsinfo {
+                    ship_id: ship,
+                    hp_rest: 3000,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        );
+        assert_eq!(a.result, 0);
+    }
+    assert_eq!(map_op(&mut auth, 25, Some(11), None).result, 0);
+    let cell = salvage.unwrap();
+    let a: Sc33104 = request(
+        &mut auth,
+        33103,
+        Cs33103 {
+            act: 1,
+            group_id: 1,
+            act_arg_1: Some(cell.row),
+            act_arg_2: Some(cell.column),
+            pos_list: Vec::new(),
+        },
+    );
+    assert_eq!(a.result, 0);
+    assert_eq!(map_op(&mut auth, 10, Some(37), Some(&cell)).result, 0);
+    let event = read_frame(&mut auth).unwrap().unwrap();
+    assert_eq!(event.packet_id, 33203);
+    let task = &Sc33203::decode(event.payload.as_slice())
+        .unwrap()
+        .update_list[0];
+    assert_eq!((task.id, task.progress), (43, 1));
+    assert_ne!(map_op(&mut auth, 28, None, None).result, 0);
+    assert_eq!(map_op(&mut auth, 8, None, None).result, 0);
+    assert_eq!(map_op(&mut auth, 28, None, None).result, 0);
+    let a: Sc33208 = request(&mut auth, 33207, Cs33207 { task_id: 42 });
+    assert_eq!(a.result, 0);
+    let a: Sc33404 = request(
+        &mut auth,
+        33403,
+        Cs33403 {
+            shop_type: 2,
+            shop_id: 123,
+            count: 1,
+        },
+    );
+    assert_eq!(a.result, 0);
+
+    drop(auth);
+    drop(server);
+    let (_server, _, mut auth) = common::launch(&path, &state_path, Some(&tables));
+    common::login(&mut auth);
+    let a: Sc33001 = request(&mut auth, 33000, Cs33000 { r#type: 0 });
+    assert!(a.clean_chapter.contains(&11));
+    let world = a.world.unwrap();
+    assert_eq!(world.group_list[0].commander_list[0].id, 7);
+    assert_eq!(world.group_list[0].pos, cell);
+    assert_eq!(
+        world.group_list[1].pos,
+        Chaptercellpos { row: 2, column: 2 }
+    );
+    assert_eq!(
+        (world.goods_list[0].id, world.goods_list[0].count),
+        (123, 1)
+    );
+    assert_eq!(
+        world
+            .item_list
+            .iter()
+            .find(|row| row.id == 100)
+            .unwrap()
+            .count,
+        58
+    );
+    let a: Sc33107 = request(&mut auth, 33106, Cs33106 { id: 11 });
+    assert!(a.map.unwrap().state_flag.contains(&1));
+    let a = map_op(&mut auth, 26, None, None);
+    assert_eq!(a.result, 0);
+    assert_eq!(a.id.unwrap().random_id, 1);
+    fs::remove_file(state_path).unwrap();
+}

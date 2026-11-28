@@ -20,6 +20,9 @@ pub(crate) fn register(router: Router) -> Router {
         .authed::<crate::operations::challenge2_packets::Info, _>(
             crate::operations::challenge2_packets::info,
         )
+        .authed::<crate::operations::challenge2_packets::Settle, _>(
+            crate::operations::challenge2_packets::settle,
+        )
         .authed::<crate::operations::challenge_requests::ChallengeReset, _>(
             crate::operations::challenge_requests::reset_challenge,
         )

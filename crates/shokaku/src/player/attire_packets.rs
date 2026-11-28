@@ -23,6 +23,10 @@ pub struct AttireState {
     pub chat_frame: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub battle_ui: Option<u32>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub earned_icon_frames: std::collections::BTreeSet<u32>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub earned_chat_frames: std::collections::BTreeSet<u32>,
 }
 
 impl AttireState {
@@ -108,7 +112,15 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Request) -> Option<Re
                     COMBAT_UI => charge.combat_ui.contains(&request.id),
                     _ => false,
                 });
-        if !purchased && !owns(snapshot, &request, ctx.clock.unix_seconds()) {
+        let earned = document
+            .attire
+            .as_ref()
+            .is_some_and(|attire| match request.attire_type {
+                ICON_FRAME => attire.earned_icon_frames.contains(&request.id),
+                CHAT_FRAME => attire.earned_chat_frames.contains(&request.id),
+                _ => false,
+            });
+        if !purchased && !earned && !owns(snapshot, &request, ctx.clock.unix_seconds()) {
             return Err(());
         }
         let attire = document.attire.get_or_insert_with(AttireState::default);
@@ -132,6 +144,21 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Request) -> Option<Re
 pub fn project(payload: &[u8], state: &AttireState) -> Option<Vec<u8>> {
     let mut wire = WireMessage::parse(payload)?;
     let mut player = Sc11003::decode(payload).ok()?;
+    for (tag, earned, owned) in [
+        (32, &state.earned_icon_frames, &player.icon_frame_list),
+        (33, &state.earned_chat_frames, &player.chat_frame_list),
+    ] {
+        for &id in earned {
+            if !owned.iter().any(|frame| frame.id == id && frame.time == 0) {
+                wire.fields.push(crate::wire::WireField {
+                    tag,
+                    value: crate::wire::WireValue::LengthDelimited(
+                        crate::proto::Idtimeinfo { id, time: 0 }.encode_to_vec(),
+                    ),
+                });
+            }
+        }
+    }
     let display = player.display.get_or_insert_with(Default::default);
     if let Some(id) = state.icon_frame {
         display.icon_frame = id;

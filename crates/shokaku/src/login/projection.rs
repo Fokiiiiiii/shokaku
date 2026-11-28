@@ -432,18 +432,10 @@ pub fn project_with_data(
             && (!doc.commission_cancellations.is_empty()
                 || !doc.commission_starts.is_empty()
                 || !doc.commission_finished.is_empty()
-                || !doc.commission_offers.is_empty())
+                || !doc.commission_offers.is_empty()
+                || !doc.commission_runs.is_empty())
         {
-            payload = crate::operations::commission_start::project(
-                &payload,
-                &doc.commission_starts,
-                &doc.commission_cancellations,
-                &doc.commission_finished,
-                &doc.commission_offers,
-            )?;
-        }
-        if original.packet_id == 13002 && !doc.commission_runs.is_empty() {
-            payload = crate::operations::commission_run::project(&payload, &doc.commission_runs)?;
+            payload = crate::operations::commission_run::projected_events(&payload, doc)?;
         }
         if original.packet_id == 63000
             && let Some(research) = &doc.technology_research
