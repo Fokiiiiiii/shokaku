@@ -686,6 +686,7 @@ impl GameData {
             "tradingport_template",
             "class_upgrade_template",
             "activity_shop_template",
+            "activity_event_shop_discount",
             "month_shop_template",
             "quota_shop_template",
             "mail_storeroom",

@@ -4,9 +4,8 @@ use crate::{
     packet::Packet,
     player::document::ArenaShopState,
     proto::{Arenashop, Cs18102, Sc18103},
-    shop::arena::{REFRESH_SEED_STEP, daily_seed, stock},
+    shop::arena::{REFRESH_SEED_STEP, daily_seed, next_reset, refresh_count, reset_anchor, stock},
 };
-const DAY_SECONDS: u32 = 86_400;
 
 pub struct Refresh;
 impl Packet for Refresh {
@@ -14,24 +13,6 @@ impl Packet for Refresh {
     const RESPONSE: u16 = 18103;
     type Request = Cs18102;
     type Response = Sc18103;
-}
-
-fn reset_anchor(ctx: &Ctx<'_>) -> u32 {
-    ctx.snapshot
-        .and_then(|snapshot| snapshot.frame(11002).or_else(|| snapshot.frame(11000)))
-        .and_then(|frame| crate::wire::WireMessage::parse(&frame.payload))
-        .and_then(|wire| wire.last_varint(2))
-        .and_then(|value| u32::try_from(value).ok())
-        .unwrap_or(0)
-}
-
-fn next_reset(now: u32, anchor: u32) -> u32 {
-    if now < anchor {
-        return anchor;
-    }
-    ((now - anchor) / DAY_SECONDS + 1)
-        .saturating_mul(DAY_SECONDS)
-        .saturating_add(anchor)
 }
 
 fn goods(
@@ -87,11 +68,7 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, req: Cs18102) -> Option<Sc1810
         if req.r#type != 0 {
             return Err(());
         }
-        let refreshes = doc
-            .arena_shop
-            .as_ref()
-            .filter(|state| state.reset_at == reset_at)
-            .map_or(0, |state| state.refreshes);
+        let refreshes = refresh_count(doc, reset_at);
         let Some(price) = config.refresh_price.get(refreshes as usize).copied() else {
             return Err(());
         };
