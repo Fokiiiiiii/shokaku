@@ -1,8 +1,10 @@
 use crate::{
+    inventory::ledger::{Drop, DropKind, Inventory},
     network::router::{Commander, Ctx},
     packet::Packet,
     proto::*,
 };
+use prost::Message;
 use serde::{Deserialize, Serialize};
 use shokaku_core::wire::{WireField, WireMessage, WireValue};
 use std::collections::BTreeSet;
@@ -71,41 +73,105 @@ pub fn guide(ctx: &Ctx<'_>, commander: Commander, req: Option<Cs11016>) {
         });
     }
 }
-fn save(ctx: &Ctx<'_>, commander: Commander, ids: &[u32]) -> u32 {
+fn save<R>(
+    ctx: &Ctx<'_>,
+    commander: Commander,
+    ids: &[u32],
+    update: impl FnOnce(&mut crate::player::document::PlayerDocument) -> Result<R, ()>,
+) -> Option<R> {
     if ids.len() > MAX_STORIES || ids.contains(&0) {
-        return 1;
+        return None;
     }
-    let Some(state) = ctx.player_state else {
-        return 1;
-    };
-    let result = state.write(Some(commander.0), |doc| {
-        let tutorial = doc.tutorial.get_or_insert_with(TutorialState::default);
-        let mut stories = tutorial.stories.clone();
-        stories.extend(ids.iter().copied());
-        if stories.len() > MAX_STORIES {
-            return Err(());
-        }
-        tutorial.stories = stories;
-        let main = doc
-            .main_tutorial
-            .get_or_insert_with(crate::player::profile_routes::MainTutorialState::default);
-        main.stories.extend(ids.iter().copied());
-        if !main.valid() {
-            return Err(());
-        }
-        Ok::<_, ()>(())
-    });
-    u32::from(!matches!(result, Some(Ok(()))))
+    ctx.player_state?
+        .write(Some(commander.0), |doc| {
+            let result = update(doc)?;
+            let tutorial = doc.tutorial.get_or_insert_with(TutorialState::default);
+            let mut stories = tutorial.stories.clone();
+            stories.extend(ids.iter().copied());
+            if stories.len() > MAX_STORIES {
+                return Err(());
+            }
+            tutorial.stories = stories;
+            let main = doc
+                .main_tutorial
+                .get_or_insert_with(crate::player::profile_routes::MainTutorialState::default);
+            main.stories.extend(ids.iter().copied());
+            if !main.valid() {
+                return Err(());
+            }
+            Ok(result)
+        })?
+        .ok()
 }
+
+fn story_rewards(ctx: &Ctx<'_>, id: u32) -> Result<Vec<Dropinfo>, ()> {
+    let Some(row) = ctx.gamedata.and_then(|data| data.story_templates.get(&id)) else {
+        return Ok(vec![]);
+    };
+    let rows = &row["drop_client"];
+    if rows.as_str() == Some("") {
+        return Ok(vec![]);
+    }
+    let rewards: Vec<[u32; 3]> = serde_json::from_value(rows.clone()).map_err(|_| ())?;
+    Ok(rewards
+        .into_iter()
+        .map(|[kind, id, number]| Dropinfo {
+            r#type: kind,
+            id,
+            number,
+        })
+        .collect())
+}
+
 pub fn story(ctx: &Ctx<'_>, commander: Commander, req: Cs11017) -> Option<Sc11018> {
+    let id = req.story_id;
+    let drops = save(ctx, commander, &[id], |doc| {
+        if doc
+            .tutorial
+            .as_ref()
+            .is_some_and(|state| state.stories.contains(&id))
+            || doc
+                .main_tutorial
+                .as_ref()
+                .is_some_and(|state| state.stories.contains(&id))
+        {
+            return Ok(vec![]);
+        }
+        let rewards = story_rewards(ctx, id)?;
+        if rewards.is_empty() {
+            return Ok(rewards);
+        }
+        let snapshot = ctx.snapshot.ok_or(())?;
+        let player = snapshot.payload(11003).ok_or(())?;
+        if Sc11003::decode(player)
+            .map_err(|_| ())?
+            .story_list
+            .contains(&id)
+        {
+            return Ok(vec![]);
+        }
+        let inventory =
+            Inventory::from_login(player, snapshot.payload(15001).ok_or(())?).ok_or(())?;
+        let drops = rewards
+            .iter()
+            .map(|reward| Drop {
+                kind: DropKind::from_lua(reward.r#type),
+                id: reward.id,
+                count: reward.number.into(),
+            })
+            .collect::<Vec<_>>();
+        let ledger = doc.inventory.clone().unwrap_or_default();
+        doc.inventory = Some(inventory.grant(&ledger, &drops).map_err(|_| ())?);
+        Ok(rewards)
+    });
     Some(Sc11018 {
-        result: save(ctx, commander, &[req.story_id]),
-        drop_list: vec![],
+        result: u32::from(drops.is_none()),
+        drop_list: drops.unwrap_or_default(),
     })
 }
 pub fn stories(ctx: &Ctx<'_>, commander: Commander, req: Cs11032) -> Option<Sc11033> {
     Some(Sc11033 {
-        result: save(ctx, commander, &req.story_ids),
+        result: u32::from(save(ctx, commander, &req.story_ids, |_| Ok(())).is_none()),
     })
 }
 pub fn project(payload: &[u8], state: &TutorialState) -> Option<Vec<u8>> {

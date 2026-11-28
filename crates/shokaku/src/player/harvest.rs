@@ -22,8 +22,8 @@ impl Packet for HarvestResource {
 
 pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs11013) -> Option<Reply<Sc11014>> {
     let (resource_id, field_id) = match request.r#type {
-        1 => (1, 5),
-        2 => (2, 7),
+        1 => (1, 7),
+        2 => (2, 5),
         _ => {
             return Some(
                 Sc11014 {

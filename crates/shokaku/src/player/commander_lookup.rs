@@ -26,7 +26,7 @@ struct Sc10027 {
 
 pub fn handle(
     frame: &crate::protocol::Frame,
-    profile: Option<AuthenticatedProfile>,
+    lookup: impl FnOnce(u32) -> Option<AuthenticatedProfile>,
 ) -> Option<crate::protocol::Frame> {
     if frame.marker != 0 || frame.packet_id != REQUEST_PACKET_ID {
         return None;
@@ -34,7 +34,7 @@ pub fn handle(
 
     let request = Cs10026::decode(frame.payload.as_slice()).ok()?;
     let account_id = request.account_id?;
-    let (user_id, level) = profile
+    let (user_id, level) = lookup(account_id)
         .filter(|profile| profile.account_id == account_id)
         .map_or((0, 0), |profile| (profile.commander_id, profile.level));
     let payload = Sc10027 { user_id, level }.encode_to_vec();
@@ -67,14 +67,13 @@ mod tests {
 
     #[test]
     fn returns_authenticated_commander_for_matching_account() {
-        let response = handle(
-            &request(0, 10026, 43, 7),
+        let response = handle(&request(0, 10026, 43, 7), |_| {
             Some(AuthenticatedProfile {
                 account_id: 7,
                 commander_id: 31,
                 level: 88,
-            }),
-        )
+            })
+        })
         .unwrap();
 
         assert_eq!(
@@ -86,7 +85,7 @@ mod tests {
     }
 
     #[test]
-    fn hides_profile_when_unauthed_or_account_does_not_match() {
+    fn returns_no_profile_when_account_is_missing_or_does_not_match() {
         for profile in [
             None,
             Some(AuthenticatedProfile {
@@ -95,7 +94,7 @@ mod tests {
                 level: 88,
             }),
         ] {
-            let response = handle(&request(0, 10026, 1, 7), profile).unwrap();
+            let response = handle(&request(0, 10026, 1, 7), |_| profile).unwrap();
             let body = Sc10027::decode(response.payload.as_slice()).unwrap();
             assert_eq!((body.user_id, body.level), (0, 0));
         }
@@ -108,11 +107,11 @@ mod tests {
             commander_id: 31,
             level: 88,
         });
-        assert!(handle(&request(0, 10025, 1, 7), profile).is_none());
-        assert!(handle(&request(1, 10026, 1, 7), profile).is_none());
+        assert!(handle(&request(0, 10025, 1, 7), |_| profile).is_none());
+        assert!(handle(&request(1, 10026, 1, 7), |_| profile).is_none());
 
         let mut malformed = request(0, 10026, 1, 7);
         malformed.payload.clear();
-        assert!(handle(&malformed, profile).is_none());
+        assert!(handle(&malformed, |_| profile).is_none());
     }
 }
