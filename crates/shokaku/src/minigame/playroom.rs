@@ -29,6 +29,17 @@ pub struct PlayRoomState {
     pub ready: bool,
     #[serde(default)]
     pub load_progress: u32,
+    #[serde(default)]
+    pub phase: RoomPhase,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RoomPhase {
+    #[default]
+    Waiting,
+    Preparing,
+    Loading,
+    Playing,
 }
 
 fn default_team_id() -> u32 {
@@ -152,6 +163,7 @@ pub fn create_room(ctx: &Ctx<'_>, commander: Commander, request: Cs23005) -> Opt
         team_id: 1,
         ready: false,
         load_progress: 0,
+        phase: RoomPhase::Waiting,
     };
     let persisted = ctx.player_state?.write(Some(commander.0), |document| {
         document.playroom = Some(state);
@@ -292,7 +304,7 @@ fn player_name(snapshot: &crate::login::snapshot::Snapshot, commander: u32) -> O
         .or_else(|| Some(format!("{commander}")))
 }
 
-fn player_data(
+pub(super) fn player_data(
     snapshot: &crate::login::snapshot::Snapshot,
     commander: u32,
     level: u32,
@@ -314,11 +326,14 @@ fn simple_room(commander: u32, state: &PlayRoomState, name: String) -> PtgcRoomS
         game_type: state.game_type,
         name,
         player_num: u32::from(state.team_id != 0),
-        play_flag: 0,
+        play_flag: u32::from(matches!(
+            state.phase,
+            RoomPhase::Loading | RoomPhase::Playing
+        )),
     }
 }
 
-fn room_data(commander: u32, state: PlayRoomState, player: PtgcPlayer) -> PtgcRoom {
+pub(super) fn room_data(commander: u32, state: PlayRoomState, player: PtgcPlayer) -> PtgcRoom {
     PtgcRoom {
         id: commander,
         r#type: state.room_type,
@@ -338,7 +353,10 @@ fn room_data(commander: u32, state: PlayRoomState, player: PtgcPlayer) -> PtgcRo
         } else {
             Vec::new()
         },
-        play_flag: 0,
+        play_flag: u32::from(matches!(
+            state.phase,
+            RoomPhase::Loading | RoomPhase::Playing
+        )),
     }
 }
 
@@ -369,6 +387,7 @@ mod tests {
                         team_id: 1,
                         ready: false,
                         load_progress: 0,
+                        phase: RoomPhase::Waiting,
                     }
                     .valid()
                 );
@@ -381,6 +400,7 @@ mod tests {
                 team_id: 1,
                 ready: false,
                 load_progress: 0,
+                phase: RoomPhase::Waiting,
             }
             .valid()
         );
@@ -391,6 +411,7 @@ mod tests {
                 team_id: 1,
                 ready: false,
                 load_progress: 0,
+                phase: RoomPhase::Waiting,
             }
             .valid()
         );
@@ -414,6 +435,7 @@ mod tests {
                 team_id: 1,
                 ready: false,
                 load_progress: 0,
+                phase: RoomPhase::Waiting,
             },
             player,
         );

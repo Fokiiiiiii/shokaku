@@ -12,10 +12,10 @@ pub(crate) fn register(router: Router) -> Router {
         .authed::<crate::minigame::playroom::ExitRoom, _>(crate::minigame::playroom::exit_room)
         .authed::<crate::minigame::playroom::Kick, _>(crate::minigame::playroom::kick)
         .authed::<crate::minigame::playroom::Ready, _>(crate::minigame::playroom::ready)
-        .authed::<crate::minigame::playroom_actions::StartGame, _>(
+        .authed_with_pushes::<crate::minigame::playroom_actions::StartGame, _>(
             crate::minigame::playroom_actions::start_game,
         )
-        .authed::<crate::minigame::playroom_actions::MatchReady, _>(
+        .authed_with_pushes::<crate::minigame::playroom_actions::MatchReady, _>(
             crate::minigame::playroom_actions::match_ready,
         )
         .authed::<crate::minigame::playroom_actions::Invite, _>(
@@ -27,11 +27,14 @@ pub(crate) fn register(router: Router) -> Router {
         .authed::<crate::minigame::playroom_extended::Rank, _>(
             crate::minigame::playroom_extended::rank,
         )
-        .authed::<crate::minigame::playroom_extended::SceneLoad, _>(
+        .authed_with_pushes::<crate::minigame::playroom_extended::SceneLoad, _>(
             crate::minigame::playroom_extended::scene_load,
         )
         .authed::<crate::minigame::playroom_extended::ChangeViewDress, _>(
             crate::minigame::playroom_extended::change_view_dress,
+        )
+        .authed_with_pushes::<crate::minigame::playroom_extended::CheaterSolo, _>(
+            crate::minigame::playroom_extended::cheater_solo,
         )
         .authed::<crate::minigame::playroom_extended::CheaterOperate, _>(
             crate::minigame::playroom_extended::cheater_operate,
@@ -42,10 +45,10 @@ pub(crate) fn register(router: Router) -> Router {
         .authed::<crate::minigame::playroom_extended::CheaterCancelDelegate, _>(
             crate::minigame::playroom_extended::cheater_cancel_delegate,
         )
-        .authed::<crate::minigame::auctiongame_packets::SelectEvent, _>(
+        .authed_with_pushes::<crate::minigame::auctiongame_packets::SelectEvent, _>(
             crate::minigame::auctiongame_packets::select_event,
         )
-        .authed::<crate::minigame::auctiongame_packets::Bid, _>(
+        .authed_with_pushes::<crate::minigame::auctiongame_packets::Bid, _>(
             crate::minigame::auctiongame_packets::bid,
         )
         .authed::<crate::minigame::auctiongame_economy::PreorderBox, _>(

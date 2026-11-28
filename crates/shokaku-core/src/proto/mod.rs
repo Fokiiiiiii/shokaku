@@ -9408,11 +9408,25 @@ impl crate::packet::Required for Keyvalue {
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
+pub struct MiniGameKeyValue {
+    #[prost(uint32, required, tag = "1")]
+    pub key: u32,
+    #[prost(uint32, required, tag = "2")]
+    pub value: u32,
+    #[prost(uint32, optional, tag = "3")]
+    pub value2: Option<u32>,
+}
+
+impl crate::packet::Required for MiniGameKeyValue {
+    const REQUIRED: &'static [u32] = &[1, 2];
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
 pub struct Keyvaluelist {
     #[prost(uint32, required, tag = "1")]
     pub key: u32,
     #[prost(message, repeated, tag = "2")]
-    pub value_list: Vec<Keyvalue>,
+    pub value_list: Vec<MiniGameKeyValue>,
 }
 
 impl crate::packet::Required for Keyvaluelist {
@@ -30917,4 +30931,180 @@ pub fn describe(packet_id: u16) -> Option<Descriptor> {
         }),
         _ => None,
     }
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct PtgcLoad {
+    #[prost(uint32, required, tag = "1")]
+    pub user_id: u32,
+    #[prost(uint32, required, tag = "2")]
+    pub load: u32,
+}
+
+impl crate::packet::Required for PtgcLoad {
+    const REQUIRED: &'static [u32] = &[1, 2];
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Sc23094 {
+    #[prost(uint32, required, tag = "1")]
+    pub game_type: u32,
+    #[prost(message, repeated, tag = "2")]
+    pub player_list: Vec<PtgcPlayer>,
+    #[prost(message, repeated, tag = "3")]
+    pub team_list: Vec<PtgcTeam>,
+    #[prost(message, repeated, tag = "4")]
+    pub load_list: Vec<PtgcLoad>,
+    #[prost(uint32, required, tag = "5")]
+    pub time: u32,
+}
+
+impl crate::packet::Required for Sc23094 {
+    const REQUIRED: &'static [u32] = &[1, 5];
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Sc23095 {
+    #[prost(uint32, required, tag = "1")]
+    pub game_type: u32,
+    #[prost(message, repeated, tag = "2")]
+    pub player_list: Vec<PtgcPlayer>,
+    #[prost(message, repeated, tag = "3")]
+    pub team_list: Vec<PtgcTeam>,
+    #[prost(uint32, repeated, tag = "4", packed = "false")]
+    pub ready_list: Vec<u32>,
+    #[prost(uint32, required, tag = "5")]
+    pub time: u32,
+}
+
+impl crate::packet::Required for Sc23095 {
+    const REQUIRED: &'static [u32] = &[1, 5];
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Sc23101 {
+    #[prost(message, repeated, tag = "1")]
+    pub player_list: Vec<PtgcCheatBarPlayer>,
+    #[prost(uint32, required, tag = "2")]
+    pub real_card: u32,
+    #[prost(message, repeated, tag = "3")]
+    pub card_list: Vec<PtgcCheatBarCard>,
+    #[prost(uint32, required, tag = "4")]
+    pub user_id: u32,
+    #[prost(uint32, required, tag = "5")]
+    pub auto_time: u32,
+    #[prost(uint32, required, tag = "6")]
+    pub start_time: u32,
+    #[prost(uint32, required, tag = "7")]
+    pub room_type: u32,
+}
+
+impl crate::packet::Required for Sc23101 {
+    const REQUIRED: &'static [u32] = &[2, 4, 5, 6, 7];
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Cs23109 {
+    #[prost(uint32, required, tag = "1")]
+    pub bot_num: u32,
+}
+
+impl crate::packet::Required for Cs23109 {
+    const REQUIRED: &'static [u32] = &[1];
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Sc23110 {
+    #[prost(uint32, required, tag = "1")]
+    pub result: u32,
+}
+
+impl crate::packet::Required for Sc23110 {
+    const REQUIRED: &'static [u32] = &[1];
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct PtgcBidKingPlayerEvent {
+    #[prost(uint32, required, tag = "1")]
+    pub user_id: u32,
+    #[prost(uint32, required, tag = "2")]
+    pub event_id: u32,
+}
+
+impl crate::packet::Required for PtgcBidKingPlayerEvent {
+    const REQUIRED: &'static [u32] = &[1, 2];
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct PtgcBidKingPlayerBid {
+    #[prost(uint32, required, tag = "1")]
+    pub user_id: u32,
+    #[prost(uint32, required, tag = "2")]
+    pub price: u32,
+    #[prost(uint32, required, tag = "3")]
+    pub state: u32,
+}
+
+impl crate::packet::Required for PtgcBidKingPlayerBid {
+    const REQUIRED: &'static [u32] = &[1, 2, 3];
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Sc23401 {
+    #[prost(uint32, optional, tag = "1")]
+    pub start_time: Option<u32>,
+    #[prost(uint32, required, tag = "2")]
+    pub round: u32,
+    #[prost(message, required, tag = "3")]
+    pub public_event_effect: PtgcBidKingEventEffect,
+    #[prost(uint32, repeated, tag = "4", packed = "false")]
+    pub event_list: Vec<u32>,
+    #[prost(uint32, required, tag = "5")]
+    pub timestamp: u32,
+}
+
+impl crate::packet::Required for Sc23401 {
+    const REQUIRED: &'static [u32] = &[2, 3, 5];
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Sc23404 {
+    #[prost(uint32, required, tag = "1")]
+    pub timestamp: u32,
+    #[prost(message, repeated, tag = "2")]
+    pub player_events: Vec<PtgcBidKingPlayerEvent>,
+    #[prost(message, optional, tag = "3")]
+    pub event_effect: Option<PtgcBidKingEventEffect>,
+}
+
+impl crate::packet::Required for Sc23404 {
+    const REQUIRED: &'static [u32] = &[1];
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Sc23407 {
+    #[prost(uint32, required, tag = "1")]
+    pub timestamp: u32,
+    #[prost(message, repeated, tag = "2")]
+    pub bid_list: Vec<PtgcBidKingPlayerBid>,
+}
+
+impl crate::packet::Required for Sc23407 {
+    const REQUIRED: &'static [u32] = &[1];
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Sc23408 {
+    #[prost(uint32, required, tag = "1")]
+    pub bid_user_id: u32,
+    #[prost(uint32, required, tag = "2")]
+    pub bid_price: u32,
+    #[prost(message, repeated, tag = "3")]
+    pub item_list: Vec<PtgcBidKingItem>,
+    #[prost(int32, required, tag = "4")]
+    pub change_gold: i32,
+}
+
+impl crate::packet::Required for Sc23408 {
+    const REQUIRED: &'static [u32] = &[1, 2, 4];
 }

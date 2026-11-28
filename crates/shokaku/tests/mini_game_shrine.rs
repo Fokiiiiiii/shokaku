@@ -30,7 +30,7 @@ fn shrine_wishes_and_cards_survive_restart() {
         ("item_data_statistics", "{}"),
         (
             "mini_game",
-            r#"{"7":{"hub_id":3,"type":3,"config_data":{"1":1,"2":{},"3":2}},"8":{"hub_id":3,"type":5,"config_data":{"1":1,"2":{},"3":2}}}"#,
+            r#"{"7":{"hub_id":3,"type":3,"config_data":{"1":1,"2":{},"3":2}},"8":{"hub_id":3,"type":5,"config_data":{"1":0,"2":{},"3":2}}}"#,
         ),
     ] {
         std::fs::write(data_path.join(format!("{name}.json")), value).unwrap();
@@ -73,6 +73,9 @@ fn shrine_wishes_and_cards_survive_restart() {
         }
         drop((server, unauth, auth));
     }
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    assert_eq!(saved["inventory"]["deltas"][0]["amount"], 9);
     std::fs::remove_file(state_path).unwrap();
     std::fs::remove_dir_all(data_path).unwrap();
 }

@@ -74,10 +74,10 @@ fn auction_event_and_bid_routes_accept_valid_actions_and_save_player_progress() 
 
     let event =
         auctiongame_packets::select_event(&ctx, commander, Cs23402 { event_id: 201 }).unwrap();
-    assert_eq!(event.result, 0);
-    assert_eq!(event.public_event_effect.event_id, 201);
+    assert_eq!(event.response.result, 0);
+    assert_eq!(event.response.public_event_effect.event_id, 201);
     let bid = auctiongame_packets::bid(&ctx, commander, Cs23405 { price: 1000 }).unwrap();
-    assert_eq!(bid.result, 0);
+    assert_eq!(bid.response.result, 0);
     assert_eq!(
         state
             .read(Some(commander.0), |document| {
@@ -90,6 +90,7 @@ fn auction_event_and_bid_routes_accept_valid_actions_and_save_player_progress() 
         AuctionGameState {
             selected_events: vec![201],
             bids: vec![1000],
+            ..Default::default()
         }
         .valid()
     );

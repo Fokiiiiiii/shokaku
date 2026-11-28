@@ -27,6 +27,8 @@ pub struct AuctionGameSocialState {
     pub emoji_switch: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_emoji_time: Option<u32>,
+    #[serde(default)]
+    pub awaiting_load: bool,
 }
 
 impl AuctionGameSocialState {
@@ -169,24 +171,38 @@ pub fn quick_match(
         state.forfeited = false;
         state.emoji_switch = 0;
         state.last_emoji_time = None;
+        state.awaiting_load = true;
+        document.auction_game = Some(Default::default());
         Ok(())
     })?;
     match result {
         Ok(()) => Some(Reply::from(Sc23419 { result: 0 }).with_push(
             23400,
             &Sc23400 {
-                player_list: vec![PtgcBidKingPlayer {
-                    user_id: commander.0,
-                    sort: 1,
-                    player_info: PtgcPlayer {
-                        id: commander.0,
-                        level: profile.level,
-                        name,
-                        guild_name: String::new(),
-                        display: None,
-                        user_view: Vec::new(),
+                player_list: vec![
+                    PtgcBidKingPlayer {
+                        user_id: commander.0,
+                        sort: 1,
+                        player_info: PtgcPlayer {
+                            id: commander.0,
+                            level: profile.level,
+                            name,
+                            guild_name: String::new(),
+                            display: None,
+                            user_view: Vec::new(),
+                        },
                     },
-                }],
+                    PtgcBidKingPlayer {
+                        user_id: super::auctiongame_packets::BOT_ID,
+                        sort: 2,
+                        player_info: PtgcPlayer {
+                            id: super::auctiongame_packets::BOT_ID,
+                            name: "Bot".into(),
+                            level: 1,
+                            ..Default::default()
+                        },
+                    },
+                ],
                 line: AUCTION_GAME_LINE,
             },
         )),
@@ -220,6 +236,7 @@ mod tests {
                 forfeited: false,
                 emoji_switch: 1,
                 last_emoji_time: Some(100),
+                awaiting_load: false,
             }
             .valid()
         );

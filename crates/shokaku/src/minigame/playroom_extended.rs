@@ -1,11 +1,12 @@
+use super::playroom::RoomPhase;
 use crate::{
-    network::router::{Commander, Ctx},
+    network::router::{Commander, Ctx, Reply},
     packet::Packet,
     player::store::StoreError,
     proto::{
-        Cs23025, Cs23027, Cs23029, Cs23103, Cs23106, Cs23113, PbGameTypeShip, PtgcCheatBarCard,
-        PtgcCheatBarPlayer, PtgcPlayer, PtgcPlayerRank, Sc11003, Sc11200, Sc21201, Sc23026,
-        Sc23028, Sc23030, Sc23104, Sc23107, Sc23114,
+        Cs23025, Cs23027, Cs23029, Cs23103, Cs23106, Cs23109, Cs23113, PbGameTypeShip,
+        PtgcCheatBarCard, PtgcCheatBarPlayer, PtgcPlayer, PtgcPlayerRank, Sc11003, Sc11200,
+        Sc21201, Sc23026, Sc23028, Sc23030, Sc23101, Sc23104, Sc23107, Sc23110, Sc23114,
     },
 };
 use prost::Message;
@@ -69,6 +70,14 @@ impl Packet for CheaterCancelDelegate {
     type Response = Sc23114;
 }
 
+pub struct CheaterSolo;
+impl Packet for CheaterSolo {
+    const REQUEST: u16 = 23109;
+    const RESPONSE: u16 = 23110;
+    type Request = Cs23109;
+    type Response = Sc23110;
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CheaterTavernState {
@@ -76,6 +85,8 @@ pub struct CheaterTavernState {
     pub operations: Vec<CheaterTavernOperation>,
     #[serde(default)]
     pub delegate_active: bool,
+    #[serde(default)]
+    pub bots: u32,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -87,7 +98,8 @@ pub struct CheaterTavernOperation {
 
 impl CheaterTavernState {
     pub fn valid(&self) -> bool {
-        self.operations.len() <= MAX_OPERATIONS
+        self.bots <= 3
+            && self.operations.len() <= MAX_OPERATIONS
             && self.operations.iter().all(|operation| {
                 operation.arg_list.len() <= MAX_CARD_SELECTION
                     && operation.arg_list.iter().all(|key| *key > 0)
@@ -185,26 +197,140 @@ pub fn rank(ctx: &Ctx<'_>, commander: Commander, request: Cs23025) -> Option<Sc2
     Some(Sc23026 { rank_list })
 }
 
-pub fn scene_load(ctx: &Ctx<'_>, commander: Commander, request: Cs23027) -> Option<Sc23028> {
-    if request.progress > 100 {
-        return Some(Sc23028 {
-            result: RESULT_INVALID,
-        });
+pub fn scene_load(ctx: &Ctx<'_>, commander: Commander, request: Cs23027) -> Option<Reply<Sc23028>> {
+    if request.progress == 100 {
+        let auction = ctx.player_state?.write(Some(commander.0), |doc| {
+            let social = doc
+                .auction_game_social
+                .as_mut()
+                .filter(|state| state.awaiting_load && !state.forfeited)
+                .ok_or(())?;
+            social.awaiting_load = false;
+            doc.auction_game.get_or_insert_with(Default::default).round = 1;
+            Ok::<_, ()>(())
+        })?;
+        if auction.is_ok() {
+            return Some(Reply::from(Sc23028 { result: 0 }).with_push(
+                23401,
+                &super::auctiongame_packets::round_push(1, ctx.clock.unix_seconds()),
+            ));
+        }
     }
-    let result = ctx.player_state?.write(Some(commander.0), |document| {
-        let Some(room) = document.playroom.as_mut() else {
+    let result = ctx.player_state?.write(Some(commander.0), |doc| {
+        let room = doc.playroom.as_mut().ok_or(RESULT_INVALID)?;
+        if request.progress > 100 {
             return Err(RESULT_INVALID);
-        };
-        room.load_progress = request.progress;
-        Ok(())
+        }
+        let loading = room.phase == RoomPhase::Loading;
+        if loading || room.phase == RoomPhase::Waiting {
+            room.load_progress = request.progress;
+        }
+        if loading && request.progress == 100 {
+            room.phase = RoomPhase::Playing;
+            if room.game_type == CHEATER_GAME_TYPE {
+                doc.cheater_tavern = Some(CheaterTavernState {
+                    bots: 3,
+                    ..Default::default()
+                });
+            }
+        }
+        Ok((*room, loading))
     })?;
-    Some(Sc23028 {
-        result: match result {
-            Ok(()) => 0,
-            Err(StoreError::Rejected(code)) => code,
-            Err(StoreError::Persist(_)) => RESULT_INVALID,
-        },
+    let Ok((room, loading)) = result else {
+        return Some(
+            Sc23028 {
+                result: RESULT_INVALID,
+            }
+            .into(),
+        );
+    };
+    let mut reply = Reply::from(Sc23028 { result: 0 });
+    if loading {
+        reply = reply.with_push(
+            23094,
+            &super::playroom_actions::room_load(ctx, commander, room)?,
+        );
+        if room.phase == RoomPhase::Playing && room.game_type == CHEATER_GAME_TYPE {
+            reply = reply.with_push(23101, &tavern_start(ctx, commander, 3, 1)?);
+        }
+    }
+    Some(reply)
+}
+
+pub fn cheater_solo(
+    ctx: &Ctx<'_>,
+    commander: Commander,
+    request: Cs23109,
+) -> Option<Reply<Sc23110>> {
+    if !(1..=3).contains(&request.bot_num) {
+        return Some(
+            Sc23110 {
+                result: RESULT_INVALID,
+            }
+            .into(),
+        );
+    }
+    let push = tavern_start(ctx, commander, request.bot_num, 1)?;
+    let result = ctx.player_state?.write(Some(commander.0), |doc| {
+        doc.cheater_tavern = Some(CheaterTavernState {
+            bots: request.bot_num,
+            ..Default::default()
+        });
+        Ok::<_, ()>(())
+    })?;
+    Some(if result.is_ok() {
+        Reply::from(Sc23110 { result: 0 }).with_push(23101, &push)
+    } else {
+        Sc23110 {
+            result: RESULT_INVALID,
+        }
+        .into()
     })
+}
+
+fn tavern_start(ctx: &Ctx<'_>, commander: Commander, bots: u32, room_type: u32) -> Option<Sc23101> {
+    let snapshot = ctx.snapshot?;
+    let profile = snapshot.authenticated_profile(commander.0)?;
+    let player = super::playroom::player_data(snapshot, commander.0, profile.level)?;
+    let (player_list, card_list) = tavern_data(player, bots);
+    let now = ctx.clock.unix_seconds();
+    Some(Sc23101 {
+        player_list,
+        real_card: 1,
+        card_list,
+        user_id: commander.0,
+        auto_time: now.saturating_add(40),
+        start_time: now,
+        room_type,
+    })
+}
+
+fn tavern_data(player: PtgcPlayer, bots: u32) -> (Vec<PtgcCheatBarPlayer>, Vec<PtgcCheatBarCard>) {
+    let players = std::iter::once(player)
+        .chain((1..=bots).map(|index| PtgcPlayer {
+            id: u32::MAX - index,
+            level: 1,
+            name: format!("Bot {index}"),
+            ..Default::default()
+        }))
+        .enumerate()
+        .map(|(index, player_info)| PtgcCheatBarPlayer {
+            user_id: player_info.id,
+            seat: index as u32 + 1,
+            card_num: CARDS_PER_ROUND,
+            bomb_list: Vec::new(),
+            is_auto: 0,
+            round_num: 0,
+            player_info,
+        })
+        .collect();
+    let cards = (1..=CARDS_PER_ROUND)
+        .map(|key| PtgcCheatBarCard {
+            key,
+            id: (key - 1) % 4 + 1,
+        })
+        .collect();
+    (players, cards)
 }
 
 pub fn change_view_dress(ctx: &Ctx<'_>, commander: Commander, request: Cs23029) -> Option<Sc23030> {
@@ -460,6 +586,7 @@ mod tests {
                 })
                 .collect(),
             delegate_active: false,
+            bots: 0,
         };
         assert!(state.valid());
         state.operations.push(CheaterTavernOperation {

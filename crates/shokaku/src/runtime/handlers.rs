@@ -292,6 +292,36 @@ impl Handlers {
     }
 }
 
+pub(crate) fn delay_auction_round(
+    bytes: &mut Vec<u8>,
+    writer: &Arc<shokaku::network::transport::GameWriter>,
+    generation: &Arc<std::sync::atomic::AtomicUsize>,
+) {
+    use std::{sync::atomic::Ordering, time::Duration};
+    let mut input = bytes.as_slice();
+    while !input.is_empty() {
+        let offset = bytes.len() - input.len();
+        let Ok(Some(frame)) = read_frame(&mut input) else {
+            return;
+        };
+        if matches!(frame.packet_id, 23401 | 23408) {
+            let next = bytes.split_off(offset);
+            let writer = Arc::downgrade(writer);
+            let generation = Arc::clone(generation);
+            let this = generation.load(Ordering::Relaxed);
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(3));
+                if generation.load(Ordering::Relaxed) == this
+                    && let Some(writer) = writer.upgrade()
+                {
+                    let _ = writer.send(&next);
+                }
+            });
+            return;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

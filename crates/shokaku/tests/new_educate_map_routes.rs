@@ -21,8 +21,19 @@ impl TempDir {
                 .unwrap()
                 .as_nanos()
         ));
-        std::fs::create_dir_all(&path).unwrap();
-        Self(path)
+        Self::create(path)
+    }
+
+    fn create(path: std::path::PathBuf) -> Self {
+        let mut attempt = 0_u64;
+        loop {
+            let candidate = path.with_extension(attempt.to_string());
+            match std::fs::create_dir(&candidate) {
+                Ok(()) => return Self(candidate),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => attempt += 1,
+                Err(err) => panic!("could not create {}: {err}", candidate.display()),
+            }
+        }
     }
 }
 
@@ -30,6 +41,17 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn map_tests_with_the_same_timestamp_get_separate_save_directories() {
+    let parent = TempDir::new();
+    let path = parent.0.join("same-timestamp");
+    let first = TempDir::create(path.clone());
+    let second = TempDir::create(path);
+    assert_ne!(first.0, second.0);
+    std::fs::write(first.0.join("state.json"), b"first").unwrap();
+    assert!(!second.0.join("state.json").exists());
 }
 
 #[test]

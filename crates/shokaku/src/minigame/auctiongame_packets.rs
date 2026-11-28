@@ -1,8 +1,7 @@
 use crate::{
-    network::router::{Commander, Ctx},
+    network::router::{Commander, Ctx, Reply},
     packet::Packet,
-    player::store::StoreError,
-    proto::{Cs23402, Cs23405, PtgcBidKingEventEffect, Sc23403, Sc23406},
+    proto::*,
 };
 use serde::{Deserialize, Serialize};
 
@@ -37,6 +36,12 @@ pub struct AuctionGameState {
     pub selected_events: Vec<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bids: Vec<u32>,
+    #[serde(default)]
+    pub round: u32,
+    #[serde(default)]
+    pub settled: bool,
+    #[serde(default)]
+    pub next_round_at: u32,
 }
 
 impl AuctionGameState {
@@ -44,63 +49,186 @@ impl AuctionGameState {
         self.selected_events.len() <= MAX_ROUNDS
             && self.selected_events.iter().all(|id| EVENT_IDS.contains(id))
             && self.bids.len() <= MAX_ROUNDS
+            && self.round <= MAX_ROUNDS as u32
     }
 }
 
-pub fn select_event(ctx: &Ctx<'_>, commander: Commander, request: Cs23402) -> Option<Sc23403> {
-    if !EVENT_IDS.contains(&request.event_id) {
-        return Some(Sc23403 {
-            result: RESULT_INVALID,
-            public_event_effect: PtgcBidKingEventEffect {
-                event_id: 0,
-                int_value: 0,
-                item_list: Vec::new(),
-            },
-        });
+const LOCAL_EVENTS: [u32; 3] = [201, 401, 501];
+pub(super) const BOT_ID: u32 = u32::MAX;
+const COLLECTION_ID: u32 = 8;
+const COLLECTION_VALUE: u32 = 195_426;
+
+fn effect(id: u32) -> PtgcBidKingEventEffect {
+    PtgcBidKingEventEffect {
+        event_id: id,
+        int_value: 0,
+        item_list: Vec::new(),
     }
-    let result = ctx.player_state?.write(Some(commander.0), |document| {
-        let state = document
-            .auction_game
-            .get_or_insert_with(AuctionGameState::default);
+}
+
+pub(super) fn round_push(round: u32, now: u32) -> Sc23401 {
+    Sc23401 {
+        start_time: (round == 1).then_some(now),
+        round,
+        public_event_effect: effect(0),
+        event_list: LOCAL_EVENTS.to_vec(),
+        timestamp: now.saturating_add(45),
+    }
+}
+
+pub fn select_event(
+    ctx: &Ctx<'_>,
+    commander: Commander,
+    request: Cs23402,
+) -> Option<Reply<Sc23403>> {
+    let result = ctx.player_state?.write(Some(commander.0), |doc| {
+        let state = doc.auction_game.get_or_insert_with(Default::default);
+        if !EVENT_IDS.contains(&request.event_id)
+            || state.settled
+            || ctx.clock.unix_seconds() < state.next_round_at
+            || (state.round != 0
+                && (!LOCAL_EVENTS.contains(&request.event_id)
+                    || state.selected_events.len() != state.bids.len()))
+        {
+            return Err(());
+        }
         if state.selected_events.len() == MAX_ROUNDS {
             state.selected_events.remove(0);
         }
         state.selected_events.push(request.event_id);
-        Ok(())
+        Ok(state.round != 0)
     })?;
-    let result = match result {
-        Ok(()) => 0,
-        Err(StoreError::Rejected(code)) => code,
-        Err(StoreError::Persist(_)) => RESULT_INVALID,
+    let Ok(matched) = result else {
+        return Some(
+            Sc23403 {
+                result: RESULT_INVALID,
+                public_event_effect: effect(0),
+            }
+            .into(),
+        );
     };
-    Some(Sc23403 {
-        result,
-        public_event_effect: PtgcBidKingEventEffect {
-            event_id: if result == 0 { request.event_id } else { 0 },
-            int_value: 0,
-            item_list: Vec::new(),
-        },
-    })
+    let mut reply = Reply::from(Sc23403 {
+        result: 0,
+        public_event_effect: effect(request.event_id),
+    });
+    if matched {
+        reply = reply.with_push(
+            23404,
+            &Sc23404 {
+                timestamp: ctx.clock.unix_seconds().saturating_add(45),
+                player_events: vec![
+                    PtgcBidKingPlayerEvent {
+                        user_id: commander.0,
+                        event_id: request.event_id,
+                    },
+                    PtgcBidKingPlayerEvent {
+                        user_id: BOT_ID,
+                        event_id: 201,
+                    },
+                ],
+                event_effect: None,
+            },
+        );
+    }
+    Some(reply)
 }
 
-pub fn bid(ctx: &Ctx<'_>, commander: Commander, request: Cs23405) -> Option<Sc23406> {
-    let result = ctx.player_state?.write(Some(commander.0), |document| {
-        let state = document
-            .auction_game
-            .get_or_insert_with(AuctionGameState::default);
+pub fn bid(ctx: &Ctx<'_>, commander: Commander, request: Cs23405) -> Option<Reply<Sc23406>> {
+    let now = ctx.clock.unix_seconds();
+    let result = ctx.player_state?.write(Some(commander.0), |doc| {
+        let state = doc.auction_game.get_or_insert_with(Default::default);
+        let round = state.round;
+        if state.settled
+            || now < state.next_round_at
+            || (round != 0
+                && (state.selected_events.len() != state.bids.len() + 1
+                    || doc
+                        .auction_game_social
+                        .as_ref()
+                        .is_some_and(|social| social.forfeited)))
+        {
+            return Err(());
+        }
+        let bot_price = if round == 0 { 0 } else { round * 50 };
+        let mut settlement = None;
+        if round != 0 {
+            let economy = doc
+                .auction_game_economy
+                .get_or_insert_with(Default::default);
+            if request.price > economy.currency {
+                return Err(());
+            }
+            if round == MAX_ROUNDS as u32 {
+                state.settled = true;
+                let won = request.price >= bot_price;
+                let gold = if won {
+                    (economy.currency - request.price)
+                        .saturating_add(COLLECTION_VALUE)
+                        .min(super::auctiongame_economy::CURRENCY_CEILING)
+                } else {
+                    economy.currency
+                };
+                let change_gold = gold as i32 - economy.currency as i32;
+                economy.currency = gold;
+                settlement = Some(Sc23408 {
+                    bid_user_id: if won { commander.0 } else { BOT_ID },
+                    bid_price: request.price.max(bot_price),
+                    item_list: vec![PtgcBidKingItem {
+                        uid: 1,
+                        id: COLLECTION_ID,
+                        rarity: 5,
+                        price: COLLECTION_VALUE,
+                        pos: vec![PtgcBidKingItemPos { x: 1, y: 1 }],
+                    }],
+                    change_gold,
+                });
+            }
+        }
         if state.bids.len() == MAX_ROUNDS {
             state.bids.remove(0);
         }
         state.bids.push(request.price);
-        Ok(())
+        if round != 0 && settlement.is_none() {
+            state.round += 1;
+            state.next_round_at = now.saturating_add(3);
+        }
+        Ok((round, bot_price, settlement))
     })?;
-    Some(Sc23406 {
-        result: match result {
-            Ok(()) => 0,
-            Err(StoreError::Rejected(code)) => code,
-            Err(StoreError::Persist(_)) => RESULT_INVALID,
-        },
-    })
+    let Ok((round, bot_price, settlement)) = result else {
+        return Some(
+            Sc23406 {
+                result: RESULT_INVALID,
+            }
+            .into(),
+        );
+    };
+    let mut reply = Reply::from(Sc23406 { result: 0 });
+    if round > 0 {
+        reply = reply.with_push(
+            23407,
+            &Sc23407 {
+                timestamp: now.saturating_add(3),
+                bid_list: vec![
+                    PtgcBidKingPlayerBid {
+                        user_id: commander.0,
+                        price: request.price,
+                        state: 0,
+                    },
+                    PtgcBidKingPlayerBid {
+                        user_id: BOT_ID,
+                        price: bot_price,
+                        state: 0,
+                    },
+                ],
+            },
+        );
+        reply = if let Some(settlement) = settlement {
+            reply.with_push(23408, &settlement)
+        } else {
+            reply.with_push(23401, &round_push(round + 1, now.saturating_add(3)))
+        };
+    }
+    Some(reply)
 }
 
 #[cfg(test)]
@@ -112,11 +240,12 @@ mod tests {
         let state = AuctionGameState {
             selected_events: vec![201, 401, 501],
             bids: vec![1000, 2500],
+            ..Default::default()
         };
         assert!(state.valid());
         let invalid = AuctionGameState {
             selected_events: vec![23402],
-            bids: Vec::new(),
+            ..Default::default()
         };
         assert!(!invalid.valid());
     }

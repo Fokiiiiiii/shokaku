@@ -30,6 +30,8 @@ pub struct MiniGameState {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub elements: BTreeMap<u32, Vec<u32>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tower_scores: BTreeMap<u32, [[u32; 3]; 2]>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub play_times: BTreeMap<u32, u32>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub success_data: BTreeMap<u32, [u32; 3]>,
@@ -46,7 +48,8 @@ pub struct ShrineProgress {
 }
 
 pub fn valid_state(state: &MiniGameState) -> bool {
-    state.shrines.len() <= 512
+    state.tower_scores.len() <= 512
+        && state.shrines.len() <= 512
         && state
             .shrines
             .iter()
@@ -292,7 +295,7 @@ fn perform_operation(ctx: &Ctx<'_>, commander: Commander, req: Cs26103) -> Optio
     if req.cmd == 3
         && game.is_some_and(|game| game.hub_id == req.hubid && matches!(game.kind, Some(2 | 4)))
     {
-        return special_elements(ctx, commander, &req);
+        return special_elements(ctx, commander, &req, game?.kind == Some(4));
     }
     if req.cmd == 3
         && game.is_some_and(|game| game.hub_id == req.hubid && matches!(game.kind, Some(3 | 5)))
@@ -430,6 +433,44 @@ fn complete_stage(ctx: &Ctx<'_>, commander: Commander, req: &Cs26103) -> Option<
     })
 }
 
+fn ultimate_award(
+    data: &crate::player::gamedata::GameData,
+    config: &serde_json::Value,
+) -> Option<Vec<Dropinfo>> {
+    let id = u32::try_from(config.get("reward")?.as_u64()?).ok()?;
+    fn tuple(value: &serde_json::Value) -> Option<Dropinfo> {
+        let n = |index| {
+            u32::try_from(crate::player::gamedata::list_entry(value, index)?.as_u64()?)
+                .ok()
+                .filter(|&n| n > 0)
+        };
+        Some(Dropinfo {
+            r#type: n(0)?,
+            id: n(1)?,
+            number: n(2)?,
+        })
+    }
+    match id {
+        0 => Some(Vec::new()),
+        _ if data.world_config("drop_packs", id).is_some() => {
+            let pack = data.world_config("drop_packs", id)?;
+            let rows = pack
+                .get("drops")
+                .or_else(|| pack.get("fixed"))?
+                .as_array()?;
+            rows.iter().map(tuple).collect()
+        }
+        907552 => Some(vec![Dropinfo {
+            r#type: 3,
+            id: 150420,
+            number: 1,
+        }]),
+        _ => tuple(config.get("reward_display")?)
+            .filter(|item| matches!(item.r#type, 1..=3))
+            .map(|item| vec![item]),
+    }
+}
+
 fn claim_ultimate(ctx: &Ctx<'_>, commander: Commander, req: &Cs26103) -> Option<Sc26104> {
     let Some(config) = ctx.gamedata.and_then(|data| data.mini_game_hub(req.hubid)) else {
         return Some(failure());
@@ -437,34 +478,20 @@ fn claim_ultimate(ctx: &Ctx<'_>, commander: Commander, req: &Cs26103) -> Option<
     let Some(need) = config.get("reward_need").and_then(|v| v.as_u64()) else {
         return Some(failure());
     };
-    let reward = config.get("reward").and_then(|v| v.as_u64()).unwrap_or(0);
-    let display = config.get("reward_display");
-    let number = |index: usize| {
-        let value = display?;
-        let value = value.as_array().and_then(|v| v.get(index)).or_else(|| {
-            value
-                .as_object()
-                .and_then(|v| v.get(&(index + 1).to_string()))
-        })?;
-        u32::try_from(value.as_u64()?).ok()
+    let Some(data) = ctx.gamedata else {
+        return Some(failure());
     };
-    let award = if reward != 0 {
-        match (number(0), number(1), number(2)) {
-            (Some(kind), Some(id), Some(count)) => vec![Dropinfo {
-                r#type: kind,
-                id,
-                number: count,
-            }],
-            _ => Vec::new(),
-        }
-    } else {
-        Vec::new()
+    let Some(award) = ultimate_award(data, config) else {
+        return Some(failure());
     };
     let snapshot = ctx.snapshot?;
     let inventory = crate::inventory::ledger::Inventory::from_login(
         snapshot.payload(11003)?,
         snapshot.payload(15001)?,
     )?;
+    let equipment = snapshot
+        .payload(14001)
+        .and_then(|payload| <Sc14001 as prost::Message>::decode(payload).ok());
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let state = doc.mini_games.get_or_insert_with(MiniGameState::default);
         let hub = state
@@ -474,18 +501,38 @@ fn claim_ultimate(ctx: &Ctx<'_>, commander: Commander, req: &Cs26103) -> Option<
         if hub.ultimate != 0 || u64::from(hub.used_cnt) < need {
             return Err(());
         }
-        let drops: Vec<_> = award
-            .iter()
-            .map(|item| crate::inventory::ledger::Drop {
-                kind: crate::inventory::ledger::DropKind::from_lua(item.r#type),
-                id: item.id,
-                count: u64::from(item.number),
-            })
-            .collect();
-        let ledger = inventory
-            .grant(&doc.inventory.clone().unwrap_or_default(), &drops)
-            .map_err(|_| ())?;
         hub.ultimate = 1;
+        let mut ledger = doc.inventory.clone().unwrap_or_default();
+        for item in &award {
+            match item.r#type {
+                1 | 2 => {
+                    ledger = inventory
+                        .grant(
+                            &ledger,
+                            &[crate::inventory::ledger::Drop {
+                                kind: crate::inventory::ledger::DropKind::from_lua(item.r#type),
+                                id: item.id,
+                                count: u64::from(item.number),
+                            }],
+                        )
+                        .map_err(|_| ())?;
+                }
+                3 => {
+                    let count = equipment
+                        .as_ref()
+                        .ok_or(())?
+                        .equip_list
+                        .iter()
+                        .filter(|equip| equip.id == item.id)
+                        .map(|equip| equip.count)
+                        .sum::<u32>();
+                    let counts = &mut doc.equipment.get_or_insert_with(Default::default).counts;
+                    let count = counts.entry(item.id).or_insert(count);
+                    *count = count.checked_add(item.number).ok_or(())?;
+                }
+                _ => return Err(()),
+            }
+        }
         doc.inventory = Some(ledger);
         Ok::<_, ()>(())
     })?;
@@ -499,7 +546,12 @@ fn claim_ultimate(ctx: &Ctx<'_>, commander: Commander, req: &Cs26103) -> Option<
     })
 }
 
-fn special_elements(ctx: &Ctx<'_>, commander: Commander, req: &Cs26103) -> Option<Sc26104> {
+fn special_elements(
+    ctx: &Ctx<'_>,
+    commander: Commander,
+    req: &Cs26103,
+    tower: bool,
+) -> Option<Sc26104> {
     let [game_id, subcommand, rest @ ..] = req.args1.as_slice() else {
         return Some(failure());
     };
@@ -508,20 +560,47 @@ fn special_elements(ctx: &Ctx<'_>, commander: Commander, req: &Cs26103) -> Optio
     }
     let state = ctx.player_state?;
     let result = state.write(Some(commander.0), |doc| {
-        update_elements(
-            doc.mini_games.get_or_insert_with(MiniGameState::default),
-            *game_id,
-            *subcommand,
-            rest,
-        )
+        let state = doc.mini_games.get_or_insert_with(MiniGameState::default);
+        let datas = update_elements(state, *game_id, *subcommand, rest)?;
+        if tower && matches!(subcommand, 3 | 4) && !rest.is_empty() {
+            let [score, page @ 1..=3] = *rest else {
+                return Err(());
+            };
+            let records = state.tower_scores.entry(*game_id).or_default();
+            let best = &mut records[(*subcommand - 3) as usize][(page - 1) as usize];
+            *best = (*best).max(score);
+        }
+        let date1_key_value_list = state
+            .tower_scores
+            .get(game_id)
+            .into_iter()
+            .flat_map(|records| {
+                records
+                    .iter()
+                    .enumerate()
+                    .map(|(group, scores)| Keyvaluelist {
+                        key: group as u32 + 1,
+                        value_list: scores
+                            .iter()
+                            .enumerate()
+                            .map(|(page, &score)| MiniGameKeyValue {
+                                key: page as u32 + 1,
+                                value: if group == 0 { 0 } else { score },
+                                value2: (group == 0).then_some(score),
+                            })
+                            .collect(),
+                    })
+            })
+            .collect();
+        Ok((datas, date1_key_value_list))
     })?;
     Some(match result {
-        Ok(datas) => Sc26104 {
+        Ok((datas, date1_key_value_list)) => Sc26104 {
             result: 0,
             data: Some(Minigamedata {
                 id: *game_id,
                 datas,
-                date1_key_value_list: Vec::new(),
+                date1_key_value_list,
             }),
             ..Default::default()
         },
@@ -566,16 +645,19 @@ fn shrine_operation(
             if kind == 5 && req.args1.len() < 5 {
                 return Err(());
             }
-            let ledger = inventory
-                .spend(
-                    &doc.inventory.clone().unwrap_or_default(),
-                    &[crate::inventory::ledger::Cost {
-                        kind: crate::inventory::ledger::DropKind::Resource,
-                        id: 1,
-                        count: cost,
-                    }],
-                )
-                .map_err(|_| ())?;
+            if cost != 0 {
+                let ledger = inventory
+                    .spend(
+                        &doc.inventory.clone().unwrap_or_default(),
+                        &[crate::inventory::ledger::Cost {
+                            kind: crate::inventory::ledger::DropKind::Resource,
+                            id: 1,
+                            count: cost,
+                        }],
+                    )
+                    .map_err(|_| ())?;
+                doc.inventory = Some(ledger);
+            }
             if op == 2 {
                 shrine.remaining -= 1;
             }
@@ -586,7 +668,6 @@ fn shrine_operation(
             } else {
                 shrine.cards.insert(req.args1[3], req.args1[4]);
             }
-            doc.inventory = Some(ledger);
         }
         let datas = if kind == 3 {
             if op == 1 {
@@ -605,7 +686,11 @@ fn shrine_operation(
                 value_list: shrine
                     .cards
                     .iter()
-                    .map(|(&key, &value)| Keyvalue { key, value })
+                    .map(|(&key, &value)| MiniGameKeyValue {
+                        key,
+                        value,
+                        value2: None,
+                    })
                     .collect(),
             }]
         } else {

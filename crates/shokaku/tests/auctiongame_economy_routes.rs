@@ -7,7 +7,7 @@ use shokaku::{
     minigame::auctiongame_economy::{self, AuctionGameEconomyState},
     network::router::{Commander, Ctx, FixedClock},
     player::state::PlayerState,
-    proto::{Cs23420, Cs23422, Cs23424, Cs23426, Sc23423},
+    proto::{Cs23420, Cs23422, Cs23424, Cs23426, Cs23430, Sc23423},
 };
 
 #[test]
@@ -81,6 +81,18 @@ fn auctiongame_economy_preorder_open_warning_and_daily_relief() {
         clock: &next_day,
         ..ctx
     };
+    assert_eq!(
+        shokaku::minigame::auctiongame_status::init(&ctx, commander, Cs23430 { arg: 1 })
+            .unwrap()
+            .get_relief_num,
+        1
+    );
+    assert_eq!(
+        shokaku::minigame::auctiongame_status::init(&next_ctx, commander, Cs23430 { arg: 1 })
+            .unwrap()
+            .get_relief_num,
+        0
+    );
     let opened = auctiongame_economy::open_box(&next_ctx, commander, Cs23422 { arg: 1 }).unwrap();
     assert_eq!(opened.result, 0);
     assert_eq!(opened.line, auctiongame_economy::ORDERED_BOX_LINE_COUNT);
