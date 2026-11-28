@@ -58,13 +58,21 @@ fn educate_profile_shop_target_award_and_task_progress_persist() {
             &ctx,
             commander,
             Cs27031 {
-                name: "Test Name".into()
+                name: "指揮官".into()
             }
         )
         .unwrap()
         .result,
         0
     );
+    for name in ["TB", "あいうえおかきく", "TB\n1"] {
+        assert_eq!(
+            educate_packets::set_call_name(&ctx, commander, Cs27031 { name: name.into() })
+                .unwrap()
+                .result,
+            1
+        );
+    }
     let shopping = educate_packets::shopping(
         &ctx,
         commander,
@@ -116,7 +124,7 @@ fn educate_profile_shop_target_award_and_task_progress_persist() {
             ChildInfo::decode(document.educate.as_deref().unwrap()).unwrap()
         })
         .unwrap();
-    assert_eq!(child.user_name, "Test Name");
+    assert_eq!(child.user_name, "指揮官");
     assert_eq!(child.money, 5);
     assert_eq!(child.had_target_stage_award, 1);
     assert_eq!(child.tasks[0].progress, 1);

@@ -12,8 +12,8 @@ use crate::{
 use prost::Message;
 
 const INVALID: u32 = 1;
-const MIN_NAME_CHARS: usize = 4;
-const MAX_NAME_CHARS: usize = 14;
+const MIN_NAME_WIDTH: usize = 4;
+const MAX_NAME_WIDTH: usize = 14;
 const SHOP_IDS: &[u32] = &[2, 3, 4, 6, 22, 23, 42, 43];
 const SHOP_GOODS: &[(u32, u32, u32, u32)] = &[
     (1, 30, 1, 1),
@@ -398,8 +398,14 @@ pub fn buy_collect(ctx: &Ctx<'_>, commander: Commander, request: Cs27049) -> Opt
 pub fn set_call_name(ctx: &Ctx<'_>, commander: Commander, request: Cs27031) -> Option<Sc27032> {
     let result = ctx.player_state?.write(Some(commander.0), |document| {
         let mut child = decode_child(document.educate.as_deref())?;
-        let length = request.name.chars().count();
-        if !(MIN_NAME_CHARS..=MAX_NAME_CHARS).contains(&length) {
+        let width: usize = request
+            .name
+            .chars()
+            .map(|c| if c.is_ascii() { 1 } else { 2 })
+            .sum();
+        if !(MIN_NAME_WIDTH..=MAX_NAME_WIDTH).contains(&width)
+            || request.name.chars().any(char::is_control)
+        {
             return Err(INVALID);
         }
         child.user_name = request.name;
