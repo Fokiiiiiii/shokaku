@@ -576,7 +576,7 @@ fn weighted_requisition_candidate(
     candidates[(seed as usize) % candidates.len()]
 }
 
-fn build_ship(
+pub(crate) fn build_ship(
     data: &crate::gamedata::GameData,
     template_id: u32,
     id: u32,

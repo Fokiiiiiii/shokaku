@@ -212,9 +212,9 @@ fn prepare(ctx: &Ctx<'_>, doc: &mut PlayerDocument) -> Option<()> {
         progress.season = season;
         progress.best_rank = 1;
         doc.exercise.score = 0;
-        doc.exercise.fight_count = 5;
         doc.exercise.target_list.clear();
-    } else if now >= doc.exercise.fight_count_reset_time {
+    }
+    if doc.exercise.fight_count_reset_time != 0 && now >= doc.exercise.fight_count_reset_time {
         let previous = doc.exercise.fight_count_reset_time.saturating_sub(origin);
         let missed = (day - previous / DAY) * 3
             + match age % DAY {

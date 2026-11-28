@@ -100,7 +100,7 @@ pub(crate) fn adjust_equip_skin(
     Some(())
 }
 
-fn adjust_equipment(
+pub(crate) fn adjust_equipment(
     doc: &mut crate::player::document::PlayerDocument,
     id: u32,
     delta: i64,

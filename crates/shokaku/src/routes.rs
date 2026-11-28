@@ -200,7 +200,7 @@ pub fn router_with_gm(gm_enabled: bool) -> Router {
         .authed::<AtelierRefreshBuff, _>(crate::atelier::refresh_buff)
         .authed::<CollabBossRushData, _>(crate::activity_boss_rush::data)
         .authed::<NewServerShop, _>(crate::activity_packets::shop)
-        .authed::<NewServerShopBuy, _>(crate::activity_packets::shop_buy)
+        .authed_with_pushes::<NewServerShopBuy, _>(crate::activity_packets::shop_buy)
         .authed::<crate::tasks::Event, _>(crate::tasks::event)
         .authed::<crate::tasks::WeeklySubmit, _>(crate::tasks::weekly_submit)
         .authed::<crate::tasks::WeeklyBatch, _>(crate::tasks::weekly_batch)

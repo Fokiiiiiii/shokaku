@@ -318,6 +318,11 @@ pub fn project_with_data(
             payload =
                 crate::player::exercise::project_activity(&payload, now, snapshot.region, data)?;
         }
+        if original.packet_id == 11200
+            && let Some(shop) = &doc.activity_shop_purchases
+        {
+            payload = shop.project_tickets(&payload)?;
+        }
         if original.packet_id == 11210
             && let Some(state) = &doc.activity_permanent
         {

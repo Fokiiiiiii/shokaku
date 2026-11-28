@@ -107,7 +107,8 @@ fn exercise_npcs_refresh_and_persist_win_loss_score_and_attempts() {
     drop(server);
     let data = GameData::load(data_path).unwrap();
     let state = PlayerState::load(&path, Region::Jp, profile, snapshot.owned_ship_ids()).unwrap();
-    let clock = FixedClock(SystemClock.unix_seconds());
+    let boundary = 1_606_057_200 + 150 * 14 * 86_400;
+    let clock = FixedClock(boundary - 1);
     let ctx = Ctx {
         player_state: Some(&state),
         grant: None,
@@ -192,6 +193,25 @@ fn exercise_npcs_refresh_and_persist_win_loss_score_and_attempts() {
     let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(doc["exercise_npc"]["attacks"], 2);
     assert_eq!(doc["exercise_npc"]["wins"], 1);
+    let clock = FixedClock(boundary);
+    let ctx = Ctx {
+        clock: &clock,
+        ..ctx
+    };
+    let begin: Sc40002 = request(
+        &router,
+        &ctx,
+        40001,
+        Cs40001 {
+            data: opponent,
+            system: 3,
+            ..Default::default()
+        },
+    );
+    assert_eq!(begin.result, 0);
+    let rolled = exercise_status(&router, &ctx);
+    assert_eq!(rolled.fight_count, (saved.fight_count + 5).min(10));
+    assert_eq!(rolled.score, 0);
     std::fs::remove_file(path).unwrap();
 }
 
@@ -335,5 +355,386 @@ fn world_intro_retreat_persists_events_and_training_victory_opens_port() {
     assert_eq!(world.item_list[0].count, 20);
     let port: Sc33402 = request(&router, &ctx, 33401, Cs33401 { map_id: 1 });
     assert_eq!(port.port.unwrap().port_id, 1);
+    assert!(matches!(
+        state.write(Some(190001), |doc| {
+            let world = doc.world.as_mut().unwrap();
+            world.map_id = 2;
+            world.enter_map_id = 2;
+            world.world_items.insert(101, 2);
+            Ok::<_, ()>(())
+        }),
+        Some(Ok(()))
+    ));
+    let port: Sc33402 = request(&router, &ctx, 33401, Cs33401 { map_id: 2 });
+    let port = port.port.unwrap();
+    assert_eq!(port.port_id, 2);
+    assert!(!port.goods_list.is_empty());
+    assert!(port.goods_list.iter().all(|goods| goods.id / 10_000 == 2));
+    let buy = |shop_id| {
+        request::<Sc33404>(
+            &router,
+            &ctx,
+            33403,
+            Cs33403 {
+                shop_id,
+                shop_type: 1,
+                count: 1,
+            },
+        )
+    };
+    assert_ne!(buy(10101).result, 0);
+    assert_eq!(buy(20101).result, 0);
+    assert_ne!(buy(20102).result, 0);
+    assert_eq!(
+        state.read(Some(190001), |doc| doc
+            .world
+            .as_ref()
+            .unwrap()
+            .port_goods
+            .clone()),
+        Some([(20101, 0)].into())
+    );
     std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn new_server_shop_grants_jp_rewards_and_projects_them_on_relogin() {
+    let (Some(snapshot_path), Some(data_path)) = (
+        std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE"),
+        std::env::var_os("SHOKAKU_TEST_GAMEDATA"),
+    ) else {
+        return;
+    };
+    use serde_json::json;
+    use shokaku::protocol::{encode_frame, read_frame};
+    let actual = GameData::load(data_path).unwrap();
+    let dir = common::gamedata_dir();
+    let file = |name, value: serde_json::Value| {
+        std::fs::write(dir.join(format!("{name}.json")), value.to_string()).unwrap();
+    };
+    let linked = actual
+        .world_config("item_virtual_data_statistics", 59347)
+        .unwrap();
+    let goods = |id| actual.world_config("newserver_shop_template", id).unwrap();
+    let act = 8010;
+    let build_act = 8011;
+    let equipment = 11240;
+    file(
+        "newserver_shop_template",
+        json!({"1": goods(1), "2": goods(2), "3": goods(3)}),
+    );
+    file("item_virtual_data_statistics", json!({"59347": linked}));
+    file(
+        "equip_data_statistics",
+        json!({"11240": actual.world_config("equip_data_statistics", equipment).unwrap()}),
+    );
+    file(
+        "activity_template",
+        json!({"8010":{"type":83,"config_data":[1,2,3]}, "8011":{"type":85}}),
+    );
+    file(
+        "ship_data_statistics",
+        json!({"305051":{"name":"Nagato","nationality":3}}),
+    );
+    file(
+        "ship_data_template",
+        json!({"305051":{"group_type":30505,"energy":150}}),
+    );
+    file("ship_data_group", json!({"30505":{"group_type":30505}}));
+    file("ship_level", json!({"125":{"level":125}}));
+    file("intimacy_template", json!({"7":{"upper_bound":20000}}));
+
+    let original = Snapshot::load(snapshot_path, Region::Jp, 190001).unwrap();
+    let mut bytes = Vec::new();
+    for frame in original.frames() {
+        let payload = if frame.packet_id == 11200 {
+            Sc11200 {
+                activity_list: vec![
+                    Activityinfo {
+                        id: act,
+                        stop_time: u32::MAX,
+                        ..Default::default()
+                    },
+                    Activityinfo {
+                        id: build_act,
+                        stop_time: u32::MAX,
+                        data1: Some(3),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            }
+            .encode_to_vec()
+        } else {
+            frame.payload.clone()
+        };
+        bytes.extend(encode_frame(frame.packet_id, frame.packet_index, &payload).unwrap());
+    }
+    let snapshot_path = dir.join("shop.frames");
+    std::fs::write(&snapshot_path, bytes).unwrap();
+    let snapshot = Snapshot::load(snapshot_path, Region::Jp, 190001).unwrap();
+    let profile = snapshot.authenticated_profile(190001).unwrap();
+    let path = dir.join("player.json");
+    std::fs::write(
+        &path,
+        json!({
+            "region":"JP","account_id":190001,"commander_id":profile.commander_id,
+            "exercise": shokaku::player::exercise::ExerciseData::default(),
+            "guild_membership":"not_joined",
+            "inventory":{"deltas":[{"kind":"Resource","id":249,"amount":10000}]}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let data = GameData::load(&dir).unwrap();
+    let state = PlayerState::load(&path, Region::Jp, profile, snapshot.owned_ship_ids()).unwrap();
+    let clock = FixedClock(2_000_000_000);
+    let ctx = Ctx {
+        player_state: Some(&state),
+        grant: None,
+        snapshot: Some(&snapshot),
+        gamedata: Some(&data),
+        clock: &clock,
+    };
+    let router = routes::router();
+    let buy = |goodsid, itemid| {
+        dispatch(
+            &router,
+            &ctx,
+            26043,
+            Cs26043 {
+                act_id: act,
+                goodsid,
+                selected: vec![ActGoodsBuy { itemid, count: 1 }],
+            },
+        )
+    };
+    for (goodsid, kind, itemid) in [(1, 4, 305051), (2, 8, 59347), (3, 3, equipment)] {
+        let frames = buy(goodsid, itemid);
+        let reply = Sc26044::decode(frames[0].payload.as_slice()).unwrap();
+        assert_eq!(reply.result, 0, "goods {goodsid}");
+        assert_eq!(
+            reply.drop_list,
+            vec![Dropinfo {
+                r#type: kind,
+                id: itemid,
+                number: 1
+            }]
+        );
+        if kind == 4 {
+            assert_eq!(frames[1].packet_id, 12042);
+        }
+    }
+    let before = std::fs::read(&path).unwrap();
+    assert_ne!(
+        Sc26044::decode(buy(1, 305051)[0].payload.as_slice())
+            .unwrap()
+            .result,
+        0
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    drop(state);
+    let state = PlayerState::load(&path, Region::Jp, profile, snapshot.owned_ship_ids()).unwrap();
+    let login = Frame {
+        marker: 0,
+        packet_id: 11001,
+        packet_index: 1,
+        payload: vec![8, 1],
+    };
+    let projected = state
+        .read(Some(190001), |doc| {
+            shokaku::login::projection::project(&snapshot, 190001, &login, doc, clock.0)
+        })
+        .unwrap()
+        .unwrap();
+    let mut bytes = projected.as_slice();
+    let mut frames = Vec::new();
+    while let Some(frame) = read_frame(&mut bytes).unwrap() {
+        frames.push(frame);
+    }
+    let frame = |id| {
+        frames
+            .iter()
+            .find(|frame| frame.packet_id == id)
+            .unwrap()
+            .payload
+            .as_slice()
+    };
+    let activities = Sc11200::decode(frame(11200)).unwrap();
+    assert_eq!(
+        activities
+            .activity_list
+            .iter()
+            .find(|info| info.id == build_act)
+            .unwrap()
+            .data1,
+        Some(4)
+    );
+    let original_bag = Sc14001::decode(snapshot.payload(14001).unwrap()).unwrap();
+    let count = |bag: &Sc14001| {
+        bag.equip_list
+            .iter()
+            .find(|item| item.id == equipment)
+            .map_or(0, |item| item.count)
+    };
+    assert_eq!(
+        count(&Sc14001::decode(frame(14001)).unwrap()),
+        count(&original_bag) + 1
+    );
+    assert!(
+        frames
+            .iter()
+            .filter(|frame| matches!(frame.packet_id, 12001 | 12010))
+            .any(|frame| {
+                Sc12001::decode(frame.payload.as_slice()).is_ok_and(|dock| {
+                    dock.shiplist.iter().any(|ship| {
+                        ship.template_id == 305051 && !snapshot.owned_ship_ids().contains(&ship.id)
+                    })
+                })
+            })
+    );
+    let ctx = Ctx {
+        player_state: Some(&state),
+        grant: None,
+        snapshot: Some(&snapshot),
+        gamedata: Some(&data),
+        clock: &clock,
+    };
+    let stock: Sc26042 = request(&router, &ctx, 26041, Cs26041 { act_id: act });
+    assert_eq!(
+        stock.goods.iter().find(|item| item.id == 1).unwrap().count,
+        0
+    );
+    drop(state);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn repair_box_uses_each_ships_durability_and_persists_the_result() {
+    let Some(snapshot_path) = common::rewrite_fixture(100, 0, false) else {
+        return;
+    };
+    use serde_json::json;
+    let dir = common::gamedata_dir();
+    for (name, value) in [
+        (
+            "ship_data_statistics",
+            json!({
+                "1001":{"name":"First","nationality":1,"attrs":[2000]},
+                "1002":{"name":"Second","nationality":1,"attrs":[3700]}
+            }),
+        ),
+        (
+            "ship_data_template",
+            json!({"1001":{"group_type":10},"1002":{"group_type":11}}),
+        ),
+        (
+            "ship_data_group",
+            json!({"11":{"group_type":11,"handbook_type":2}}),
+        ),
+        (
+            "ship_data_blueprint",
+            json!({"11":{"strengthen_effect":[42]}}),
+        ),
+        (
+            "ship_strengthen_blueprint",
+            json!({"42":{"lv":1,"effect_attr":[["durability",300]]}}),
+        ),
+        (
+            "world_item_data_template",
+            json!({"2000009":{"usage":"usage_world_healing_value","usage_arg":[1,1000]}}),
+        ),
+    ] {
+        std::fs::write(dir.join(format!("{name}.json")), value.to_string()).unwrap();
+    }
+    let data = GameData::load(&dir).unwrap();
+    let snapshot = Snapshot::load(&snapshot_path, Region::Jp, 190001).unwrap();
+    let profile = snapshot.authenticated_profile(190001).unwrap();
+    let first = *snapshot.owned_ship_ids().iter().next().unwrap();
+    let second = snapshot.owned_ship_ids().last().unwrap() + 1;
+    let ids = vec![first, second];
+    let path = dir.join("player.json");
+    std::fs::write(
+        &path,
+        json!({
+            "region":"JP","account_id":190001,"commander_id":profile.commander_id,
+            "exercise": shokaku::player::exercise::ExerciseData::default(),
+            "guild_membership":"not_joined"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    {
+        let state =
+            PlayerState::load(&path, Region::Jp, profile, snapshot.owned_ship_ids()).unwrap();
+        assert!(matches!(
+            state.write(Some(190001), |doc| {
+                let mut world = shokaku::world_state::WorldProgress::default();
+                world.map_id = 1;
+                world.enter_map_id = 1;
+                world.ship_ids.clone_from(&ids);
+                world.ship_hp.extend([(first, 2000), (second, 2000)]);
+                world.world_items.insert(2000009, 2);
+                doc.world = Some(world);
+                doc.support_shop
+                    .get_or_insert_with(Default::default)
+                    .ships
+                    .insert(
+                        second,
+                        Shipinfo {
+                            id: second,
+                            template_id: 1002,
+                            strength_list: vec![StrengthInfo { id: 1, exp: 0 }],
+                            ..Default::default()
+                        }
+                        .encode_to_vec(),
+                    );
+                Ok::<_, ()>(())
+            }),
+            Some(Ok(()))
+        ));
+        let ctx = Ctx {
+            player_state: Some(&state),
+            grant: None,
+            snapshot: Some(&snapshot),
+            gamedata: Some(&data),
+            clock: &FixedClock(1_900_000_000),
+        };
+        let router = routes::router();
+        for &id in &ids {
+            let used: Sc33302 = request(
+                &router,
+                &ctx,
+                33301,
+                Cs33301 {
+                    id: 2000009,
+                    count: 1,
+                    arg: vec![id],
+                },
+            );
+            assert_eq!(used.result, 0);
+        }
+        assert_eq!(
+            state.read(Some(190001), |doc| doc
+                .world
+                .as_ref()
+                .unwrap()
+                .ship_hp
+                .clone()),
+            Some([(first, 7000), (second, 4500)].into())
+        );
+    }
+    let state = PlayerState::load(&path, Region::Jp, profile, snapshot.owned_ship_ids()).unwrap();
+    assert_eq!(
+        state.read(Some(190001), |doc| doc
+            .world
+            .as_ref()
+            .unwrap()
+            .ship_hp
+            .clone()),
+        Some([(first, 7000), (second, 4500)].into())
+    );
+    drop(state);
+    std::fs::remove_file(snapshot_path).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
 }

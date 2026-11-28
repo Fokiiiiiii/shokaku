@@ -191,6 +191,8 @@ pub struct IntimacyTemplate {
     pub upper_bound: u32,
     #[serde(default)]
     pub lower_bound: Option<u32>,
+    #[serde(default)]
+    pub attr_bonus: u32,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -298,6 +300,8 @@ pub struct BlueprintStrengthen {
     pub need_exp: Option<u32>,
     #[serde(default)]
     pub need_lv: Option<u32>,
+    #[serde(default)]
+    pub effect_attr: Value,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -638,6 +642,7 @@ impl GameData {
             "world_goods_data",
             "world_newshop_data",
             "world_port_data",
+            "ship_meta_repair_effect",
             "world_target_data",
             "expedition_daily_template",
             "item_virtual_data_statistics",
@@ -1124,6 +1129,46 @@ impl GameData {
                 == Some(repair_id)
         })
     }
+    pub(crate) fn blueprint_durability(&self, group: u32, level: u32) -> u64 {
+        self.blueprints
+            .as_ref()
+            .and_then(|blueprints| blueprints.get(&group))
+            .into_iter()
+            .flat_map(|blueprint| blueprint.strengthen_effect.iter().take(level as usize))
+            .filter_map(|id| self.blueprint_strengthens.as_ref()?.get(id))
+            .map(|row| durability_bonus(&row.effect_attr))
+            .sum()
+    }
+
+    pub(crate) fn meta_durability(&self, group: u32, repairs: &[u32]) -> u64 {
+        let Some(config) = self.meta_strengthens.get(&group) else {
+            return 0;
+        };
+        let Some(total) = config["repair_total_exp"]
+            .as_u64()
+            .filter(|total| *total > 0)
+        else {
+            return 0;
+        };
+        let exp: u64 = repairs
+            .iter()
+            .filter_map(|&id| self.meta_repair(id))
+            .map(|repair| u64::from(repair.repair_exp))
+            .sum();
+        list_entries(&config["repair_effect"])
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|entry| {
+                let threshold = list_entry(entry, 0)?.as_u64()?;
+                let id = u32::try_from(list_entry(entry, 1)?.as_u64()?).ok()?;
+                (exp * 100 >= total * threshold)
+                    .then(|| self.world_config("ship_meta_repair_effect", id))
+                    .flatten()
+            })
+            .map(|row| durability_bonus(&row["effect_attr"]))
+            .sum()
+    }
+
     pub fn blueprint_level_exp(&self, template_id: u32, level: u32) -> Option<u32> {
         let group = self.ship_template(template_id)?.group_type;
         let blueprint = self.blueprints.as_ref()?.get(&group)?;
@@ -1557,6 +1602,18 @@ fn normalize_legacy_lists(value: &mut Value) {
         Value::Array(values) => values.iter_mut().for_each(normalize_legacy_lists),
         _ => {}
     }
+}
+
+fn durability_bonus(value: &Value) -> u64 {
+    list_entries(value)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|entry| {
+            (list_entry(entry, 0)?.as_str()? == "durability")
+                .then(|| list_entry(entry, 1)?.as_u64())
+                .flatten()
+        })
+        .sum()
 }
 
 pub(crate) fn list_entry(value: &Value, index: usize) -> Option<&Value> {

@@ -3,7 +3,7 @@ use crate::{
     login::roster::Roster,
     packet::Packet,
     proto::{self, Activityinfo, Shipinfo},
-    router::{Commander, Ctx},
+    router::{Commander, Ctx, Reply},
 };
 use prost::Message;
 use serde::{Deserialize, Serialize};
@@ -56,6 +56,23 @@ pub struct ShopState {
     bought: BTreeMap<u32, BTreeMap<u32, u32>>,
     #[serde(default)]
     selected: BTreeMap<u32, BTreeMap<u32, Vec<u32>>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    build_tickets: BTreeMap<u32, u32>,
+}
+
+impl ShopState {
+    pub(crate) fn project_tickets(&self, payload: &[u8]) -> Option<Vec<u8>> {
+        if self.build_tickets.is_empty() {
+            return Some(payload.to_vec());
+        }
+        let mut activities = proto::Sc11200::decode(payload).ok()?;
+        for info in &mut activities.activity_list {
+            if let Some(&count) = self.build_tickets.get(&info.id) {
+                info.data1 = Some(info.data1.unwrap_or(0).saturating_add(count));
+            }
+        }
+        Some(activities.encode_to_vec())
+    }
 }
 
 fn activity<'a>(ctx: &'a Ctx<'a>, id: u32) -> Option<(u64, Activityinfo, &'a Value)> {
@@ -466,10 +483,13 @@ pub fn shop_buy(
     ctx: &Ctx<'_>,
     commander: Commander,
     req: proto::Cs26043,
-) -> Option<proto::Sc26044> {
-    let fail = || proto::Sc26044 {
-        result: SHOP_FAILURE,
-        drop_list: Vec::new(),
+) -> Option<Reply<proto::Sc26044>> {
+    let fail = || {
+        proto::Sc26044 {
+            result: SHOP_FAILURE,
+            drop_list: Vec::new(),
+        }
+        .into()
     };
     let Some((kind, info, template)) = activity(ctx, req.act_id) else {
         return Some(fail());
@@ -480,7 +500,8 @@ pub fn shop_buy(
     if !goods_ids(template).contains(&req.goodsid) {
         return Some(fail());
     }
-    let config = ctx.gamedata?.world_config(table_name, req.goodsid)?;
+    let data = ctx.gamedata?;
+    let config = data.world_config(table_name, req.goodsid)?;
     let region = ctx
         .player_state?
         .read(Some(commander.0), |doc| doc.region.clone())?;
@@ -531,7 +552,6 @@ pub fn shop_buy(
     let state = ctx.player_state?;
     let snapshot = ctx.snapshot?;
     let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
-    let mut response = fail();
     let wrote = state.write(Some(commander.0), |doc| {
         let mut shop = doc.activity_shop_purchases.clone().unwrap_or_default();
         if goods_type == 4 && already_selected(&shop, req.act_id, req.goodsid, &req.selected) {
@@ -583,11 +603,76 @@ pub fn shop_buy(
                 count: u64::from(count_each.saturating_mul(times)),
             });
         }
-        ledger = inventory.grant(&ledger, &drops).map_err(|_| ())?;
+        let mut ships = Vec::new();
+        for drop in &drops {
+            match drop.kind {
+                DropKind::Resource | DropKind::Item => {
+                    ledger = inventory
+                        .grant(&ledger, std::slice::from_ref(drop))
+                        .map_err(|_| ())?;
+                }
+                DropKind::Unsupported(_) if kind != TYPE_NEW_SERVER_SHOP => return Err(()),
+                DropKind::Unsupported(3) => {
+                    data.world_config("equip_data_statistics", drop.id)
+                        .ok_or(())?;
+                    crate::ship_dockyard::adjust_equipment(
+                        doc,
+                        drop.id,
+                        i64::try_from(drop.count).map_err(|_| ())?,
+                    )
+                    .ok_or(())?;
+                }
+                DropKind::Unsupported(4) => {
+                    for _ in 0..drop.count {
+                        let id = Roster::new(snapshot, ctx.grant, doc)
+                            .owned_ids()
+                            .last()
+                            .into_iter()
+                            .chain(snapshot.owned_ship_ids().last())
+                            .chain(doc.retired_ships.last())
+                            .chain(doc.ship_advancement_removed.last())
+                            .copied()
+                            .max()
+                            .unwrap_or(0)
+                            .checked_add(1)
+                            .ok_or(())?;
+                        let template = data.ship_template(drop.id).ok_or(())?;
+                        let ship = crate::shop_protocols::build_ship(
+                            data,
+                            drop.id,
+                            id.max(template.group_type),
+                            ctx.clock.unix_seconds(),
+                        )
+                        .ok_or(())?;
+                        doc.support_shop
+                            .get_or_insert_with(Default::default)
+                            .ships
+                            .insert(ship.id, ship.encode_to_vec());
+                        ships.push(ship);
+                    }
+                }
+                DropKind::Unsupported(8) => {
+                    let row = data
+                        .world_config("item_virtual_data_statistics", drop.id)
+                        .ok_or(())?;
+                    let activity_id = val(row, "link_id");
+                    if val(row, "virtual_type") != 22
+                        || !activity(ctx, activity_id).is_some_and(|(kind, _, _)| kind == 85)
+                    {
+                        return Err(());
+                    }
+                    let tickets = shop.build_tickets.entry(activity_id).or_default();
+                    *tickets = tickets
+                        .checked_add(u32::try_from(drop.count).map_err(|_| ())?)
+                        .ok_or(())?;
+                }
+                DropKind::Unsupported(_) => return Err(()),
+            }
+        }
         *bought += times;
         doc.inventory = Some(ledger);
         doc.activity_shop_purchases = Some(shop);
-        response = proto::Sc26044 {
+        let response = proto::Sc26044 {
             result: 0,
             drop_list: drops
                 .into_iter()
@@ -602,12 +687,13 @@ pub fn shop_buy(
                 })
                 .collect(),
         };
-        Ok::<_, ()>(())
-    });
-    if !matches!(wrote, Some(Ok(()))) {
-        return Some(fail());
-    }
-    Some(response)
+        let mut reply = Reply::from(response);
+        if !ships.is_empty() {
+            reply = reply.with_push(12042, &proto::Sc12042 { ship_list: ships });
+        }
+        Ok::<_, ()>(reply)
+    })?;
+    Some(wrote.unwrap_or_else(|_| fail()))
 }
 
 #[cfg(test)]

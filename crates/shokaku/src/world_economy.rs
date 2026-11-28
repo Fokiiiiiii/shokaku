@@ -1,7 +1,7 @@
 use crate::{packet::Packet, proto};
+use prost::Message;
 use serde_json::Value;
 
-const WORLD_PORT_ID: u32 = 1;
 const PORT_REFRESH_SECONDS: u32 = 86_400;
 
 pub struct WorldItemUse;
@@ -116,14 +116,25 @@ fn selected_drop(config: &Value, selected: &[u32]) -> Option<proto::Dropinfo> {
     })
 }
 
+fn port_id(
+    data: &crate::gamedata::GameData,
+    world: &crate::world_state::WorldProgress,
+) -> Option<u32> {
+    let entrance = data.world_config("world_chapter_colormask", world.enter_map_id)?;
+    let id = number(entrance, "port_map_icon")?;
+    data.world_config("world_port_data", id)?;
+    Some(id)
+}
+
 fn port_goods(
     ctx: &crate::router::Ctx<'_>,
     world: &crate::world_state::WorldProgress,
+    port_id: u32,
 ) -> Vec<proto::GoodsInfo> {
     ctx.gamedata
         .into_iter()
         .flat_map(|data| data.world_configs("world_goods_data"))
-        .filter(|(id, _)| *id / 10_000 == WORLD_PORT_ID)
+        .filter(|(id, _)| *id / 10_000 == port_id)
         .map(|(id, row)| proto::GoodsInfo {
             id,
             count: world
@@ -147,11 +158,14 @@ pub fn port_request(
             .world
             .as_ref()
             .filter(|world| world.valid() && world.map_id == request.map_id)
-            .map(|world| proto::PortInfo {
-                port_id: WORLD_PORT_ID,
-                task_list: Vec::new(),
-                goods_list: port_goods(ctx, world),
-                next_refresh_time: now.saturating_add(PORT_REFRESH_SECONDS),
+            .and_then(|world| {
+                let port_id = port_id(ctx.gamedata?, world)?;
+                Some(proto::PortInfo {
+                    port_id,
+                    task_list: Vec::new(),
+                    goods_list: port_goods(ctx, world, port_id),
+                    next_refresh_time: now.saturating_add(PORT_REFRESH_SECONDS),
+                })
             })
     })?;
     Some(proto::Sc33402 {
@@ -169,124 +183,205 @@ pub fn shopping(
     commander: crate::router::Commander,
     request: proto::Cs33403,
 ) -> Option<proto::Sc33404> {
-    let mut result = 1;
-    let mut drop_list = Vec::new();
-    let now = ctx.clock.unix_seconds();
-    let applied = ctx
-        .player_state?
-        .write(Some(commander.0), |document| {
-            let mut next = document.clone();
-            let applied = (|| -> Option<()> {
-                let document = &mut next;
-                let world = document.world.as_mut().filter(|world| world.valid())?;
-                if request.count == 0 {
-                    return None;
-                }
-                let table = match request.shop_type {
-                    1 => "world_goods_data",
-                    2 => "world_newshop_data",
-                    _ => return None,
-                };
-                let row = ctx.gamedata?.world_config(table, request.shop_id)?;
-                let frequency = number(row, "frequency")?;
-                let bought = if request.shop_type == 1 {
-                    let stock = world.port_goods.entry(request.shop_id).or_insert(frequency);
-                    if *stock < request.count {
-                        return None;
-                    }
-                    *stock -= request.count;
-                    0
-                } else {
-                    let current = world
-                        .newshop_buys
-                        .get(&request.shop_id)
-                        .copied()
-                        .unwrap_or(0);
-                    if current.saturating_add(request.count) > frequency {
-                        return None;
-                    }
-                    world
-                        .newshop_buys
-                        .insert(request.shop_id, current + request.count);
-                    current
-                };
-                let _ = (now, bought);
-                let price_type = number(row, "price_type")?;
-                let price_id = number(row, "price_id")?;
-                let price = number(row, "price_num")?.checked_mul(request.count)?;
-                if price_type == 12 {
-                    let amount = world.world_items.get(&price_id).copied().unwrap_or(0);
-                    if amount < price {
-                        return None;
-                    }
-                    world.world_items.insert(price_id, amount - price);
-                } else if matches!(price_type, 1 | 2) {
-                    let snapshot = ctx.snapshot?;
-                    let resources = snapshot.frame(11003)?;
-                    let items = snapshot.frame(15001)?;
-                    let inventory = crate::inventory::Inventory::from_login(
-                        &resources.payload,
-                        &items.payload,
-                    )?;
-                    let mut ledger = document.inventory.clone().unwrap_or_default();
-                    ledger = inventory
-                        .spend(
-                            &ledger,
-                            &[crate::inventory::Cost {
-                                kind: crate::inventory::DropKind::from_lua(price_type),
-                                id: price_id,
-                                count: u64::from(price),
-                            }],
-                        )
-                        .ok()?;
-                    document.inventory = Some(ledger);
-                } else {
-                    return None;
-                }
-                let drop = world_drop(row, request.count)?;
-                if drop.r#type == 12 {
-                    let amount = world.world_items.get(&drop.id).copied().unwrap_or(0);
-                    world
-                        .world_items
-                        .insert(drop.id, amount.checked_add(drop.number)?);
-                } else if matches!(drop.r#type, 1 | 2) {
-                    let snapshot = ctx.snapshot?;
-                    let resources = snapshot.frame(11003)?;
-                    let items = snapshot.frame(15001)?;
-                    let inventory = crate::inventory::Inventory::from_login(
-                        &resources.payload,
-                        &items.payload,
-                    )?;
-                    let ledger = document.inventory.clone().unwrap_or_default();
-                    document.inventory = Some(
-                        inventory
-                            .grant(
-                                &ledger,
-                                &[crate::inventory::Drop {
-                                    kind: crate::inventory::DropKind::from_lua(drop.r#type),
-                                    id: drop.id,
-                                    count: u64::from(drop.number),
-                                }],
-                            )
-                            .ok()?,
-                    );
-                }
-                drop_list.push(drop);
-                result = 0;
-                Some(())
-            })()
-            .is_some();
-            if applied {
-                *document = next;
+    let outcome = ctx.player_state?.write(Some(commander.0), |doc| {
+        (|| {
+            let world = doc.world.as_mut().filter(|world| world.valid())?;
+            let data = ctx.gamedata?;
+            let table = match request.shop_type {
+                1 if port_id(data, world)? == request.shop_id / 10_000 => "world_goods_data",
+                2 => "world_newshop_data",
+                _ => return None,
+            };
+            if request.count == 0 {
+                return None;
             }
-            Ok::<_, ()>(applied)
-        })?
-        .ok()?;
-    result = u32::from(!applied);
-    if !applied {
-        drop_list.clear();
+            let row = data.world_config(table, request.shop_id)?;
+            let frequency = number(row, "frequency")?;
+            if request.shop_type == 1 {
+                let stock = world.port_goods.entry(request.shop_id).or_insert(frequency);
+                *stock = stock.checked_sub(request.count)?;
+            } else {
+                let bought = world.newshop_buys.entry(request.shop_id).or_default();
+                *bought = bought
+                    .checked_add(request.count)
+                    .filter(|&n| n <= frequency)?;
+            }
+            let price_type = number(row, "price_type")?;
+            let price_id = number(row, "price_id")?;
+            let price = number(row, "price_num")?.checked_mul(request.count)?;
+            if price_type == 12 {
+                let amount = world.world_items.entry(price_id).or_default();
+                *amount = amount.checked_sub(price)?;
+            } else if matches!(price_type, 1 | 2) {
+                let snapshot = ctx.snapshot?;
+                let inventory = crate::inventory::Inventory::from_login(
+                    snapshot.payload(11003)?,
+                    snapshot.payload(15001)?,
+                )?;
+                let ledger = doc.inventory.get_or_insert_with(Default::default);
+                *ledger = inventory
+                    .spend(
+                        ledger,
+                        &[crate::inventory::Cost {
+                            kind: crate::inventory::DropKind::from_lua(price_type),
+                            id: price_id,
+                            count: u64::from(price),
+                        }],
+                    )
+                    .ok()?;
+            } else {
+                return None;
+            }
+            let drop = world_drop(row, request.count)?;
+            grant_drop(ctx, &mut doc.inventory, world, &drop)?;
+            Some(drop)
+        })()
+        .ok_or(())
+    })?;
+    Some(match outcome {
+        Ok(drop) => proto::Sc33404 {
+            result: 0,
+            drop_list: vec![drop],
+        },
+        Err(_) => proto::Sc33404 {
+            result: 1,
+            drop_list: Vec::new(),
+        },
+    })
+}
+
+fn gear_value<'a>(row: &'a Value, base: Option<&'a Value>, key: &str) -> Option<&'a Value> {
+    row.get(key).or_else(|| base?.get(key))
+}
+
+fn max_durability(
+    ctx: &crate::router::Ctx<'_>,
+    doc: &crate::player::document::PlayerDocument,
+    id: u32,
+) -> Option<u64> {
+    let data = ctx.gamedata?;
+    let roster = crate::login::roster::Roster::new(ctx.snapshot?, ctx.grant, doc);
+    let view = roster.ship(id)?;
+    let bytes = roster.ship_bytes(id)?;
+    let ship = proto::Shipinfo::decode(
+        crate::login::snapshot::normalize_snapshot_ship(&bytes)?.as_slice(),
+    )
+    .ok()?;
+    let level = doc
+        .academy
+        .as_ref()
+        .and_then(|state| state.ship_updates.get(&id))
+        .and_then(|bytes| proto::Shipinfo::decode(bytes.as_slice()).ok())
+        .map_or(ship.level, |update| update.level);
+    let stats = data.ship_statistics(ship.template_id)?;
+    let attr = |values| crate::gamedata::list_entry(values, 0).and_then(Value::as_u64);
+    let extra = data.gameset_number("extra_attr_level_limit").unwrap_or(100);
+    let group = data
+        .ship_template(ship.template_id)
+        .map_or(ship.template_id / 10, |template| template.group_type);
+    let development = if data.is_blueprint(group) {
+        data.blueprint_durability(
+            group,
+            ship.strength_list.first().map_or(0, |strength| strength.id),
+        )
+    } else if data.is_meta(ship.template_id) {
+        let repairs = doc
+            .meta_ship_repairs
+            .get(&id)
+            .unwrap_or(&ship.meta_repair_list);
+        data.meta_durability(group, repairs)
+    } else {
+        0
+    };
+    let base = (attr(&stats.attrs)? + development) * 1000
+        + u64::from(level.saturating_sub(1)) * attr(&stats.attrs_growth).unwrap_or(0)
+        + u64::from(level.saturating_sub(extra)) * attr(&stats.attrs_growth_extra).unwrap_or(0);
+    let bonus = (1..=7)
+        .find_map(|id| {
+            let row = data.intimacy(id)?;
+            (view.intimacy >= row.lower_bound.unwrap_or(0) && view.intimacy <= row.upper_bound)
+                .then_some(if view.proposed { id.max(6) } else { id })
+        })
+        .and_then(|id| data.intimacy(id))
+        .map_or(0, |row| u64::from(row.attr_bonus));
+    let retrofit = ship
+        .transform_list
+        .iter()
+        .filter_map(|node| {
+            let config = data.transform_node(node.id)?;
+            Some(
+                config
+                    .effect
+                    .iter()
+                    .take(node.level as usize)
+                    .filter_map(|entry| entry["durability"].as_u64())
+                    .sum::<u64>(),
+            )
+        })
+        .sum::<u64>();
+    let mut gear = 0;
+    let mut rate = 0.0_f64;
+    let mut equipped_limits = std::collections::BTreeSet::new();
+    for (&slot, item) in &view.equipment {
+        let equip_id = view
+            .equipment_upgrades
+            .get(&slot)
+            .copied()
+            .unwrap_or(item.id);
+        let Some(row) = data.world_config("equip_data_statistics", equip_id) else {
+            continue;
+        };
+        let base =
+            number(row, "base").and_then(|id| data.world_config("equip_data_statistics", id));
+        let field = |key: &str| gear_value(row, base, key);
+        let limit = field("equip_limit").and_then(Value::as_u64).unwrap_or(0);
+        if limit != 0 && !equipped_limits.insert(limit) {
+            continue;
+        }
+        for i in 1..=3 {
+            if field(&format!("attribute_{i}")).and_then(Value::as_str) == Some("durability") {
+                gear += field(&format!("value_{i}"))
+                    .and_then(|value| value.as_u64().or_else(|| value.as_str()?.parse().ok()))
+                    .unwrap_or(0);
+            }
+        }
+        if let Some(value) = field("property_rate").and_then(|value| value["durability"].as_f64()) {
+            rate = rate.max(value);
+        }
     }
-    Some(proto::Sc33404 { result, drop_list })
+    let spweapon = if let Some(state) = &doc.spweapons {
+        state
+            .owners
+            .iter()
+            .find(|(_, owner)| **owner == id)
+            .and_then(|(weapon, _)| state.weapons.get(weapon))
+            .and_then(|bytes| proto::Spweaponinfo::decode(bytes.as_slice()).ok())
+    } else {
+        ship.spweapon
+    };
+    if let Some(weapon) = spweapon
+        && let Some(row) = data.world_config("spweapon_data_statistics", weapon.template_id)
+    {
+        let base =
+            number(row, "base").and_then(|id| data.world_config("spweapon_data_statistics", id));
+        for (i, rolled) in [(1, weapon.attr_1), (2, weapon.attr_2)] {
+            if gear_value(row, base, &format!("attribute_{i}")).and_then(Value::as_str)
+                == Some("durability")
+            {
+                gear += gear_value(row, base, &format!("value_{i}"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+                    + u64::from(rolled);
+            }
+        }
+    }
+    let hull = base * (10_000 + bonus) / 10_000_000 + retrofit;
+    let hp = (hull as f64 * (1.0 + rate)).floor() as u64 + gear;
+    (hp > 0).then_some(hp)
+}
+
+fn healed_hp(current: u32, amount: u32, durability: u64) -> u32 {
+    (u64::from(current) + u64::from(amount) * 10_000 / durability).min(10_000) as u32
 }
 
 pub fn use_item(
@@ -294,126 +389,129 @@ pub fn use_item(
     commander: crate::router::Commander,
     request: proto::Cs33301,
 ) -> Option<proto::Sc33302> {
-    let mut result = 1;
-    let mut drop_list = Vec::new();
-    let applied = ctx
-        .player_state?
-        .write(Some(commander.0), |document| {
-            let mut next = document.clone();
-            let applied = (|| -> Option<()> {
-                let document = &mut next;
-                let crate::player::document::PlayerDocument {
-                    world: world_slot,
-                    inventory,
-                    ..
-                } = document;
-                let world = world_slot.as_mut().filter(|world| world.valid())?;
-                let config = ctx
-                    .gamedata?
-                    .world_config("world_item_data_template", request.id)?;
-                let count = world.world_items.get(&request.id).copied().unwrap_or(0);
-                if request.count == 0 || count < request.count {
-                    return None;
+    let applied = ctx.player_state?.write(Some(commander.0), |document| {
+        (|| {
+            let mut drop_list = Vec::new();
+            let config = ctx
+                .gamedata?
+                .world_config("world_item_data_template", request.id)?;
+            let usage = config.get("usage")?.as_str()?;
+            let durability = if usage == "usage_world_healing_value" {
+                request
+                    .arg
+                    .iter()
+                    .map(|&id| max_durability(ctx, document, id))
+                    .collect::<Option<Vec<_>>>()?
+            } else {
+                Vec::new()
+            };
+            let crate::player::document::PlayerDocument {
+                world: world_slot,
+                inventory,
+                ..
+            } = document;
+            let world = world_slot.as_mut().filter(|world| world.valid())?;
+            let count = world.world_items.get(&request.id).copied().unwrap_or(0);
+            if request.count == 0 || count < request.count {
+                return None;
+            }
+            let mut args = json_array(config, "usage_arg");
+            if request.id == 2_000_009 && args.is_empty() {
+                args = vec![1, 1000];
+            }
+            match usage {
+                "usage_world_recoverAP" => {
+                    let gain = args.first()?.checked_mul(request.count)?;
+                    let total = world
+                        .action_power
+                        .saturating_add(world.action_power_extra)
+                        .saturating_add(gain);
+                    world.action_power = total.min(crate::world_state::WORLD_MAX_STAMINA);
+                    world.action_power_extra =
+                        total.saturating_sub(crate::world_state::WORLD_MAX_STAMINA);
                 }
-                let usage = config.get("usage")?.as_str()?;
-                let mut args = json_array(config, "usage_arg");
-                if request.id == 2_000_009 && args.is_empty() {
-                    args = vec![1, 1000];
-                }
-                match usage {
-                    "usage_world_recoverAP" => {
-                        let gain = args.first()?.checked_mul(request.count)?;
-                        let total = world
-                            .action_power
-                            .saturating_add(world.action_power_extra)
-                            .saturating_add(gain);
-                        world.action_power = total.min(crate::world_state::WORLD_MAX_STAMINA);
-                        world.action_power_extra =
-                            total.saturating_sub(crate::world_state::WORLD_MAX_STAMINA);
-                    }
-                    "usage_world_healing" | "usage_world_healing_value" => {
-                        if usage == "usage_world_healing" {
-                            let amount = args.get(1)?.checked_mul(request.count)?;
-                            for id in &world.ship_ids {
-                                let hp = world.ship_hp.entry(*id).or_insert(10000);
-                                *hp = hp.saturating_add(amount).min(10000);
-                            }
-                        } else {
-                            let limit = *args.first()? as usize;
-                            let amount = args.get(1)?.checked_mul(request.count)?.checked_mul(5)?;
-                            if request.arg.is_empty() || request.arg.len() > limit {
-                                return None;
-                            }
-                            let mut seen = std::collections::BTreeSet::new();
-                            for id in &request.arg {
-                                if !world.ship_ids.contains(id) || !seen.insert(*id) {
-                                    return None;
-                                }
-                                let hp = world.ship_hp.entry(*id).or_insert(10000);
-                                *hp = hp.saturating_add(amount).min(10000);
-                            }
+                "usage_world_healing" | "usage_world_healing_value" => {
+                    if usage == "usage_world_healing" {
+                        let amount = args.get(1)?.checked_mul(request.count)?;
+                        for id in &world.ship_ids {
+                            let hp = world.ship_hp.entry(*id).or_insert(10000);
+                            *hp = hp.saturating_add(amount).min(10000);
                         }
-                    }
-                    "usage_world_clean" | "usage_world_map" => world.map_revealed = true,
-                    "usage_world_flag" => {
-                        let flag = *args.first()?;
-                        if flag == 0 || flag > 32 {
+                    } else {
+                        let limit = *args.first()? as usize;
+                        let amount = args.get(1)?.checked_mul(request.count)?;
+                        if request.arg.is_empty() || request.arg.len() > limit {
                             return None;
                         }
-                        world
-                            .global_flags
-                            .resize(world.global_flags.len().max(flag as usize), 0);
-                        world.global_flags[flag as usize - 1] = 1;
-                    }
-                    "usage_worldSLGbuff" => {
-                        let id = *args.first()?;
-                        let stack = args.get(1)?.checked_mul(request.count)?;
-                        let current = world.world_buffs.get(&id).copied().unwrap_or(0);
-                        world.world_buffs.insert(id, current.checked_add(stack)?);
-                    }
-                    "usage_drop" => {
-                        if let (Some(r#type), Some(id), Some(number)) = (
-                            number(config, "item_transform_item_type"),
-                            number(config, "item_transform_item_id"),
-                            number(config, "item_transform_item_number"),
-                        ) && number > 0
-                        {
-                            let drop = proto::Dropinfo {
-                                r#type,
-                                id,
-                                number: number.checked_mul(request.count)?,
-                            };
-                            grant_drop(ctx, inventory, world, &drop)?;
-                            drop_list.push(drop);
+                        let mut seen = std::collections::BTreeSet::new();
+                        for (id, durability) in request.arg.iter().zip(durability) {
+                            if !world.ship_ids.contains(id) || !seen.insert(*id) {
+                                return None;
+                            }
+                            let hp = world.ship_hp.entry(*id).or_insert(10000);
+                            *hp = healed_hp(*hp, amount, durability);
                         }
                     }
-                    "usage_drop_appointed" => {
-                        let drop = selected_drop(config, &request.arg)?;
+                }
+                "usage_world_clean" | "usage_world_map" => world.map_revealed = true,
+                "usage_world_flag" => {
+                    let flag = *args.first()?;
+                    if flag == 0 || flag > 32 {
+                        return None;
+                    }
+                    world
+                        .global_flags
+                        .resize(world.global_flags.len().max(flag as usize), 0);
+                    world.global_flags[flag as usize - 1] = 1;
+                }
+                "usage_worldSLGbuff" => {
+                    let id = *args.first()?;
+                    let stack = args.get(1)?.checked_mul(request.count)?;
+                    let current = world.world_buffs.get(&id).copied().unwrap_or(0);
+                    world.world_buffs.insert(id, current.checked_add(stack)?);
+                }
+                "usage_drop" => {
+                    if let (Some(r#type), Some(id), Some(number)) = (
+                        number(config, "item_transform_item_type"),
+                        number(config, "item_transform_item_id"),
+                        number(config, "item_transform_item_number"),
+                    ) && number > 0
+                    {
                         let drop = proto::Dropinfo {
-                            number: drop.number.checked_mul(request.count)?,
-                            ..drop
+                            r#type,
+                            id,
+                            number: number.checked_mul(request.count)?,
                         };
                         grant_drop(ctx, inventory, world, &drop)?;
                         drop_list.push(drop);
                     }
-                    _ => return None,
                 }
-                world.world_items.insert(request.id, count - request.count);
-                result = 0;
-                Some(())
-            })()
-            .is_some();
-            if applied {
-                *document = next;
+                "usage_drop_appointed" => {
+                    let drop = selected_drop(config, &request.arg)?;
+                    let drop = proto::Dropinfo {
+                        number: drop.number.checked_mul(request.count)?,
+                        ..drop
+                    };
+                    grant_drop(ctx, inventory, world, &drop)?;
+                    drop_list.push(drop);
+                }
+                _ => return None,
             }
-            Ok::<_, ()>(applied)
-        })?
-        .ok()?;
-    result = u32::from(!applied);
-    if !applied {
-        return Some(proto::Sc33302 { result, drop_list });
-    }
-    Some(proto::Sc33302 { result, drop_list })
+            world.world_items.insert(request.id, count - request.count);
+            Some(drop_list)
+        })()
+        .ok_or(())
+    })?;
+    Some(match applied {
+        Ok(drop_list) => proto::Sc33302 {
+            result: 0,
+            drop_list,
+        },
+        Err(_) => proto::Sc33302 {
+            result: 1,
+            drop_list: Vec::new(),
+        },
+    })
 }
 
 pub fn fleet_change(
@@ -457,6 +555,14 @@ mod tests {
     fn world_item_use_arguments_keep_lua_array_order() {
         let row = serde_json::json!({"usage_arg": {"2": 1000, "1": 1}});
         assert_eq!(json_array(&row, "usage_arg"), vec![1, 1000]);
+    }
+
+    #[test]
+    fn repair_box_scales_to_each_ships_durability_and_caps_health() {
+        assert_eq!(healed_hp(2000, 1000, 2000), 7000);
+        assert_eq!(healed_hp(2000, 1000, 4000), 4500);
+        assert_eq!(healed_hp(2000, 1000, 3000), 5333);
+        assert_eq!(healed_hp(9900, 1000, 4000), 10_000);
     }
 
     #[test]
