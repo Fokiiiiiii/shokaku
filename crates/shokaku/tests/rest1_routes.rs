@@ -430,17 +430,27 @@ fn new_server_shop_grants_jp_rewards_and_projects_them_on_relogin() {
     );
     file(
         "activity_template",
-        json!({"8010":{"type":83,"config_data":[1,2,3]}, "8011":{"type":85}}),
+        json!({"8010":{"type":83,"config_data":[1,2,3]}, "8011":{"type":85,"config_data":[2]}}),
     );
     file(
         "ship_data_statistics",
-        json!({"305051":{"name":"Nagato","nationality":3}}),
+        json!({"305051":{"name":"Nagato","nationality":3},"101":{"name":"Test","nationality":1}}),
     );
     file(
         "ship_data_template",
-        json!({"305051":{"group_type":30505,"energy":150}}),
+        json!({"305051":{"group_type":30505,"energy":150},"101":{"group_type":10,"energy":150}}),
     );
-    file("ship_data_group", json!({"30505":{"group_type":30505}}));
+    file(
+        "ship_data_group",
+        json!({"30505":{"group_type":30505},"10":{"group_type":10,"description":"light"}}),
+    );
+    file(
+        "ship_data_create_material",
+        json!({
+            "2":{"name":"light","use_gold":600,"use_item":20001,"number_1":1},
+            "3":{"name":"heavy","use_gold":600,"use_item":20001,"number_1":1}
+        }),
+    );
     file("ship_level", json!({"125":{"level":125}}));
     file("intimacy_template", json!({"7":{"upper_bound":20000}}));
 
@@ -465,6 +475,8 @@ fn new_server_shop_grants_jp_rewards_and_projects_them_on_relogin() {
                 ..Default::default()
             }
             .encode_to_vec()
+        } else if frame.packet_id == 12024 {
+            Sc12024::default().encode_to_vec()
         } else {
             frame.payload.clone()
         };
@@ -533,6 +545,46 @@ fn new_server_shop_grants_jp_rewards_and_projects_them_on_relogin() {
         0
     );
     assert_eq!(std::fs::read(&path).unwrap(), before);
+    let rejected: Sc12003 = request(
+        &router,
+        &ctx,
+        12002,
+        Cs12002 {
+            id: 3,
+            count: 1,
+            costtype: 1,
+        },
+    );
+    assert_ne!(rejected.result, 0);
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    let built: Sc12003 = request(
+        &router,
+        &ctx,
+        12002,
+        Cs12002 {
+            id: 2,
+            count: 4,
+            costtype: 1,
+        },
+    );
+    assert_eq!(built.result, 0);
+    assert_eq!(built.build_info.len(), 4);
+    let after = std::fs::read(&path).unwrap();
+    let before_doc: serde_json::Value = serde_json::from_slice(&before).unwrap();
+    let after_doc: serde_json::Value = serde_json::from_slice(&after).unwrap();
+    assert_eq!(before_doc["inventory"], after_doc["inventory"]);
+    let rejected: Sc12003 = request(
+        &router,
+        &ctx,
+        12002,
+        Cs12002 {
+            id: 2,
+            count: 1,
+            costtype: 1,
+        },
+    );
+    assert_ne!(rejected.result, 0);
+    assert_eq!(std::fs::read(&path).unwrap(), after);
     drop(state);
     let state = PlayerState::load(&path, Region::Jp, profile, snapshot.owned_ship_ids()).unwrap();
     let login = Frame {
@@ -568,7 +620,7 @@ fn new_server_shop_grants_jp_rewards_and_projects_them_on_relogin() {
             .find(|info| info.id == build_act)
             .unwrap()
             .data1,
-        Some(4)
+        Some(0)
     );
     let original_bag = Sc14001::decode(snapshot.payload(14001).unwrap()).unwrap();
     let count = |bag: &Sc14001| {
@@ -605,6 +657,29 @@ fn new_server_shop_grants_jp_rewards_and_projects_them_on_relogin() {
         stock.goods.iter().find(|item| item.id == 1).unwrap().count,
         0
     );
+    let clock = FixedClock(
+        built
+            .build_info
+            .iter()
+            .map(|entry| entry.finish_time)
+            .max()
+            .unwrap(),
+    );
+    let ctx = Ctx {
+        clock: &clock,
+        ..ctx
+    };
+    let collected: Sc12026 = request(
+        &router,
+        &ctx,
+        12025,
+        Cs12025 {
+            r#type: 1,
+            pos_list: vec![1],
+        },
+    );
+    assert_eq!(collected.result, 0);
+    assert_eq!(collected.ship_list[0].template_id, 101);
     drop(state);
     std::fs::remove_dir_all(dir).unwrap();
 }

@@ -485,6 +485,7 @@ pub struct GameData {
     transforms: Option<BTreeMap<u32, Transform>>,
     transform_templates: Option<BTreeMap<u32, TransformTemplate>>,
     intimacies: Option<BTreeMap<u32, IntimacyTemplate>>,
+    max_intimacy: Option<u32>,
     ship_levels: Option<BTreeMap<u32, ShipLevel>>,
     ship_trans: Option<BTreeMap<u32, ShipDataTrans>>,
     blueprints: Option<BTreeMap<u32, ShipBlueprint>>,
@@ -716,7 +717,7 @@ impl GameData {
         let mut strengthens = source.optional_rows("ship_data_strengthen")?;
         let mut transforms = source.optional_rows("ship_transform")?;
         let mut transform_templates = source.optional_rows("transform_data_template")?;
-        let mut intimacies = source.optional_rows("intimacy_template")?;
+        let mut intimacies = source.optional_rows::<IntimacyTemplate>("intimacy_template")?;
         let mut ship_levels = source.optional_rows("ship_level")?;
         let mut ship_trans = source.optional_rows("ship_data_trans")?;
         let mut blueprints = source.optional_rows("ship_data_blueprint")?;
@@ -780,6 +781,9 @@ impl GameData {
             strengthens,
             transforms,
             transform_templates,
+            max_intimacy: intimacies
+                .as_ref()
+                .and_then(|rows| rows.values().map(|row| row.upper_bound).max()),
             intimacies,
             ship_levels,
             ship_trans,
@@ -953,11 +957,7 @@ impl GameData {
         self.intimacies.as_ref()?.get(&id)
     }
     pub fn max_intimacy(&self) -> Option<u32> {
-        self.intimacies
-            .as_ref()?
-            .values()
-            .map(|template| template.upper_bound)
-            .max()
+        self.max_intimacy
     }
     pub fn transform(&self, id: u32) -> Option<&Transform> {
         self.transforms.as_ref()?.get(&id)

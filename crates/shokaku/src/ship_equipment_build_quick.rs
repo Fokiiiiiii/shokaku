@@ -65,14 +65,6 @@ fn base_equipment(ctx: &Ctx<'_>) -> Option<Inventory> {
     Some(resources)
 }
 
-pub(crate) fn baseline_slots(ctx: &Ctx<'_>, ship_id: u32) -> Option<BTreeMap<u32, EquippedItem>> {
-    let snapshot = ctx.snapshot?;
-    let doc = Default::default();
-    let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, &doc);
-    let bytes = roster.ship_bytes(ship_id)?;
-    equipment_slots(&bytes)
-}
-
 fn equipment_slots(bytes: &[u8]) -> Option<BTreeMap<u32, EquippedItem>> {
     let ship = crate::wire::WireMessage::parse(bytes)?;
     ship.repeated(5)
@@ -219,21 +211,9 @@ pub fn route_equip(ctx: &Ctx<'_>, commander: Commander, request: Cs12006) -> Opt
         {
             return Err(());
         }
-        let mut counts = ctx
-            .snapshot
-            .and_then(|snapshot| snapshot.payload(14001))
-            .and_then(|payload| proto::Sc14001::decode(payload).ok())
-            .map(|bag| {
-                let mut counts = BTreeMap::<u32, u32>::new();
-                for equip in bag.equip_list {
-                    counts.insert(equip.id, equip.count);
-                }
-                counts
-            })
+        let payload = crate::login::projection::equipment(snapshot.payload(14001).ok_or(())?, doc)
             .ok_or(())?;
-        if let Some(saved) = &doc.equipment {
-            counts.extend(saved.counts.iter().map(|(&id, &count)| (id, count)));
-        }
+        let mut counts = crate::equipment_upgrade::base_counts(&payload).ok_or(())?;
         let new_count = counts.get(&request.equip_id).copied().unwrap_or_default();
         if request.equip_id != 0 && new_count == 0 {
             return Err(());
@@ -281,7 +261,13 @@ pub fn route_equip(ctx: &Ctx<'_>, commander: Commander, request: Cs12006) -> Opt
         let bag = doc
             .equipment
             .get_or_insert_with(crate::equipment_upgrade::EquipmentState::default);
-        bag.counts.extend(counts);
+        for id in [request.equip_id, slot.id]
+            .into_iter()
+            .filter(|id| *id != 0)
+        {
+            bag.counts.insert(id, counts[&id]);
+            doc.equipment_inventory_deltas.remove(&id);
+        }
         Ok::<_, ()>(())
     })?;
     if result.is_ok() {

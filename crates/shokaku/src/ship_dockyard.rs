@@ -350,15 +350,29 @@ fn equip_skin_inner(
     }
     let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, doc);
     let mut ship = raw_ship(&roster, request.ship_id)?;
-    let slot_index = ship
+    let saved_slot = doc
+        .ship_equipment_build
+        .as_ref()
+        .and_then(|state| state.ships.get(&request.ship_id))
+        .and_then(|slots| slots.get(&request.pos))
+        .copied();
+    let mut raw_slot = ship
         .fields
         .iter()
         .enumerate()
         .filter(|(_, field)| field.tag == 5)
         .nth((request.pos - 1) as usize)
-        .map(|(index, _)| index)?;
-    let mut slot = crate::wire::WireMessage::parse(ship.fields[slot_index].value.as_bytes()?)?;
-    let old_skin = ship_varint(&slot, 2).unwrap_or_default();
+        .and_then(|(index, field)| {
+            Some((
+                index,
+                crate::wire::WireMessage::parse(field.value.as_bytes()?)?,
+            ))
+        });
+    let old_skin = match saved_slot {
+        Some(slot) if slot.id != 0 => slot.skin_id,
+        Some(_) => return None,
+        None => ship_varint(&raw_slot.as_ref()?.1, 2).unwrap_or_default(),
+    };
     if request.equip_skin_id == 0 && old_skin == 0 {
         return None;
     }
@@ -377,9 +391,19 @@ fn equip_skin_inner(
     if old_skin != 0 {
         adjust_equip_skin(doc, old_skin, 1)?;
     }
-    slot.set_varint(2, u64::from(request.equip_skin_id));
-    ship.fields[slot_index].value = crate::wire::WireValue::LengthDelimited(slot.encode());
-    doc.ship_advancement.insert(request.ship_id, ship.encode());
+    if let Some(slot) = doc
+        .ship_equipment_build
+        .as_mut()
+        .and_then(|state| state.ships.get_mut(&request.ship_id))
+        .and_then(|slots| slots.get_mut(&request.pos))
+    {
+        slot.skin_id = request.equip_skin_id;
+    } else {
+        let (index, slot) = raw_slot.as_mut()?;
+        slot.set_varint(2, u64::from(request.equip_skin_id));
+        ship.fields[*index].value = crate::wire::WireValue::LengthDelimited(slot.encode());
+        doc.ship_advancement.insert(request.ship_id, ship.encode());
+    }
     Some(())
 }
 

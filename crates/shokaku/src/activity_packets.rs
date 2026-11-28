@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 const TYPE_SUMMARY: u64 = 38;
 const TYPE_BOSS: u64 = 52;
 const TYPE_NEW_SERVER_SHOP: u64 = 83;
+const TYPE_BUILD_FREE: u64 = 85;
 const TYPE_BLACK_FRIDAY_SHOP: u64 = 120;
 const BOSS_HP_MAX: u32 = 10_000;
 const SHOP_FAILURE: u32 = 1;
@@ -57,7 +58,7 @@ pub struct ShopState {
     #[serde(default)]
     selected: BTreeMap<u32, BTreeMap<u32, Vec<u32>>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    build_tickets: BTreeMap<u32, u32>,
+    build_tickets: BTreeMap<u32, i64>,
 }
 
 impl ShopState {
@@ -67,12 +68,53 @@ impl ShopState {
         }
         let mut activities = proto::Sc11200::decode(payload).ok()?;
         for info in &mut activities.activity_list {
-            if let Some(&count) = self.build_tickets.get(&info.id) {
-                info.data1 = Some(info.data1.unwrap_or(0).saturating_add(count));
+            if let Some(&delta) = self.build_tickets.get(&info.id) {
+                let count = i64::from(info.data1.unwrap_or(0)).saturating_add(delta);
+                info.data1 = Some(count.clamp(0, i64::from(u32::MAX)) as u32);
             }
         }
         Some(activities.encode_to_vec())
     }
+
+    fn adjust_tickets(&mut self, info: &Activityinfo, delta: i64) -> Option<()> {
+        let next = self
+            .build_tickets
+            .get(&info.id)
+            .copied()
+            .unwrap_or(0)
+            .checked_add(delta)?;
+        u32::try_from(i64::from(info.data1.unwrap_or(0)).checked_add(next)?).ok()?;
+        if next == 0 {
+            self.build_tickets.remove(&info.id);
+        } else {
+            self.build_tickets.insert(info.id, next);
+        }
+        Some(())
+    }
+}
+
+pub(crate) fn build_ticket_activity(ctx: &Ctx<'_>, pool_id: u32) -> Option<Activityinfo> {
+    let data = ctx.gamedata?;
+    let activities = proto::Sc11200::decode(ctx.snapshot?.payload(11200)?).ok()?;
+    activities.activity_list.into_iter().find(|info| {
+        info.stop_time > ctx.clock.unix_seconds()
+            && data
+                .world_config("activity_template", info.id)
+                .is_some_and(|template| {
+                    template.get("type").and_then(Value::as_u64) == Some(TYPE_BUILD_FREE)
+                        && goods_ids(template).contains(&pool_id)
+                })
+    })
+}
+
+pub(crate) fn spend_build_tickets(
+    doc: &mut crate::player::document::PlayerDocument,
+    info: &Activityinfo,
+    count: u32,
+) -> Option<()> {
+    doc.activity_shop_purchases
+        .get_or_insert_with(ShopState::default)
+        .adjust_tickets(info, -i64::from(count))
 }
 
 fn activity<'a>(ctx: &'a Ctx<'a>, id: u32) -> Option<(u64, Activityinfo, &'a Value)> {
@@ -566,6 +608,7 @@ pub fn shop_buy(
         if bought.saturating_add(times) > limit {
             return Err(());
         }
+        *bought += times;
         let price = val(config, "resource_num")
             .saturating_sub(val(config, "discount"))
             .saturating_mul(times);
@@ -656,20 +699,16 @@ pub fn shop_buy(
                         .world_config("item_virtual_data_statistics", drop.id)
                         .ok_or(())?;
                     let activity_id = val(row, "link_id");
-                    if val(row, "virtual_type") != 22
-                        || !activity(ctx, activity_id).is_some_and(|(kind, _, _)| kind == 85)
-                    {
+                    let (kind, info, _) = activity(ctx, activity_id).ok_or(())?;
+                    if val(row, "virtual_type") != 22 || kind != TYPE_BUILD_FREE {
                         return Err(());
                     }
-                    let tickets = shop.build_tickets.entry(activity_id).or_default();
-                    *tickets = tickets
-                        .checked_add(u32::try_from(drop.count).map_err(|_| ())?)
+                    shop.adjust_tickets(&info, i64::try_from(drop.count).map_err(|_| ())?)
                         .ok_or(())?;
                 }
                 DropKind::Unsupported(_) => return Err(()),
             }
         }
-        *bought += times;
         doc.inventory = Some(ledger);
         doc.activity_shop_purchases = Some(shop);
         let response = proto::Sc26044 {

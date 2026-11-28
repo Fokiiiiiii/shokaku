@@ -47,7 +47,7 @@ fn number(value: &Value) -> Option<u32> {
     u32::try_from(value.as_u64()?).ok()
 }
 
-fn base_counts(payload: &[u8]) -> Option<BTreeMap<u32, u32>> {
+pub(crate) fn base_counts(payload: &[u8]) -> Option<BTreeMap<u32, u32>> {
     let mut counts = BTreeMap::<u32, u32>::new();
     for item in Sc14001::decode(payload).ok()?.equip_list {
         let count = counts.entry(item.id).or_default();

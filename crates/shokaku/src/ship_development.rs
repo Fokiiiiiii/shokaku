@@ -1,6 +1,6 @@
 use crate::{
     gamedata::TransformTemplate,
-    inventory::{Cost, Drop, DropKind, Inventory},
+    inventory::{Cost, DropKind, Inventory},
     packet::Packet,
     player::store::StoreError,
     proto::{self, Shipinfo},
@@ -220,16 +220,8 @@ pub fn remould(
         if !valid_upgrade_materials(data, doc, &roster, &ship, &materials)? {
             return Err(());
         }
-        let mut refunds = material_equipment_refunds(doc, &roster, &materials)?;
-        if !refunds.is_empty() {
-            let mut next = ledger.clone();
-            next = base.grant(&next, &refunds).map_err(|_| ())?;
-            refunds.clear();
-            doc.inventory = Some(next);
-        } else {
-            doc.inventory = Some(ledger);
-        }
-        consume_materials(doc, &materials);
+        consume_materials(ctx, doc, &materials)?;
+        doc.inventory = Some(ledger);
         let next_level = level + 1;
         for edited in &config.edit_trans {
             levels.remove(edited);
@@ -290,7 +282,6 @@ pub fn mod_ship(
 ) -> Option<proto::Sc12018> {
     let snapshot = ctx.snapshot?;
     let data = ctx.gamedata?;
-    let base = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
     let outcome = ctx.player_state?.write(Some(commander.0), |doc| {
         let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, doc);
         let mut ship = development_ship(doc, &roster, request.ship_id).ok_or(())?;
@@ -367,13 +358,7 @@ pub fn mod_ship(
                 });
             }
         }
-        let mut ledger = doc.inventory.clone().unwrap_or_default();
-        let refunds = material_equipment_refunds(doc, &roster, &materials)?;
-        if !refunds.is_empty() {
-            ledger = base.grant(&ledger, &refunds).map_err(|_| ())?;
-        }
-        doc.inventory = Some(ledger);
-        consume_materials(doc, &materials);
+        consume_materials(ctx, doc, &materials)?;
         save_development(doc, request.ship_id, &ship)?;
         Ok::<_, ()>(())
     });
@@ -493,40 +478,46 @@ fn valid_upgrade_materials(
     Ok(true)
 }
 
-fn consume_materials(doc: &mut crate::player::document::PlayerDocument, ids: &[u32]) {
+fn consume_materials(
+    ctx: &Ctx<'_>,
+    doc: &mut crate::player::document::PlayerDocument,
+    ids: &[u32],
+) -> Result<(), ()> {
+    let roster = crate::login::roster::Roster::new(ctx.snapshot.ok_or(())?, ctx.grant, doc);
+    let mut equipment = Vec::new();
+    let mut has_spweapon = doc.spweapons.is_some();
+    for &id in ids {
+        let slots =
+            crate::ship_equipment_build_quick::effective_slots(&roster, doc, id).ok_or(())?;
+        equipment.extend(slots.into_values());
+        if !has_spweapon {
+            has_spweapon = roster
+                .ship_bytes(id)
+                .and_then(|bytes| crate::wire::WireMessage::parse(&bytes))
+                .is_some_and(|ship| ship.length_delimited(23).is_some());
+        }
+    }
+    for item in equipment {
+        if item.id != 0 {
+            crate::ship_dockyard::adjust_equipment(doc, item.id, 1).ok_or(())?;
+        }
+        if item.skin_id != 0 {
+            crate::ship_dockyard::adjust_equip_skin(doc, item.skin_id, 1).ok_or(())?;
+        }
+    }
+    if !ids.is_empty() && has_spweapon {
+        crate::spweapon::return_ships_to_bag(ctx, doc, ids).ok_or(())?;
+    }
     for id in ids {
         doc.retired_ships.insert(*id);
         doc.ship_equipment.remove(id);
         doc.ship_equipment_upgrades.remove(id);
         doc.ship_development.remove(id);
-    }
-}
-
-fn material_equipment_refunds(
-    doc: &crate::player::document::PlayerDocument,
-    roster: &crate::login::roster::Roster<'_>,
-    ids: &[u32],
-) -> Result<Vec<Drop>, ()> {
-    let mut drops = Vec::new();
-    for id in ids {
-        let ship = development_ship(doc, roster, *id).ok_or(())?;
-        for (index, equip) in ship.equip_info_list.iter().enumerate() {
-            let equip_id = doc
-                .ship_equipment
-                .get(id)
-                .and_then(|slots| slots.get(&(index as u32 + 1)))
-                .copied()
-                .unwrap_or(equip.id);
-            if equip_id != 0 {
-                drops.push(Drop {
-                    kind: DropKind::Item,
-                    id: equip_id,
-                    count: 1,
-                });
-            }
+        if let Some(equipment) = &mut doc.ship_equipment_build {
+            equipment.ships.remove(id);
         }
     }
-    Ok(drops)
+    Ok(())
 }
 
 fn transform_costs(config: &TransformTemplate, level: u32) -> Result<Vec<Cost>, ()> {

@@ -63,6 +63,7 @@ fn ship_equipment_and_quick_build_finish_persist() {
                 let mut message = Sc14001::decode(frame.payload.as_slice()).unwrap();
                 message.equip_list.retain(|item| item.id != 500);
                 message.equip_list.push(Equipinfo { id: 500, count: 2 });
+                message.equip_list.push(Equipinfo { id: 501, count: 2 });
                 frame.payload = message.encode_to_vec();
             }
             15001 => {
@@ -84,6 +85,10 @@ fn ship_equipment_and_quick_build_finish_persist() {
     let snapshot = Snapshot::load(&fixture, Region::Jp, 190001).unwrap();
     let (server, state_path, _, _) = common::start(&fixture, &snapshot);
     drop(server);
+    let mut document: serde_json::Value =
+        serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
+    document["equipment_inventory_deltas"] = serde_json::json!({"501": 1, "502": 1});
+    fs::write(&state_path, document.to_string()).unwrap();
     let data = common::gamedata_dir();
     fs::write(
         data.join("ship_data_template.json"),
@@ -92,7 +97,7 @@ fn ship_equipment_and_quick_build_finish_persist() {
     .unwrap();
     fs::write(
         data.join("equip_data_template.json"),
-        r#"{"500":{"type":1,"equip_limit":0,"ship_type_forbidden":[]}}"#,
+        r#"{"500":{"type":1},"502":{"type":1}}"#,
     )
     .unwrap();
     let (_server, mut unauthenticated, mut authenticated) =
@@ -114,6 +119,23 @@ fn ship_equipment_and_quick_build_finish_persist() {
             Sc12007::decode(response.payload.as_slice()).unwrap().result
         ),
         (12007, 0)
+    );
+    common::send(
+        &mut authenticated,
+        12006,
+        3,
+        &Cs12006 {
+            ship_id,
+            equip_id: 502,
+            pos: 2,
+            r#type: 0,
+        }
+        .encode_to_vec(),
+    );
+    let response = read_frame(&mut authenticated).unwrap().unwrap();
+    assert_eq!(
+        Sc12007::decode(response.payload.as_slice()).unwrap().result,
+        0
     );
     let quick = Cs12008 {
         r#type: 1,
@@ -153,6 +175,31 @@ fn ship_equipment_and_quick_build_finish_persist() {
         1
     );
     assert_eq!(document.equipment.as_ref().unwrap().counts[&500], 1);
+    let login = shokaku::protocol::Frame {
+        marker: 0,
+        packet_id: 11001,
+        packet_index: 1,
+        payload: vec![8, 1],
+    };
+    let projected =
+        shokaku::login::projection::project(&snapshot, 190001, &login, &document, now).unwrap();
+    let mut frames = projected.as_slice();
+    loop {
+        let frame = read_frame(&mut frames).unwrap().unwrap();
+        if frame.packet_id == 14001 {
+            let bag = Sc14001::decode(frame.payload.as_slice()).unwrap();
+            assert_eq!(
+                bag.equip_list
+                    .iter()
+                    .find(|item| item.id == 501)
+                    .unwrap()
+                    .count,
+                3
+            );
+            assert!(!bag.equip_list.iter().any(|item| item.id == 502));
+            break;
+        }
+    }
     fs::remove_file(state_path).unwrap();
     let _ = fs::remove_dir_all(data);
     fs::remove_file(fixture).unwrap();
@@ -167,6 +214,7 @@ fn new_account_build_consumes_items_and_collects_after_reload() {
         player::state::PlayerState,
         router::{Commander, Ctx, FixedClock},
         ship_advancement, ship_build, ship_build_retire, ship_equipment_build_quick,
+        ship_equipment_transform,
     };
     let snapshot = generate_created_without_data(
         NewAccount {
@@ -204,7 +252,17 @@ fn new_account_build_consumes_items_and_collects_after_reload() {
     .unwrap();
     fs::write(
         dir.join("ship_data_template.json"),
-        r#"{"101":{"group_type":10,"star":1,"strengthen_id":1,"energy":150}}"#,
+        r#"{"101":{"group_type":10,"star":1,"strengthen_id":1,"energy":150,"equip_1":[1]}}"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("equip_data_template.json"),
+        r#"{"500":{"type":1},"501":{"type":1}}"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("equip_upgrade_data.json"),
+        r#"{"10":{"upgrade_from":500,"target_id":501,"coin_consume":20}}"#,
     )
     .unwrap();
     fs::write(
@@ -329,12 +387,74 @@ fn new_account_build_consumes_items_and_collects_after_reload() {
     .unwrap();
     assert_eq!(collected.result, 0);
     assert_eq!(collected.ship_list[0].template_id, 101);
+    assert_eq!(collected.ship_list[0].intimacy, 0);
+    let ship_id = collected.ship_list[0].id;
+    state
+        .write(Some(190001), |doc| {
+            doc.equipment_inventory_deltas.insert(500, 1);
+            Ok::<_, ()>(())
+        })
+        .unwrap()
+        .ok()
+        .unwrap();
+    assert_eq!(
+        ship_equipment_build_quick::route_equip(
+            &ctx,
+            Commander(190001),
+            Cs12006 {
+                ship_id,
+                equip_id: 500,
+                pos: 1,
+                r#type: 0,
+            }
+        )
+        .unwrap()
+        .result,
+        0
+    );
+    assert_eq!(
+        ship_equipment_transform::route(
+            &ctx,
+            Commander(190001),
+            Cs14013 {
+                ship_id,
+                pos: 1,
+                upgrade_id: 10,
+            }
+        )
+        .unwrap()
+        .result,
+        0
+    );
     assert!(
         ship_build::route_results(&ctx, Commander(190001), Cs12043 { r#type: 0 })
             .unwrap()
             .info_list
             .is_empty()
     );
+    drop(state);
+    let state =
+        PlayerState::load(&state_path, Region::Jp, profile, snapshot.owned_ship_ids()).unwrap();
+    let projected = state
+        .read(Some(190001), |doc| {
+            shokaku::login::projection::project(&snapshot, 190001, &request, doc, clock.0)
+        })
+        .unwrap()
+        .unwrap();
+    let mut frames = projected.as_slice();
+    let mut found = false;
+    while let Some(frame) = read_frame(&mut frames).unwrap() {
+        let ships = match frame.packet_id {
+            12001 => Sc12001::decode(frame.payload.as_slice()).unwrap().shiplist,
+            12010 => Sc12010::decode(frame.payload.as_slice()).unwrap().ship_list,
+            _ => continue,
+        };
+        if let Some(ship) = ships.iter().find(|ship| ship.id == ship_id) {
+            assert_eq!(ship.equip_info_list[0].id, 501);
+            found = true;
+        }
+    }
+    assert!(found);
     drop(state);
     fs::remove_dir_all(dir).unwrap();
 }

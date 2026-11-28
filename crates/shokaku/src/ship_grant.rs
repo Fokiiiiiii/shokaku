@@ -204,9 +204,8 @@ fn build_selected(
         Maximum::Value(v) if v > 0 && v <= max_level => v,
         _ => return Err(GrantError::Config("invalid level".into())),
     };
-    let max_intimacy = (1..=65535)
-        .filter_map(|id| data.intimacy(id).map(|v| v.upper_bound))
-        .max()
+    let max_intimacy = data
+        .max_intimacy()
         .ok_or_else(|| GrantError::Config("missing intimacy table".into()))?;
     let intimacy = match config.intimacy {
         Maximum::Max(_) => max_intimacy,

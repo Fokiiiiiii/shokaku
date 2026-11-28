@@ -123,17 +123,24 @@ fn queue_build(
     else {
         return Some(response);
     };
-    if request.costtype != 0 || request.count == 0 || request.count > MAX_BUILDS as u32 {
+    if request.costtype > 1
+        || (limited && request.costtype != 0)
+        || request.count == 0
+        || request.count > MAX_BUILDS as u32
+    {
         return Some(response);
     }
     let Some(pool) = data.world_config("ship_data_create_material", request.id) else {
         return Some(response);
     };
-    let gold = pool.get("use_gold")?.as_u64()?;
-    let item_id = pool.get("use_item")?.as_u64()? as u32;
-    let item_count = pool.get("number_1")?.as_u64()?;
-    let total_gold = gold.checked_mul(u64::from(request.count))?;
-    let total_item = item_count.checked_mul(u64::from(request.count))?;
+    let ticket_activity = if request.costtype == 1 {
+        let Some(activity) = crate::activity_packets::build_ticket_activity(ctx, request.id) else {
+            return Some(response);
+        };
+        Some(activity)
+    } else {
+        None
+    };
     let now = ctx.clock.unix_seconds();
     let snapshot_exchange_count = ctx
         .snapshot?
@@ -169,23 +176,34 @@ fn queue_build(
         if queue.entries.len() + request.count as usize > MAX_BUILDS {
             return Err(());
         }
-        let gold_count = u32::try_from(total_gold).map_err(|_| ())?;
-        let item_count = u32::try_from(total_item).map_err(|_| ())?;
-        let costs = [
-            inventory::Cost {
-                kind: inventory::DropKind::Resource,
-                id: GOLD_RESOURCE,
-                count: u64::from(gold_count),
-            },
-            inventory::Cost {
-                kind: inventory::DropKind::Item,
-                id: item_id,
-                count: u64::from(item_count),
-            },
-        ];
-        let mut ledger = base
-            .spend(&doc.inventory.clone().unwrap_or_default(), &costs)
-            .map_err(|_| ())?;
+        if let Some(activity) = &ticket_activity {
+            crate::activity_packets::spend_build_tickets(doc, activity, request.count).ok_or(())?;
+        } else {
+            let total = |key| {
+                pool.get(key)?
+                    .as_u64()?
+                    .checked_mul(u64::from(request.count))
+            };
+            let costs = [
+                inventory::Cost {
+                    kind: inventory::DropKind::Resource,
+                    id: GOLD_RESOURCE,
+                    count: total("use_gold").ok_or(())?,
+                },
+                inventory::Cost {
+                    kind: inventory::DropKind::Item,
+                    id: pool
+                        .get("use_item")
+                        .and_then(serde_json::Value::as_u64)
+                        .ok_or(())? as u32,
+                    count: total("number_1").ok_or(())?,
+                },
+            ];
+            doc.inventory = Some(
+                base.spend(&doc.inventory.clone().unwrap_or_default(), &costs)
+                    .map_err(|_| ())?,
+            );
+        }
         let exchange_count = pool
             .get("exchange_count")
             .and_then(serde_json::Value::as_u64)
@@ -237,12 +255,12 @@ fn queue_build(
             doc.regular_build_exchange_count = Some(point_value);
         }
         doc.ship_build_queue = Some(queue);
-        ledger.deltas.shrink_to_fit();
-        doc.inventory = Some(ledger);
         Ok::<_, ()>(())
     })?;
     if result.is_ok() {
         response.result = 0;
+    } else {
+        response.build_info.clear();
     }
     Some(response)
 }

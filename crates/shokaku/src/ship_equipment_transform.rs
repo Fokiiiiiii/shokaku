@@ -3,10 +3,9 @@ use crate::{
     packet::Packet,
     proto::{Cs14013, Sc14014},
     router::{Commander, Ctx},
-    ship_equipment_build_quick::{EquippedItem, ShipEquipmentState, baseline_slots},
+    ship_equipment_build_quick::{EquippedItem, ShipEquipmentState, effective_slots},
 };
 use serde_json::Value;
-use std::collections::BTreeMap;
 
 const INVALID: u32 = 1;
 
@@ -37,16 +36,6 @@ fn pairs(value: &Value) -> Option<Vec<(u32, u32)>> {
             ))
         })
         .collect()
-}
-
-fn template_id(ctx: &Ctx<'_>, ship_id: u32) -> Option<u32> {
-    let snapshot = ctx.snapshot?;
-    let state = ctx.player_state?;
-    state.read(None, |doc| {
-        crate::login::roster::Roster::new(snapshot, ctx.grant, doc)
-            .ship(ship_id)
-            .map(|ship| ship.template_id)
-    })?
 }
 
 fn fits(ctx: &Ctx<'_>, ship_template: u32, pos: u32, equip_id: u32) -> bool {
@@ -92,8 +81,6 @@ fn transform(
     doc: &mut crate::player::document::PlayerDocument,
     base: &Inventory,
     formula: &Value,
-    ship_template: u32,
-    base_slots: &BTreeMap<u32, EquippedItem>,
 ) -> Result<(), ()> {
     if request.ship_id == 0 || !(1..=5).contains(&request.pos) {
         return Err(());
@@ -101,19 +88,9 @@ fn transform(
     let target = number(formula, "target_id").ok_or(())?;
     let root = number(formula, "upgrade_from").ok_or(())?;
     let templates = &ctx.gamedata.ok_or(())?.equipment_templates;
-    let mut slots = base_slots.clone();
-    if let Some(saved) = doc
-        .ship_equipment_build
-        .as_ref()
-        .and_then(|state| state.ships.get(&request.ship_id))
-    {
-        slots.extend(saved.iter().map(|(&pos, &item)| (pos, item)));
-    }
-    if let Some(upgrades) = doc.ship_equipment_upgrades.get(&request.ship_id) {
-        for (&pos, &id) in upgrades {
-            slots.entry(pos).or_default().id = id;
-        }
-    }
+    let roster = crate::login::roster::Roster::new(ctx.snapshot.ok_or(())?, ctx.grant, doc);
+    let ship_template = roster.ship(request.ship_id).ok_or(())?.template_id;
+    let slots = effective_slots(&roster, doc, request.ship_id).ok_or(())?;
     let current = slots.get(&request.pos).copied().unwrap_or_default();
     if current.id == 0 || current.id == target || !templates.contains_key(&target) {
         return Err(());
@@ -186,15 +163,13 @@ fn transform(
     } else {
         0
     };
-    let mut equipment = doc.equipment.clone().unwrap_or_default();
+    let mut skin_id = current.skin_id;
     if next_equipment == 0 {
-        let count = equipment.counts.get(&target).copied().unwrap_or_default();
-        equipment
-            .counts
-            .insert(target, count.checked_add(1).ok_or(())?);
-    }
-    if !equipment.valid() {
-        return Err(());
+        crate::ship_dockyard::adjust_equipment(doc, target, 1).ok_or(())?;
+        if skin_id != 0 {
+            crate::ship_dockyard::adjust_equip_skin(doc, skin_id, 1).ok_or(())?;
+            skin_id = 0;
+        }
     }
     let ship_equipment = doc
         .ship_equipment_build
@@ -207,7 +182,7 @@ fn transform(
             request.pos,
             EquippedItem {
                 id: next_equipment,
-                skin_id: current.skin_id,
+                skin_id,
             },
         );
     if let Some(upgrades) = doc.ship_equipment_upgrades.get_mut(&request.ship_id) {
@@ -216,7 +191,6 @@ fn transform(
             doc.ship_equipment_upgrades.remove(&request.ship_id);
         }
     }
-    doc.equipment = Some(equipment);
     doc.inventory = Some(ledger);
     Ok(())
 }
@@ -227,25 +201,15 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs14013) -> Option<Sc
     else {
         return Some(response());
     };
-    let (Some(base), Some(base_slots), Some(ship_template), Some(formula)) = (
+    let (Some(base), Some(formula)) = (
         Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?),
-        baseline_slots(ctx, request.ship_id),
-        template_id(ctx, request.ship_id),
         data.world_table("equip_upgrade_data")?
             .get(&request.upgrade_id),
     ) else {
         return Some(response());
     };
     let result = state.write(Some(commander.0), |doc| {
-        transform(
-            ctx,
-            &request,
-            doc,
-            &base,
-            formula,
-            ship_template,
-            &base_slots,
-        )
+        transform(ctx, &request, doc, &base, formula)
     });
     Some(Sc14014 {
         result: u32::from(!result.is_some_and(|result| result.is_ok())),
