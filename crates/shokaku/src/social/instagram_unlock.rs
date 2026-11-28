@@ -96,7 +96,8 @@ pub fn unlock(
     if request.chat_group_id_list.len() > MAX_TOPICS {
         return None;
     }
-    let config = &ctx.gamedata?.instagram;
+    let data = ctx.gamedata?;
+    let config = &data.instagram;
     let now = ctx.clock.unix_seconds();
     let snapshot = ctx.snapshot?;
     let mut groups = BTreeMap::new();
@@ -108,16 +109,20 @@ pub fn unlock(
             groups.insert(ship.id, (ship.intimacy_max, ship.marry_flag == 1));
         }
     }
-    if let Some(grant) = ctx.grant {
-        for ship in &grant.ships {
-            if let Some(template) = ctx.gamedata?.ship_template(ship.template_id) {
+    let result = ctx.player_state?.write(Some(commander.0), |doc| {
+        let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, doc).with_ship_index();
+        for ship in roster
+            .owned_ids()
+            .iter()
+            .filter_map(|id| roster.ship_bytes(*id))
+            .filter_map(|bytes| proto::Shipinfo::decode(bytes.as_slice()).ok())
+        {
+            if let Some(template) = data.ship_template(ship.template_id) {
                 let entry = groups.entry(template.group_type).or_insert((0, false));
                 entry.0 = entry.0.max(ship.intimacy);
                 entry.1 |= ship.propose == 1;
             }
         }
-    }
-    let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let state = doc.instagram_chat.get_or_insert_with(Default::default);
         let mut seen = BTreeSet::new();
         let mut results = Vec::with_capacity(request.chat_group_id_list.len());
