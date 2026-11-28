@@ -290,14 +290,17 @@ pub fn start_lesson(ctx: &Ctx<'_>, commander: Commander, request: Cs22201) -> Op
     }))
 }
 
-fn skill_exp_needed(data: &crate::player::gamedata::GameData, level: u32) -> Option<u32> {
+pub(crate) fn skill_exp_needed(
+    data: &crate::player::gamedata::GameData,
+    level: u32,
+) -> Option<u32> {
     data.world_config("skill_need_exp", level)?
         .get("exp")?
         .as_u64()
         .and_then(|v| u32::try_from(v).ok())
 }
 
-fn advance_skill(
+pub(crate) fn advance_skill(
     mut level: u32,
     max_level: u32,
     exp: u64,

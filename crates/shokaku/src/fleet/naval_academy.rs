@@ -12,6 +12,7 @@ const CLASS_EXP_PACK: u32 = 16_501;
 const CLASS_EXP_PER_PACK: u32 = 3_000;
 const CLASS_EXP_PACK_CAP: u64 = 3_000;
 const MAX_DAILY_QUICK_FINISHES: u32 = 1;
+#[cfg(test)]
 const SKILL_LEVEL_EXP: [u32; 9] = [100, 200, 400, 800, 1_400, 2_200, 3_200, 4_400, 5_800];
 const MAX_ACADEMY_SHIPS: usize = 20_000;
 const MAX_ACADEMY_ROOMS: usize = 16;
@@ -43,6 +44,8 @@ impl Packet for QuickFinishLesson {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AcademyState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_proficiency: Option<u32>,
     #[serde(default)]
     pub quick_finish_day: u32,
     #[serde(default)]
@@ -127,7 +130,13 @@ pub fn harvest_class_resource(
     let Some((base_inventory, proficiency)) = state.read(Some(commander.0), |doc| {
         let inventory = inventory(ctx, doc)?;
         let academy = Sc22001::decode(ctx.snapshot?.payload(22001)?).ok()?;
-        Some((inventory, academy.class.proficiency))
+        Some((
+            inventory,
+            doc.academy
+                .as_ref()
+                .and_then(|state| state.auto_proficiency)
+                .unwrap_or(academy.class.proficiency),
+        ))
     })?
     else {
         return Some(Reply::from(Sc22010 {
@@ -218,15 +227,23 @@ pub(crate) fn ship_from_state(
 ) -> Option<Shipinfo> {
     let snapshot = ctx.snapshot?;
     ctx.player_state?.read(Some(commander.0), |doc| {
-        let bytes =
-            crate::login::roster::Roster::new(snapshot, ctx.grant, doc).ship_bytes(ship_id)?;
-        let bytes = crate::login::snapshot::normalize_snapshot_ship(&bytes)?;
-        let mut wire = crate::wire::WireMessage::parse(&bytes)?;
-        if let Some(academy) = &doc.academy {
-            apply_ship_update(&mut wire, academy);
-        }
-        Shipinfo::decode(wire.encode().as_slice()).ok()
+        ship_in_document(ctx, snapshot, doc, ship_id)
     })?
+}
+
+fn ship_in_document(
+    ctx: &Ctx<'_>,
+    snapshot: &crate::login::snapshot::Snapshot,
+    doc: &crate::player::document::PlayerDocument,
+    ship_id: u32,
+) -> Option<Shipinfo> {
+    let bytes = crate::login::roster::Roster::new(snapshot, ctx.grant, doc).ship_bytes(ship_id)?;
+    let bytes = crate::login::snapshot::normalize_snapshot_ship(&bytes)?;
+    let mut wire = crate::wire::WireMessage::parse(&bytes)?;
+    if let Some(academy) = &doc.academy {
+        apply_ship_update(&mut wire, academy);
+    }
+    Shipinfo::decode(wire.encode().as_slice()).ok()
 }
 
 pub(crate) fn add_ship_exp(
@@ -266,7 +283,8 @@ fn train_exp(
     Some((level, u32::try_from(exp).ok()?))
 }
 
-pub(crate) fn train_skill_exp(
+#[cfg(test)]
+fn train_skill_exp(
     mut level: u32,
     current_exp: u32,
     max_level: u32,
@@ -380,65 +398,63 @@ pub fn quick_finish_lesson(
     commander: Commander,
     request: Cs22014,
 ) -> Option<Sc22015> {
-    let Some(state) = ctx.player_state else {
-        return Some(Sc22015 { result: 1 });
-    };
     let Some(snapshot) = ctx.snapshot else {
         return Some(Sc22015 { result: 1 });
     };
     let Some(bytes) = snapshot.payload(22001) else {
         return Some(Sc22015 { result: 1 });
     };
-    let Ok(mut academy_snapshot) = Sc22001::decode(bytes) else {
+    let Ok(academy_snapshot) = Sc22001::decode(bytes) else {
         return Some(Sc22015 { result: 1 });
     };
-    let Some(lesson) = academy_snapshot
-        .skill_class_list
-        .iter()
-        .find(|lesson| lesson.room_id == request.roomid)
-        .cloned()
-    else {
-        return Some(Sc22015 { result: 1 });
-    };
-    let owned = state.read(Some(commander.0), |doc| {
-        crate::login::roster::Roster::new(snapshot, ctx.grant, doc)
-            .owned_ids()
-            .contains(&lesson.ship_id)
-    })?;
-    let Some(mut ship) = owned
-        .then(|| ship_from_state(ctx, commander, lesson.ship_id))
-        .flatten()
-    else {
-        return Some(Sc22015 { result: 1 });
-    };
-    let Some(skill) = lesson
-        .skill_pos
-        .checked_sub(1)
-        .and_then(|index| ship.skill_id_list.get_mut(index as usize))
-    else {
-        return Some(Sc22015 { result: 1 });
-    };
-    let Some(max_skill_level) = ctx
-        .gamedata
-        .and_then(|data| data.skill(skill.skill_id))
-        .map(|config| config.max_level)
-    else {
-        return Some(Sc22015 { result: 1 });
-    };
-    let Some((skill_level, skill_exp)) =
-        train_skill_exp(skill.skill_lv, skill.skill_exp, max_skill_level, lesson.exp)
-    else {
-        return Some(Sc22015 { result: 1 });
-    };
-    skill.skill_lv = skill_level;
-    skill.skill_exp = skill_exp;
     let now = ctx.clock.unix_seconds();
     let result = with_state(ctx, commander, |doc| {
+        let saved = doc
+            .academy
+            .as_ref()
+            .and_then(|a| a.lessons.get(&request.roomid));
+        let lesson = saved
+            .map(|lesson| lesson.to_proto())
+            .or_else(|| {
+                academy_snapshot
+                    .skill_class_list
+                    .iter()
+                    .find(|lesson| lesson.room_id == request.roomid)
+                    .cloned()
+            })
+            .ok_or(())?;
+        let mut ship = ship_in_document(ctx, snapshot, doc, lesson.ship_id).ok_or(())?;
+        let skill_index = ship
+            .skill_id_list
+            .iter()
+            .position(|skill| skill.skill_id == lesson.skill_pos)
+            .or_else(|| {
+                saved
+                    .is_none()
+                    .then(|| lesson.skill_pos.checked_sub(1))
+                    .flatten()
+                    .map(|i| i as usize)
+            })
+            .ok_or(())?;
+        let skill = ship.skill_id_list.get_mut(skill_index).ok_or(())?;
+        let data = ctx.gamedata.ok_or(())?;
+        let max = data.skill(skill.skill_id).ok_or(())?.max_level;
+        (skill.skill_lv, skill.skill_exp) = crate::fleet::tactical_lessons::advance_skill(
+            skill.skill_lv,
+            max,
+            u64::from(skill.skill_exp) + u64::from(lesson.exp),
+            |level| crate::fleet::tactical_lessons::skill_exp_needed(data, level),
+        )
+        .ok_or(())?;
         let entry = doc.academy.get_or_insert_with(AcademyState::default);
         let today = day_key(now, &doc.region);
         if entry.quick_finish_day != today {
             entry.quick_finish_day = today;
-            entry.quick_finishes_used = academy_snapshot.daily_finish_buff_cnt;
+            entry.quick_finishes_used = if entry.quick_finishes_used == 0 {
+                academy_snapshot.daily_finish_buff_cnt
+            } else {
+                0
+            };
         }
         if !quick_finish_available(entry.quick_finishes_used)
             || entry.finished_rooms.contains(&request.roomid)
@@ -447,20 +463,16 @@ pub fn quick_finish_lesson(
         }
         entry.quick_finishes_used += 1;
         entry.finished_rooms.insert(request.roomid);
+        entry.lessons.remove(&request.roomid);
         entry.ship_updates.insert(ship.id, ship.encode_to_vec());
         if !entry.valid() {
             return Err(());
         }
         Ok(())
     })?;
-    if result.is_ok() {
-        academy_snapshot
-            .skill_class_list
-            .retain(|lesson| lesson.room_id != request.roomid);
-        Some(Sc22015 { result: 0 })
-    } else {
-        Some(Sc22015 { result: 1 })
-    }
+    Some(Sc22015 {
+        result: u32::from(result.is_err()),
+    })
 }
 
 pub fn router(router: Router) -> Router {
@@ -540,6 +552,9 @@ pub(crate) fn project_academy(
     now: u32,
 ) -> Option<Vec<u8>> {
     let mut message = Sc22001::decode(payload).ok()?;
+    if let Some(proficiency) = state.auto_proficiency {
+        message.class.proficiency = proficiency;
+    }
     for lesson in state.lessons.values() {
         message
             .skill_class_list
@@ -551,6 +566,8 @@ pub(crate) fn project_academy(
         .retain(|lesson| !state.finished_rooms.contains(&lesson.room_id));
     if state.quick_finish_day == day_key(now, region) {
         message.daily_finish_buff_cnt = state.quick_finishes_used;
+    } else if state.quick_finishes_used != 0 {
+        message.daily_finish_buff_cnt = 0;
     }
     Some(message.encode_to_vec())
 }

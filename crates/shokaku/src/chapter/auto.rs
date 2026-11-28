@@ -11,6 +11,8 @@ use std::collections::BTreeSet;
 
 const CAMPAIGN: u32 = 1;
 const WORLD: u32 = 2;
+const BOSS: u32 = 3;
+const RUSH: u32 = 4;
 const MAX_SORTIES: u32 = 20;
 const MAX_SAVED_SORTIES: usize = 20;
 const MAX_DELEGATED_MAPS: usize = 2_000;
@@ -56,6 +58,8 @@ pub struct AutoBattle {
     pub finish_at: u32,
     pub ticket_time: u32,
     pub seconds: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    remaster_spent: Option<u32>,
 }
 
 impl AutoBattle {
@@ -106,6 +110,15 @@ fn number(row: &Value, key: &str) -> Option<u32> {
     u32::try_from(row.get(key)?.as_u64()?).ok()
 }
 
+fn campaign_config(data: &crate::player::gamedata::GameData, kind: u32, id: u32) -> Option<&Value> {
+    match kind {
+        CAMPAIGN => data.chapter_auto_statistics.get(&id),
+        BOSS => data.world_config("expedition_auto_statistics", id),
+        RUSH => data.world_config("activity_series_enemy_auto", id),
+        _ => None,
+    }
+}
+
 fn campaign_seconds(record: u32, row: &Value) -> u32 {
     let rate = row.get("time_rate").and_then(Value::as_f64).unwrap_or(1.0);
     let correction = number(row, "time_correction").unwrap_or(0);
@@ -146,6 +159,7 @@ fn initial(ctx: &Ctx<'_>, now: u32, region: &str) -> Option<AutoOps> {
                 finish_at: battle.time,
                 ticket_time: battle.ticket_time,
                 seconds: battle.seconds,
+                remaster_spent: None,
             })
             .collect(),
         delegated_maps,
@@ -207,23 +221,36 @@ pub fn start(
         Inventory::from_login(ctx.snapshot?.payload(11003)?, ctx.snapshot?.payload(15001)?)?;
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let mut state = current(ctx, doc.chapter_auto_ops.as_ref(), now, &doc.region).ok_or(())?;
-        let row = config.chapter_auto_statistics.get(&request.id).ok_or(())?;
-        let record = snapshot
-            .chapter_auto_record_list
-            .iter()
-            .find(|r| r.r#type == request.r#type && r.id == request.id)
+        let row = campaign_config(config, request.r#type, request.id).ok_or(())?;
+        let record = (request.r#type == CAMPAIGN)
+            .then(|| doc.chapter_auto_records.get(&request.id).copied())
+            .flatten()
+            .or_else(|| {
+                snapshot
+                    .chapter_auto_record_list
+                    .iter()
+                    .find(|r| r.r#type == request.r#type && r.id == request.id)
+                    .map(|r| r.seconds)
+            })
             .ok_or(())?;
-        let chapter = snapshot
-            .chapter_list
-            .iter()
-            .find(|chapter| chapter.id == request.id)
-            .ok_or(())?;
-        if request.r#type != CAMPAIGN
+        let cleared = request.r#type != CAMPAIGN
+            || doc
+                .chapter_progress
+                .get(&request.id)
+                .and_then(|bytes| proto::Chapterinfo::decode(bytes.as_slice()).ok())
+                .or_else(|| {
+                    snapshot
+                        .chapter_list
+                        .iter()
+                        .find(|chapter| chapter.id == request.id)
+                        .cloned()
+                })
+                .is_some_and(|chapter| chapter.progress >= 100);
+        if !cleared
             || request.num == 0
             || request.num > MAX_SORTIES
             || request.ticket_num > request.num
-            || chapter.progress < 100
-            || record.seconds == 0
+            || record == 0
             || !state.battles.is_empty()
         {
             return Err(());
@@ -269,13 +296,29 @@ pub fn start(
                     &ledger,
                     &[Cost {
                         kind: DropKind::Resource,
-                        id: 4,
+                        id: 2,
                         count: u64::from(resource_oil),
                     }],
                 )
                 .map_err(|_| ())?
         };
-        let seconds = campaign_seconds(record.seconds, row);
+        let remaster_cost = match request.r#type {
+            CAMPAIGN => super::remaster_tickets::campaign_cost(config, request.id),
+            RUSH => super::remaster_tickets::rush_cost(
+                config,
+                number(row, "link_id").unwrap_or(0),
+                request.id,
+            ),
+            _ => 0,
+        };
+        super::remaster_tickets::spend(
+            doc,
+            &snapshot,
+            config,
+            now,
+            remaster_cost.checked_mul(request.ticket_num).ok_or(())?,
+        )?;
+        let seconds = campaign_seconds(record, row).max(1);
         let requested = seconds.saturating_mul(request.num);
         let extra = if doc
             .chapter_auto_time
@@ -298,11 +341,16 @@ pub fn start(
         let mut battles = Vec::new();
         for seq in 0..request.num {
             battles.push(AutoBattle {
-                kind: CAMPAIGN,
+                kind: request.r#type,
                 id: request.id,
                 finish_at: now.saturating_add(seconds.saturating_mul(seq + 1)),
                 ticket_time: expiries.get(seq as usize).copied().unwrap_or(0),
                 seconds,
+                remaster_spent: Some(if seq < request.ticket_num {
+                    remaster_cost
+                } else {
+                    0
+                }),
             });
         }
         state.time_used = state.time_used.saturating_add(requested);
@@ -355,6 +403,7 @@ pub fn start_world(
                 finish_at: finish,
                 ticket_time: 0,
                 seconds,
+                remaster_spent: None,
             });
         }
         if world.action_power < total_cost {
@@ -395,27 +444,26 @@ pub fn end(
         let mut seconds = 0u32;
         let mut oil = 0u32;
         let mut world_ap = 0u32;
+        let mut remaster_refund = 0u32;
         let mut ticket_refunds = std::collections::BTreeMap::<u32, u32>::new();
         for battle in &state.battles {
             if battle.finish_at <= now {
-                if battle.kind == CAMPAIGN {
-                    class_exp = class_exp.saturating_add(
-                        gamedata
-                            .chapter_auto_statistics
-                            .get(&battle.id)
-                            .and_then(|row| number(row, "base_class_exp"))
-                            .unwrap_or(0),
-                    );
+                if let Some(row) = campaign_config(gamedata, battle.kind, battle.id) {
+                    class_exp =
+                        class_exp.saturating_add(number(row, "base_class_exp").unwrap_or(0));
                     if battle.ticket_time != 0 {
-                        book_count = book_count.saturating_add(
-                            gamedata
-                                .chapter_auto_statistics
-                                .get(&battle.id)
-                                .and_then(|row| number(row, "drop_expbook"))
-                                .unwrap_or(0),
-                        );
+                        book_count =
+                            book_count.saturating_add(number(row, "drop_expbook").unwrap_or(0));
                     }
-                } else {
+                    if battle.kind == CAMPAIGN || battle.kind == RUSH {
+                        let act = if battle.kind == RUSH {
+                            number(row, "link_id").unwrap_or(0)
+                        } else {
+                            0
+                        };
+                        super::remaster_award::record_clear(doc, gamedata, act, battle.id, 1);
+                    }
+                } else if battle.kind == WORLD {
                     class_exp = class_exp.saturating_add(world_class_exp(
                         gamedata.world_auto_statistics.get(&battle.id),
                     ));
@@ -431,14 +479,14 @@ pub fn end(
                             .and_then(|row| number(row, "oil_limit"))
                             .unwrap_or(0),
                     );
-                } else if battle.kind == CAMPAIGN && battle.ticket_time != 0 {
+                } else if battle.ticket_time != 0 {
                     oil = oil.saturating_add(
-                        gamedata
-                            .chapter_auto_statistics
-                            .get(&battle.id)
+                        campaign_config(gamedata, battle.kind, battle.id)
                             .and_then(|row| number(row, "oil_limit"))
                             .unwrap_or(0),
                     );
+                    remaster_refund =
+                        remaster_refund.saturating_add(battle.remaster_spent.unwrap_or(0));
                     if battle.ticket_time >= now {
                         *ticket_refunds.entry(battle.ticket_time).or_default() += 1;
                     }
@@ -482,6 +530,20 @@ pub fn end(
             world.action_power = world.action_power.saturating_add(world_ap);
         }
         doc.chapter_auto_ops = Some(state);
+        super::remaster_tickets::refund(doc, gamedata, remaster_refund);
+        if class_exp != 0
+            && let Some(academy) = ctx
+                .snapshot
+                .and_then(|s| proto::Sc22001::decode(s.payload(22001)?).ok())
+        {
+            let entry = doc.academy.get_or_insert_with(Default::default);
+            let cap = gamedata
+                .world_config("class_upgrade_template", academy.class_lv)
+                .and_then(|row| number(row, "store"))
+                .unwrap_or(u32::MAX);
+            let current = entry.auto_proficiency.unwrap_or(academy.class.proficiency);
+            entry.auto_proficiency = Some(current.saturating_add(class_exp).min(cap.max(current)));
+        }
         let mut drops = Vec::new();
         if book_count > 0 {
             let drop = proto::Dropinfo {
@@ -568,6 +630,7 @@ mod tests {
                 finish_at: 500,
                 ticket_time: 450,
                 seconds: 300,
+                remaster_spent: Some(5),
             }],
             delegated_maps: BTreeSet::from([11, 12]),
         };

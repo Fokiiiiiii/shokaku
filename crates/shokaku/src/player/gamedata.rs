@@ -354,6 +354,8 @@ pub struct ItemStatistics {
     pub id: u32,
     pub name: String,
     #[serde(default)]
+    pub rarity: Option<u32>,
+    #[serde(default)]
     pub usage_arg: Option<Value>,
     #[serde(default)]
     pub display_icon: Option<Value>,
@@ -719,6 +721,12 @@ impl GameData {
             "activity_coloring_template",
             "coloring_awards",
             "drop_packs",
+            "expedition_auto_statistics",
+            "activity_series_enemy_auto",
+            "activity_task_permanent",
+            "strategy_data_template",
+            "box_data_template",
+            "technology_catchup_template",
         ] {
             if source.path(name).is_file() {
                 world_tables.insert(name.to_owned(), source.values(name)?);
@@ -1078,6 +1086,26 @@ impl GameData {
     }
     pub fn blueprint_unlock_items(&self, group: u32) -> Option<&[u32]> {
         Some(&self.blueprints.as_ref()?.get(&group)?.gain_item_id)
+    }
+    pub(crate) fn blueprint_strengthen_item(&self, group: u32) -> Option<u32> {
+        self.blueprints.as_ref()?.get(&group)?.strengthen_item
+    }
+
+    pub(crate) fn virtual_drop_pool(&self, id: u32) -> Vec<crate::proto::Dropinfo> {
+        self.world_config("item_virtual_data_statistics", id)
+            .and_then(|row| row.get("display_icon"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|row| {
+                let number = |index| u32::try_from(row.get(index)?.as_u64()?).ok();
+                Some(crate::proto::Dropinfo {
+                    r#type: number(0usize)?,
+                    id: number(1)?,
+                    number: number(2).unwrap_or(1),
+                })
+            })
+            .collect()
     }
     pub fn blueprint_task_ids(&self, group: u32) -> Vec<u32> {
         self.blueprints

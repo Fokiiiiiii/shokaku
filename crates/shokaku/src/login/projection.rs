@@ -397,10 +397,18 @@ pub fn project_with_data(
             payload = mailbox.counts().encode_to_vec();
         }
         if original.packet_id == 13000
-            && let Some(chapter) = &doc.chapter_session
+            && (doc.chapter_session.is_some() || doc.chapter_repairs.is_some())
         {
             let mut message = WireMessage::parse(&payload)?;
-            message.set_length_delimited(2, chapter.clone());
+            if let Some(chapter) = &doc.chapter_session {
+                message.set_length_delimited(2, chapter.clone());
+            }
+            if doc.chapter_repairs.is_some() {
+                message.set_varint(
+                    1,
+                    u64::from(crate::chapter::packets::repair_count(doc, now, None)),
+                );
+            }
             payload = message.encode();
         }
         if original.packet_id == 13001 && !doc.chapter_progress.is_empty() {
@@ -442,7 +450,12 @@ pub fn project_with_data(
         {
             let mut state = crate::proto::Sc63000::decode(payload.as_slice()).ok()?;
             state.queue = crate::fleet::technology_queue_blueprint::queue_projection(research);
-            state.catchup = crate::fleet::technology_queue_blueprint::catchup_projection(research);
+            if research.catchup_selected || research.catchup_version != 0 {
+                let mut research = research.clone();
+                crate::fleet::technology_research::seed_catchup(&mut research, Some(snapshot));
+                state.catchup =
+                    crate::fleet::technology_queue_blueprint::catchup_projection(&research);
+            }
             if !research.offers.is_empty() {
                 state.refresh_list = crate::fleet::technology_research::refresh_list(research);
             }
@@ -616,6 +629,11 @@ pub fn project_with_data(
             && let Some(battle) = &doc.battle_packets
         {
             payload = crate::chapter::battle_packets::project_daily(&payload, battle, now)?;
+        }
+        if original.packet_id == 13201
+            && (doc.chapter_daily.is_some() || !doc.chapter_clear_days.is_empty())
+        {
+            payload = crate::chapter::packets::project_hard_daily(&payload, doc, now)?;
         }
         if original.packet_id == 19001 {
             if let Some(backyard) = &doc.backyard {

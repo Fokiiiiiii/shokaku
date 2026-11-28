@@ -55,6 +55,33 @@ pub fn project(payload: &[u8], state: &EliteFleets) -> Option<Vec<u8>> {
     Some(message.encode_to_vec())
 }
 
+pub(crate) fn update(
+    current: Option<&EliteFleets>,
+    snapshot: Option<Sc13001>,
+    formation: u32,
+    mut fleet: FleetInfo,
+) -> Option<EliteFleets> {
+    if formation == 0 {
+        return None;
+    }
+    let mut fleets = current
+        .map(|state| state.fleets.clone())
+        .unwrap_or_else(|| {
+            snapshot
+                .into_iter()
+                .flat_map(|packet| packet.fleet_list)
+                .map(|fleet| fleet.encode_to_vec())
+                .collect()
+        });
+    fleet.id = formation;
+    fleets.retain(|bytes| {
+        FleetInfo::decode(bytes.as_slice()).is_ok_and(|entry| entry.id != formation)
+    });
+    fleets.push(fleet.encode_to_vec());
+    (fleets.len() <= MAX_FLEETS && fleets.iter().all(|bytes| bytes.len() <= MAX_FLEET_BYTES))
+        .then_some(EliteFleets { fleets })
+}
+
 pub fn route(
     ctx: &crate::network::router::Ctx<'_>,
     commander: crate::network::router::Commander,
@@ -125,5 +152,38 @@ mod tests {
             assert_eq!(team.commander_main, Some(3));
         }
         assert!(serde_json::from_str::<EliteFleets>(r#"{"fleets":[[255]]}"#).is_err());
+    }
+
+    #[test]
+    fn updating_one_formation_preserves_the_other_snapshot_formation() {
+        let base = Sc13001 {
+            fleet_list: vec![
+                FleetInfo {
+                    id: 3,
+                    ..Default::default()
+                },
+                FleetInfo {
+                    id: 19,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let replacement = FleetInfo {
+            id: 0,
+            main_team: vec![TeamInfo {
+                id: 1,
+                ship_list: vec![42],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let state = update(None, Some(base.clone()), 3, replacement).unwrap();
+        let payload = project(&base.encode_to_vec(), &state).unwrap();
+        let projected = Sc13001::decode(payload.as_slice()).unwrap();
+        assert_eq!(projected.fleet_list.len(), 2);
+        assert_eq!(projected.fleet_list[0], base.fleet_list[1]);
+        assert_eq!(projected.fleet_list[1].id, 3);
+        assert_eq!(projected.fleet_list[1].main_team[0].ship_list, vec![42]);
     }
 }

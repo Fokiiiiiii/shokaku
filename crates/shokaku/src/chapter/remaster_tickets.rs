@@ -57,6 +57,83 @@ fn claim(state: &mut Tickets, day: u64, daily: u32, max: u32) -> bool {
     true
 }
 
+pub(crate) fn campaign_cost(data: &crate::player::gamedata::GameData, id: u32) -> u32 {
+    if data
+        .world_table("re_map_template")
+        .into_iter()
+        .flat_map(|rows| rows.values())
+        .any(|row| {
+            row.get("activity_id")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0)
+                == 0
+                && row
+                    .get("config_data")
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|chapters| {
+                        chapters
+                            .iter()
+                            .any(|chapter| chapter.as_u64() == Some(u64::from(id)))
+                    })
+        })
+    {
+        5
+    } else {
+        0
+    }
+}
+
+pub(crate) fn rush_cost(data: &crate::player::gamedata::GameData, act: u32, id: u32) -> u32 {
+    data.world_config("activity_task_permanent", act)
+        .and_then(|_| {
+            let row = data.world_table("re_map_template")?.values().find(|row| {
+                row.get("activity_id").and_then(serde_json::Value::as_u64) == Some(u64::from(act))
+            })?;
+            let index = row
+                .get("config_data")?
+                .as_array()?
+                .iter()
+                .position(|chapter| chapter.as_u64() == Some(u64::from(id)))?;
+            u32::try_from(row.get("tickets")?.get(index)?.as_u64()?).ok()
+        })
+        .unwrap_or(0)
+}
+
+pub(crate) fn spend(
+    doc: &mut crate::player::document::PlayerDocument,
+    snapshot: &Sc13001,
+    data: &crate::player::gamedata::GameData,
+    now: u32,
+    amount: u32,
+) -> Result<(), ()> {
+    if amount == 0 {
+        return Ok(());
+    }
+    let (daily, _) = rules(Some(data));
+    let initial = snapshot.react_chapter.as_ref();
+    let state = doc.remaster_tickets.get_or_insert_with(|| Tickets {
+        count: initial.map_or(0, |info| info.count),
+        daily_tickets: daily,
+        claimed_day: if initial.is_some_and(|info| info.daily_count != 0) {
+            crate::meowfficer::economy::day(now, &doc.region)
+        } else {
+            u64::MAX
+        },
+    });
+    state.count = state.count.checked_sub(amount).ok_or(())?;
+    Ok(())
+}
+
+pub(crate) fn refund(
+    doc: &mut crate::player::document::PlayerDocument,
+    data: &crate::player::gamedata::GameData,
+    amount: u32,
+) {
+    if let Some(state) = doc.remaster_tickets.as_mut() {
+        state.count = state.count.saturating_add(amount).min(rules(Some(data)).1);
+    }
+}
+
 pub fn project(payload: &[u8], state: &Tickets, now: u32, region: &str) -> Option<Vec<u8>> {
     let mut message = Sc13001::decode(payload).ok()?;
     let info = message.react_chapter.get_or_insert(ReactchapterInfo {
@@ -146,5 +223,40 @@ mod tests {
         .unwrap();
         assert_eq!(message.react_chapter.unwrap().count, 300);
         assert!(claim(&mut state.clone(), 10, 20, 300));
+    }
+
+    #[test]
+    fn refunds_only_the_unfinished_sortie_tickets() {
+        let Ok(path) = std::env::var("SHOKAKU_TEST_GAMEDATA") else {
+            return;
+        };
+        let data = crate::player::gamedata::GameData::load(path).unwrap();
+        let mut doc = crate::player::document::PlayerDocument::default();
+        let packet = Sc13001 {
+            react_chapter: Some(ReactchapterInfo {
+                count: 10,
+                daily_count: 20,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let cost = campaign_cost(&data, 2100016);
+        assert_eq!(cost, 5);
+        spend(&mut doc, &packet, &data, 1_700_000_000, cost * 2).unwrap();
+        assert!(spend(&mut doc, &packet, &data, 1_700_000_000, cost).is_err());
+        refund(&mut doc, &data, cost);
+        let projected = project(
+            &packet.encode_to_vec(),
+            doc.remaster_tickets.as_ref().unwrap(),
+            1_700_000_000,
+            &doc.region,
+        )
+        .unwrap();
+        let projected = Sc13001::decode(projected.as_slice())
+            .unwrap()
+            .react_chapter
+            .unwrap();
+        assert_eq!(projected.count, 5);
+        assert_eq!(projected.daily_count, 20);
     }
 }

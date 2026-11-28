@@ -59,6 +59,66 @@ fn scenario_gold(score: u32, boss: bool) -> Vec<crate::proto::Dropinfo> {
     }]
 }
 
+fn scenario_ship_pool(data: &crate::player::gamedata::GameData, chapter: u32) -> Vec<u32> {
+    let Some(row) = data.chapter_templates.get(&chapter) else {
+        return Vec::new();
+    };
+    row.get("awards")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|award| u32::try_from(award.get(1)?.as_u64()?).ok())
+        .flat_map(|id| data.virtual_drop_pool(id))
+        .filter(|drop| drop.r#type == 4 && data.ship_template(drop.id).is_some())
+        .map(|drop| drop.id)
+        .collect()
+}
+
+fn grant_scenario_ship(
+    ctx: &crate::network::router::Ctx<'_>,
+    doc: &mut crate::player::document::PlayerDocument,
+    chapter: u32,
+    template_id: u32,
+) -> Option<crate::proto::Shipinfo> {
+    let data = ctx.gamedata?;
+    let id = crate::login::roster::Roster::new(ctx.snapshot?, ctx.grant, doc)
+        .owned_ids()
+        .iter()
+        .next_back()
+        .copied()
+        .unwrap_or(0)
+        .max(doc.retired_ships.iter().copied().max().unwrap_or(0))
+        .checked_add(1)?;
+    let group = data.ship_template(template_id)?.group_type;
+    use crate::ship::grant::{GrantConfig, Maximum, Retrofit, ShipMode};
+    let mut config = GrantConfig::default();
+    config.ships.mode = ShipMode::Groups;
+    config.ships.groups = vec![group];
+    config.level = Maximum::Value(1);
+    config.intimacy = Maximum::Value(0);
+    config.oath = false;
+    config.retrofit = Retrofit::None;
+    config.strength = Retrofit::None;
+    config.id_offset = id.saturating_sub(group);
+    config.create_time = ctx.clock.unix_seconds();
+    let mut ship = crate::ship::grant::build_one(data, &config, template_id)
+        .ok()?
+        .ships
+        .into_iter()
+        .find(|ship| ship.template_id == template_id)?;
+    ship.id = id;
+    let stored = doc.support_shop.get_or_insert_with(Default::default);
+    if stored.ships.len() >= 4096 || stored.ships.contains_key(&id) {
+        return None;
+    }
+    stored.ships.insert(id, ship.encode_to_vec());
+    doc.chapter_dropped_ships
+        .entry(chapter)
+        .or_default()
+        .insert(template_id);
+    Some(ship)
+}
+
 fn unlock_quick_stage(state: &mut BattlePacketState, system: u32, stage: u32, score: u32) {
     if matches!(system, SYSTEM_DAILY | SYSTEM_DAILY_SUBMARINE) && score >= 4 {
         state.quick_stages.insert(stage);
@@ -275,6 +335,7 @@ pub(crate) fn battle_finish_with_tasks(
     let mut mvp = 0;
     let mut daily_task = None;
     let mut event_update = None;
+    let mut dropped_ship = None;
     if let Some(state) = ctx.player_state {
         let outcome = state.write(Some(commander.0), |doc| {
             if request.system == 1 {
@@ -360,6 +421,7 @@ pub(crate) fn battle_finish_with_tasks(
                     request.data,
                     request.score.unwrap_or_default(),
                     &request.statistics,
+                    chapter_id.and_then(|id| config.chapter_templates.get(&id)),
                 );
                 if !valid {
                     return Err(());
@@ -377,6 +439,23 @@ pub(crate) fn battle_finish_with_tasks(
                 {
                     rewards.extend(points);
                     event_update = Some(info);
+                }
+                if boss
+                    && won
+                    && let Some(chapter) = chapter_id
+                {
+                    let pool = scenario_ship_pool(config, chapter);
+                    if !pool.is_empty() {
+                        let template = pool[daily_reward_seed() as usize % pool.len()];
+                        if let Some(ship) = grant_scenario_ship(ctx, doc, chapter, template) {
+                            rewards.push(crate::proto::Dropinfo {
+                                r#type: 4,
+                                id: template,
+                                number: 1,
+                            });
+                            dropped_ship = Some(ship);
+                        }
+                    }
                 }
                 drops = rewards;
             }
@@ -428,6 +507,7 @@ pub(crate) fn battle_finish_with_tasks(
                 ship_exps.clear();
                 mvp = 0;
                 event_update = None;
+                dropped_ship = None;
             }
         }
         daily_task = outcome.and_then(Result::ok).flatten();
@@ -444,6 +524,14 @@ pub(crate) fn battle_finish_with_tasks(
     });
     if let Some(activity_info) = event_update {
         reply = reply.with_push(11201, &crate::proto::Sc11201 { activity_info });
+    }
+    if let Some(ship) = dropped_ship {
+        reply = reply.with_push(
+            12042,
+            &crate::proto::Sc12042 {
+                ship_list: vec![ship],
+            },
+        );
     }
     Some(match daily_task {
         Some(task) => task.with_pushes(reply),

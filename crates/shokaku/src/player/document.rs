@@ -132,6 +132,18 @@ pub struct PlayerDocument {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[serde(deserialize_with = "crate::chapter::packets::deserialize_session")]
     pub chapter_session: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chapter_battle_update: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chapter_repairs: Option<(u64, u32)>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub chapter_auto_records: BTreeMap<u32, u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chapter_daily: Option<(u64, u32)>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub chapter_clear_days: BTreeMap<u32, u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub chapter_dropped_ships: BTreeMap<u32, BTreeSet<u32>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub chapter_progress: BTreeMap<u32, Vec<u8>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -703,6 +715,12 @@ impl Default for PlayerDocument {
             chapter_auto_ops: None,
             chapter_elite: None,
             chapter_session: None,
+            chapter_battle_update: Vec::new(),
+            chapter_repairs: None,
+            chapter_auto_records: BTreeMap::new(),
+            chapter_daily: None,
+            chapter_clear_days: BTreeMap::new(),
+            chapter_dropped_ships: BTreeMap::new(),
             chapter_progress: BTreeMap::new(),
             commission_cancellations: BTreeSet::new(),
             commission_runs: BTreeMap::new(),

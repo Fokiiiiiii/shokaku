@@ -40,6 +40,10 @@ pub struct TechnologyResearchState {
     #[serde(default)]
     pub catchup_target: u32,
     #[serde(default)]
+    pub catchup_selected: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub catchup_counts: BTreeMap<u32, BTreeMap<u32, u32>>,
+    #[serde(default)]
     pub blueprint_id: u32,
     #[serde(default)]
     pub blueprint_started_at: u32,

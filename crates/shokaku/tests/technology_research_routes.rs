@@ -42,7 +42,18 @@ fn completed_research_is_claimed_once_and_saves_reward() {
         .to_string(),
     )
     .unwrap();
-    let (server, unauth, mut auth) = common::launch(&path, &state_path, None);
+    let data = common::gamedata_dir();
+    std::fs::write(
+        data.join("technology_data_template.json"),
+        r#"{"1":{"time":21600,"drop_client":[[2,42001,1],[2,59001,1]]}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        data.join("item_data_statistics.json"),
+        r#"{"42001":{"name":"Blueprint","type":12}}"#,
+    )
+    .unwrap();
+    let (server, unauth, mut auth) = common::launch(&path, &state_path, Some(&data));
     drop(unauth);
     common::login(&mut auth);
 
@@ -59,18 +70,49 @@ fn completed_research_is_claimed_once_and_saves_reward() {
     let claimed =
         Sc63004::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice()).unwrap();
     assert_eq!(claimed.result, 0);
-    assert_eq!(claimed.common_list.len(), 1);
-    assert_eq!(claimed.common_list[0].number, 1_000);
+    assert!(
+        claimed
+            .common_list
+            .iter()
+            .any(|drop| drop.r#type == 1 && drop.id == 1 && drop.number == 600)
+    );
+    assert!(
+        claimed
+            .common_list
+            .iter()
+            .any(|drop| drop.r#type == 2 && drop.id == 42001 && drop.number == 3)
+    );
     assert_eq!(claimed.refresh_list[0].technologys.len(), 5);
+
+    common::send(
+        &mut auth,
+        63003,
+        6,
+        &Cs63003 {
+            tech_id: 1,
+            refresh_id: 2,
+        }
+        .encode_to_vec(),
+    );
+    let duplicate =
+        Sc63004::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice()).unwrap();
+    assert_ne!(duplicate.result, 0);
+    assert!(duplicate.common_list.is_empty());
 
     let stored: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
     assert_eq!(stored["technology_research"]["tech_id"], 0);
-    assert_eq!(stored["inventory"]["deltas"][0]["id"], 1);
-    assert_eq!(stored["inventory"]["deltas"][0]["amount"], 1_000);
+    assert!(
+        stored["inventory"]["deltas"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == 1 && row["amount"] == 600)
+    );
     drop((server, auth));
     std::fs::remove_file(state_path).unwrap();
     std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir_all(data).unwrap();
 }
 
 #[test]

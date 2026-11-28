@@ -33,11 +33,24 @@ impl Packet for RemasterInfo {
 }
 
 pub fn chapter_drop_ships(
-    _ctx: &crate::network::router::Ctx<'_>,
-    _commander: Commander,
-    _request: Cs13109,
+    ctx: &crate::network::router::Ctx<'_>,
+    commander: Commander,
+    request: Cs13109,
 ) -> Option<Sc13110> {
-    Some(Sc13110::default())
+    let drop_ship_list = ctx
+        .player_state
+        .and_then(|state| {
+            state.read(Some(commander.0), |doc| {
+                doc.chapter_dropped_ships
+                    .get(&request.id)
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .collect()
+            })
+        })
+        .unwrap_or_default();
+    Some(Sc13110 { drop_ship_list })
 }
 
 pub fn escort_info(
@@ -57,11 +70,23 @@ pub fn remaster_activation(
 }
 
 pub fn remaster_info(
-    _ctx: &crate::network::router::Ctx<'_>,
-    _commander: Commander,
+    ctx: &crate::network::router::Ctx<'_>,
+    commander: Commander,
     _request: Cs13505,
 ) -> Option<Sc13506> {
-    Some(Sc13506::default())
+    let remap_count_list = ctx
+        .gamedata
+        .zip(ctx.player_state)
+        .and_then(|(data, state)| {
+            state.read(Some(commander.0), |doc| {
+                doc.remaster_awards
+                    .as_ref()
+                    .map(|state| super::remaster_award::progress(data, state))
+                    .unwrap_or_default()
+            })
+        })
+        .unwrap_or_default();
+    Some(Sc13506 { remap_count_list })
 }
 
 #[cfg(test)]

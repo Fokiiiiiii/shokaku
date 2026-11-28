@@ -1,10 +1,11 @@
 use crate::{
     fleet::technology_start::TechnologyResearchState,
+    inventory::ledger::{Drop, DropKind, Inventory, Ledger},
     network::router::{Commander, Ctx},
     packet::Packet,
     proto::{
         Cs63003, Cs63005, Cs63007, Cs63009, Dropinfo, Sc63004, Sc63006, Sc63008, Sc63010,
-        Technologyinfo, Technologyrefresh,
+        Technologydrop, Technologyinfo, Technologyrefresh,
     },
 };
 
@@ -13,7 +14,6 @@ const RESEARCH_POOL_ID: u32 = 2;
 const REFRESH_TYPE: u32 = 1;
 const SERVER_DAY_OFFSET_SECONDS: u32 = 8 * 60 * 60;
 const MAX_FOCUS: u32 = 9;
-const FINISH_REWARD_COINS: u32 = 1_000;
 const OFFER_CANDIDATES: [u32; 15] = [1, 2, 3, 4, 11, 12, 13, 14, 15, 16, 17, 18, 21, 22, 23];
 
 pub struct FinishResearch;
@@ -81,6 +81,165 @@ pub(crate) fn refresh_list(state: &TechnologyResearchState) -> Vec<Technologyref
     }]
 }
 
+fn uint(value: &serde_json::Value) -> Option<u32> {
+    u32::try_from(value.as_u64()?).ok()
+}
+
+pub(crate) fn catchup_bucket(
+    data: &crate::player::gamedata::GameData,
+    version: u32,
+    target: u32,
+) -> Option<(u32, u32)> {
+    let row = data.world_config("technology_catchup_template", version)?;
+    let contains = |name| {
+        row.get(name)
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|values| values.iter().any(|value| uint(value) == Some(target)))
+    };
+    if !contains("char_choice") {
+        return None;
+    }
+    if contains("ur_char") {
+        Some((target, uint(row.get("obtain_max_per_ur")?)?))
+    } else {
+        Some((0, uint(row.get("obtain_max")?)?))
+    }
+}
+
+pub(crate) fn seed_catchup(
+    state: &mut TechnologyResearchState,
+    snapshot: Option<&crate::login::snapshot::Snapshot>,
+) {
+    if state.catchup_selected {
+        return;
+    }
+    if let Some(base) = snapshot.and_then(|snapshot| {
+        use prost::Message;
+        crate::proto::Sc63000::decode(snapshot.payload(63000)?).ok()
+    }) {
+        if state.catchup_version == 0 {
+            state.catchup_version = base.catchup.version;
+            state.catchup_target = base.catchup.target;
+        }
+        for version in base.catchup.pursuings {
+            let counts = state.catchup_counts.entry(version.version).or_default();
+            counts.entry(0).or_insert(version.number);
+            for group in version.dr_numbers {
+                counts.entry(group.id).or_insert(group.number);
+            }
+        }
+    }
+    state.catchup_selected = true;
+}
+
+pub(crate) fn settle_rewards(
+    state: &mut TechnologyResearchState,
+    data: &crate::player::gamedata::GameData,
+    inventory: &Inventory,
+    ledger: &mut Ledger,
+    id: u32,
+    seed: u32,
+) -> Result<Technologydrop, ()> {
+    let project = data
+        .world_config("technology_data_template", id)
+        .ok_or(())?;
+    let time = project.get("time").and_then(uint).unwrap_or(0);
+    let mut reply = Technologydrop::default();
+    let mut random = seed ^ id.wrapping_mul(0x9e37_79b9);
+    let mut pick = |len: usize| {
+        random = random.wrapping_mul(1664525).wrapping_add(1013904223);
+        random as usize % len
+    };
+    for row in project
+        .get("drop_client")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some(kind) = row.get(0).and_then(uint) else {
+            continue;
+        };
+        let Some(item) = row.get(1).and_then(uint) else {
+            continue;
+        };
+        let quantity = row.get(2).and_then(uint).unwrap_or(1);
+        if item == 59001 {
+            reply.common_list.push(Dropinfo {
+                r#type: 1,
+                id: 1,
+                number: (time / 3600).max(1) * 100,
+            });
+            continue;
+        }
+        let mut pool = if kind == 2 {
+            data.virtual_drop_pool(item)
+        } else {
+            Vec::new()
+        };
+        if item == 52004 && pool.is_empty() {
+            pool = data
+                .items()
+                .filter(|item| item.r#type == Some(9) && item.rarity == Some(3))
+                .map(|item| Dropinfo {
+                    r#type: 2,
+                    id: item.id,
+                    number: 1,
+                })
+                .collect();
+        }
+        if pool.is_empty() && (kind == 1 || (kind == 2 && data.item(item).is_some())) {
+            pool.push(Dropinfo {
+                r#type: kind,
+                id: item,
+                number: 1,
+            });
+        }
+        if !pool.is_empty() {
+            let mut drop = pool[pick(pool.len())].clone();
+            let units = match data.item(drop.id).and_then(|item| item.r#type) {
+                Some(12) => (time / 7200).max(1),
+                Some(9) => (time / 14400).max(1),
+                _ => 1,
+            };
+            drop.number = drop.number.saturating_mul(quantity).saturating_mul(units);
+            if matches!(drop.r#type, 1 | 2) && drop.number > 0 {
+                reply.common_list.push(drop);
+            }
+        }
+    }
+    if let Some((group, cap)) = catchup_bucket(data, state.catchup_version, state.catchup_target)
+        && let Some(item) = data.blueprint_strengthen_item(state.catchup_target)
+    {
+        let count = state
+            .catchup_counts
+            .entry(state.catchup_version)
+            .or_default()
+            .entry(group)
+            .or_default();
+        let gained = (time / 7200).max(1).min(cap.saturating_sub(*count));
+        if gained != 0 {
+            *count += gained;
+            reply.catchup_list.push(Dropinfo {
+                r#type: 2,
+                id: item,
+                number: gained,
+            });
+        }
+    }
+    let drops: Vec<_> = reply
+        .common_list
+        .iter()
+        .chain(&reply.catchup_list)
+        .map(|drop| Drop {
+            kind: DropKind::from_lua(drop.r#type),
+            id: drop.id,
+            count: u64::from(drop.number),
+        })
+        .collect();
+    *ledger = inventory.grant(ledger, &drops).map_err(|_| ())?;
+    Ok(reply)
+}
+
 pub fn finish(ctx: &Ctx<'_>, commander: Commander, req: Cs63003) -> Option<Sc63004> {
     let now = ctx.clock.unix_seconds();
     let snapshot = ctx.snapshot?;
@@ -95,37 +254,31 @@ pub fn finish(ctx: &Ctx<'_>, commander: Commander, req: Cs63003) -> Option<Sc630
         {
             return Err(());
         }
-        let inventory =
-            crate::inventory::ledger::Inventory::from_login(resources, items).ok_or(())?;
+        let inventory = Inventory::from_login(resources, items).ok_or(())?;
         let ledger = doc.inventory.get_or_insert_with(Default::default);
-        *ledger = inventory
-            .grant(
-                ledger,
-                &[crate::inventory::ledger::Drop {
-                    kind: crate::inventory::ledger::DropKind::Resource,
-                    id: 1,
-                    count: u64::from(FINISH_REWARD_COINS),
-                }],
-            )
-            .map_err(|_| ())?;
+        seed_catchup(state, Some(snapshot));
+        let drops = settle_rewards(
+            state,
+            ctx.gamedata.ok_or(())?,
+            &inventory,
+            ledger,
+            req.tech_id,
+            now,
+        )?;
         state.tech_id = 0;
         state.refresh_id = 0;
         state.finish_time = 0;
         next_offers(state, now);
-        Ok(refresh_list(state))
+        Ok((refresh_list(state), drops))
     })?;
     Some(match result {
-        Ok(refresh_list) => Sc63004 {
+        Ok((refresh_list, drops)) => Sc63004 {
             result: 0,
-            common_list: vec![Dropinfo {
-                r#type: 1,
-                id: 1,
-                number: FINISH_REWARD_COINS,
-            }],
+            common_list: drops.common_list,
             refresh_list,
-            drop_list: Vec::new(),
-            catchup_list: Vec::new(),
-            catchupact_list: Vec::new(),
+            drop_list: drops.drop_list,
+            catchup_list: drops.catchup_list,
+            catchupact_list: drops.catchupact_list,
         },
         Err(_) => Sc63004 {
             result: INVALID,
@@ -214,5 +367,43 @@ mod tests {
         assert!(first.iter().all(|id| OFFER_CANDIDATES.contains(id)));
         assert!(second.iter().all(|id| OFFER_CANDIDATES.contains(id)));
         assert_eq!(refresh_list(&state)[0].target, 0);
+    }
+
+    #[test]
+    fn projects_grant_configured_rewards_and_cap_catchup_blueprints() {
+        let Ok(path) = std::env::var("SHOKAKU_TEST_GAMEDATA") else {
+            return;
+        };
+        let data = crate::player::gamedata::GameData::load(path).unwrap();
+        let inventory = Inventory::default();
+        let mut ledger = Ledger::default();
+        let mut state = TechnologyResearchState {
+            catchup_target: 29901,
+            catchup_version: 1,
+            catchup_counts: std::collections::BTreeMap::from([(
+                1,
+                std::collections::BTreeMap::from([(0, 299)]),
+            )]),
+            ..Default::default()
+        };
+        let first = settle_rewards(&mut state, &data, &inventory, &mut ledger, 1, 5).unwrap();
+        assert!(
+            first
+                .common_list
+                .iter()
+                .any(|drop| drop.r#type == 1 && drop.number == 600)
+        );
+        assert!(
+            first
+                .common_list
+                .iter()
+                .any(|drop| (42001..=42006).contains(&drop.id))
+        );
+        assert_eq!(first.catchup_list[0].number, 1);
+        let second = settle_rewards(&mut state, &data, &inventory, &mut ledger, 11, 5).unwrap();
+        assert!(second.common_list.iter().all(|drop| drop.r#type != 1));
+        assert!(second.catchup_list.is_empty());
+        let packet = super::super::technology_queue_blueprint::catchup_projection(&state);
+        assert_eq!(packet.pursuings[0].number, 300);
     }
 }

@@ -1,11 +1,12 @@
 use crate::{
-    fleet::technology_research::{next_offers, refresh_list},
-    inventory::ledger::{Drop, DropKind, Inventory},
+    fleet::technology_research::{
+        catchup_bucket, next_offers, refresh_list, seed_catchup, settle_rewards,
+    },
+    inventory::ledger::Inventory,
     network::router::{Commander, Ctx},
     packet::Packet,
     proto::{
-        Cs63011, Cs63013, Cs63015, Cs63200, Dropinfo, Sc63012, Sc63014, Sc63016, Sc63201,
-        Technologydrop, Technologyinfo,
+        Cs63011, Cs63013, Cs63015, Cs63200, Sc63012, Sc63014, Sc63016, Sc63201, Technologyinfo,
     },
 };
 use prost::Message;
@@ -15,7 +16,6 @@ const INVALID: u32 = 1;
 const RESEARCH_POOL_ID: u32 = 2;
 const QUEUE_LIMIT: usize = 5;
 const BLUEPRINT_COLD_TIME_SECONDS: u32 = 86_400;
-const QUEUE_REWARD_ITEM_ID: u32 = 52_001;
 
 pub struct SelectCatchupTarget;
 impl Packet for SelectCatchupTarget {
@@ -57,20 +57,24 @@ pub struct ResearchQueueEntry {
 }
 
 pub fn select_catchup_target(ctx: &Ctx<'_>, commander: Commander, req: Cs63011) -> Option<Sc63012> {
-    let valid = req.target == 0
-        || (1..=7).contains(&req.version)
-            && ctx
-                .gamedata
-                .and_then(|data| data.ship_group(req.target))
-                .is_some_and(|_| {
-                    ctx.gamedata
-                        .is_some_and(|data| data.is_blueprint(req.target))
-                });
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
-        if !valid {
-            return Err(());
-        }
         let state = doc.technology_research.get_or_insert_with(Default::default);
+        seed_catchup(state, ctx.snapshot);
+        if req.target != 0 {
+            let data = ctx.gamedata.ok_or(())?;
+            let (group, cap) = catchup_bucket(data, req.version, req.target).ok_or(())?;
+            if data.blueprint_strengthen_item(req.target).is_none()
+                || state
+                    .catchup_counts
+                    .get(&req.version)
+                    .and_then(|counts| counts.get(&group))
+                    .copied()
+                    .unwrap_or(0)
+                    >= cap
+            {
+                return Err(());
+            }
+        }
         state.catchup_version = if req.target == 0 { 0 } else { req.version };
         state.catchup_target = req.target;
         Ok(())
@@ -135,36 +139,18 @@ pub fn finish_research_queue(
         }
         let inventory = Inventory::from_login(resources, items).ok_or(())?;
         let ledger = doc.inventory.get_or_insert_with(Default::default);
-        *ledger = inventory
-            .grant(
-                ledger,
-                &[Drop {
-                    kind: DropKind::Item,
-                    id: QUEUE_REWARD_ITEM_ID,
-                    count: ready as u64,
-                }],
-            )
-            .map_err(|_| ())?;
         let completed: Vec<_> = state.queue.drain(..ready).collect();
-        Ok(completed)
+        seed_catchup(state, Some(snapshot));
+        let data = ctx.gamedata.ok_or(())?;
+        completed
+            .into_iter()
+            .map(|entry| {
+                settle_rewards(state, data, &inventory, ledger, entry.id, entry.finish_time)
+            })
+            .collect::<Result<Vec<_>, _>>()
     })?;
     Some(match result {
-        Ok(completed) => Sc63016 {
-            result: 0,
-            drops: completed
-                .into_iter()
-                .map(|_| Technologydrop {
-                    common_list: Vec::new(),
-                    drop_list: vec![Dropinfo {
-                        r#type: 2,
-                        id: QUEUE_REWARD_ITEM_ID,
-                        number: 1,
-                    }],
-                    catchup_list: Vec::new(),
-                    catchupact_list: Vec::new(),
-                })
-                .collect(),
-        },
+        Ok(drops) => Sc63016 { result: 0, drops },
         Err(_) => Sc63016 {
             result: INVALID,
             drops: Vec::new(),
@@ -232,7 +218,19 @@ pub fn catchup_projection(
     crate::proto::Technologycatchup {
         version: state.catchup_version,
         target: state.catchup_target,
-        pursuings: Vec::new(),
+        pursuings: state
+            .catchup_counts
+            .iter()
+            .map(|(&version, counts)| crate::proto::Techpursuing {
+                version,
+                number: counts.get(&0).copied().unwrap_or(0),
+                dr_numbers: counts
+                    .iter()
+                    .filter(|&(&id, _)| id != 0)
+                    .map(|(&id, &number)| crate::proto::DrNumber { id, number })
+                    .collect(),
+            })
+            .collect(),
     }
 }
 

@@ -2,12 +2,12 @@ use crate::{
     network::router::Reply,
     network::router::{Commander, Ctx},
     packet::Packet,
-    proto::{Cs13507, Dropinfo, Sc12042, Sc13508},
+    proto::{Cs13507, Dropinfo, Remapcount, Sc12042, Sc13508},
 };
 use prost::Message;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const INVALID: u32 = 1;
 const MAX_RECEIVED: usize = 4096;
@@ -25,6 +25,8 @@ impl Packet for Receive {
 pub struct AwardState {
     #[serde(default, deserialize_with = "deserialize_received")]
     received: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    clears: BTreeMap<String, u32>,
 }
 
 fn deserialize_received<'de, D>(deserializer: D) -> Result<BTreeSet<String>, D::Error>
@@ -46,43 +48,88 @@ fn number(value: &Value) -> Option<u32> {
     u32::try_from(value.as_u64()?).ok()
 }
 
-fn entries(value: &Value) -> Option<Vec<&Value>> {
-    value.as_array().map(|values| values.iter().collect())
+fn entries(
+    data: &crate::player::gamedata::GameData,
+) -> impl Iterator<Item = (u32, u32, u32, u32, Dropinfo)> + '_ {
+    data.world_table("re_map_template")
+        .into_iter()
+        .flat_map(|rows| rows.values())
+        .flat_map(|row| {
+            let act = row.get("activity_id").and_then(number).unwrap_or(0);
+            row.get("drop_gain")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .enumerate()
+                .filter_map(move |(index, gain)| {
+                    let kind = number(gain.get(1)?)?;
+                    let id = number(gain.get(2)?)?;
+                    let max = number(gain.get(3)?)?;
+                    (kind != 0 && id != 0 && max != 0).then_some((
+                        act,
+                        number(gain.get(0)?)?,
+                        index as u32 + 1,
+                        max,
+                        Dropinfo {
+                            r#type: kind,
+                            id,
+                            number: 1,
+                        },
+                    ))
+                })
+        })
 }
 
-fn award(ctx: &Ctx<'_>, request: &Cs13507) -> Option<Dropinfo> {
-    let rows = ctx.gamedata?.world_table("re_map_template")?;
-    for row in rows.values() {
-        let act = row.get("activity_id").and_then(number).unwrap_or(0);
-        if act != request.act_id {
-            continue;
-        }
-        let config_data = entries(row.get("config_data")?)?;
-        if !config_data
-            .iter()
-            .any(|id| number(id) == Some(request.chapter_id))
-        {
-            continue;
-        }
-        let gains = entries(row.get("drop_gain")?)?;
-        let gain = gains.get(request.pos.checked_sub(1)? as usize)?;
-        let values = entries(gain)?;
-        let kind = number(*values.get(1)?)?;
-        let id = number(*values.get(2)?)?;
-        if kind == 0 || id == 0 {
-            return None;
-        }
-        return Some(Dropinfo {
-            r#type: kind,
-            id,
-            number: 1,
-        });
+pub(crate) fn record_clear(
+    doc: &mut crate::player::document::PlayerDocument,
+    data: &crate::player::gamedata::GameData,
+    act: u32,
+    chapter: u32,
+    count: u32,
+) {
+    if let Some(max) = entries(data)
+        .filter(|r| (r.0, r.1) == (act, chapter))
+        .map(|r| r.3)
+        .max()
+    {
+        let state = doc.remaster_awards.get_or_insert_with(Default::default);
+        let saved = state.clears.entry(key(act, chapter, 0)).or_default();
+        *saved = saved.saturating_add(count).min(max);
     }
-    None
+}
+
+pub(crate) fn progress(
+    data: &crate::player::gamedata::GameData,
+    state: &AwardState,
+) -> Vec<Remapcount> {
+    entries(data)
+        .filter_map(|(act_id, chapter_id, pos, max, _)| {
+            let flag = u32::from(state.received.contains(&key(act_id, chapter_id, pos)));
+            let count = if flag != 0 {
+                max
+            } else {
+                state
+                    .clears
+                    .get(&key(act_id, chapter_id, 0))
+                    .copied()
+                    .unwrap_or(0)
+                    .min(max)
+            };
+            (count != 0 || flag != 0).then_some(Remapcount {
+                chapter_id,
+                pos,
+                count,
+                flag,
+                act_id,
+            })
+        })
+        .collect()
 }
 
 pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs13507) -> Option<Reply<Sc13508>> {
-    let Some(drop) = award(ctx, &request) else {
+    let Some((_, _, _, max, drop)) = ctx.gamedata.and_then(|data| {
+        entries(data).find(|r| (r.0, r.1, r.2) == (request.act_id, request.chapter_id, request.pos))
+    }) else {
         return Some(
             Sc13508 {
                 result: INVALID,
@@ -155,7 +202,15 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs13507) -> Option<Re
     let result = state.write(Some(commander.0), |doc| {
         let state = doc.remaster_awards.get_or_insert_with(AwardState::default);
         let key = key(request.act_id, request.chapter_id, request.pos);
-        if state.received.contains(&key) || state.received.len() >= MAX_RECEIVED {
+        if state.received.contains(&key)
+            || state.received.len() >= MAX_RECEIVED
+            || state
+                .clears
+                .get(&self::key(request.act_id, request.chapter_id, 0))
+                .copied()
+                .unwrap_or(0)
+                < max
+        {
             return Err(());
         }
         match drop.r#type {
@@ -224,5 +279,26 @@ mod tests {
         let restored: AwardState =
             serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
         assert_eq!(restored.received, state.received);
+    }
+
+    #[test]
+    fn clear_count_and_claimed_status_survive_reload() {
+        let Ok(path) = std::env::var("SHOKAKU_TEST_GAMEDATA") else {
+            return;
+        };
+        let data = crate::player::gamedata::GameData::load(path).unwrap();
+        let mut doc = crate::player::document::PlayerDocument::default();
+        record_clear(&mut doc, &data, 0, 2100016, 2);
+        let state = doc.remaster_awards.as_mut().unwrap();
+        let pending = progress(&data, state);
+        assert_eq!((pending[0].count, pending[0].flag), (2, 0));
+        state.received.insert(key(0, 2100016, 1));
+        let restored: AwardState =
+            serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+        let rows = progress(&data, &restored);
+        assert_eq!(
+            (rows[0].count, rows[0].flag, rows[0].chapter_id),
+            (60, 1, 2100016)
+        );
     }
 }
