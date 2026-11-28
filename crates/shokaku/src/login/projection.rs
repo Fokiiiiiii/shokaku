@@ -676,10 +676,13 @@ pub fn project_with_data(
         {
             payload = crate::fleet::formation::snapshot_payload(&payload, groups)?;
         }
-        if original.packet_id == 28000
-            && let Some(dorm3d) = &doc.dorm3d
-        {
-            payload = crate::dorm3d::overview::project(&payload, dorm3d)?;
+        if original.packet_id == 28000 {
+            payload = crate::dorm3d::overview::project(
+                &payload,
+                doc.dorm3d.as_ref().unwrap_or(&Default::default()),
+                now,
+                snapshot.region,
+            )?;
         }
         if original.packet_id == 11003
             && let Some(dorm3d) = &doc.dorm3d
@@ -769,10 +772,18 @@ pub fn project_with_data(
             }
             payload = state.encode_to_vec();
         }
-        if original.packet_id == 20001
-            && let Some(dorm3d) = &doc.dorm3d
-        {
-            payload = crate::dorm3d::overview::project_tasks(&payload, dorm3d)?;
+        if original.packet_id == 20001 {
+            let dorm_task_id = data
+                .and_then(crate::dorm3d::weekly::config)
+                .map(|(id, _, _)| id);
+            payload = crate::dorm3d::weekly::project(
+                &payload,
+                &original.payload,
+                doc.dorm3d.as_ref(),
+                dorm_task_id,
+                now,
+                snapshot.region,
+            )?;
         }
         if original.packet_id == 11003 {
             if let Some(level) = doc.gm.as_ref().and_then(|gm| gm.commander_level) {

@@ -86,7 +86,7 @@ pub(crate) fn owned_ship(ctx: &Ctx<'_>, state: &Dorm3dState, group: u32) -> Opti
             })
     })
 }
-fn owned_room(ctx: &Ctx<'_>, state: &Dorm3dState, id: u32) -> Option<ApartmentRoom> {
+pub(crate) fn owned_room(ctx: &Ctx<'_>, state: &Dorm3dState, id: u32) -> Option<ApartmentRoom> {
     decode(state.rooms.get(&id)).or_else(|| {
         ctx.snapshot
             .and_then(|snapshot| snapshot.frame(28000))
@@ -145,20 +145,9 @@ pub(crate) fn apply_favor(
     } else {
         0
     };
-    let day = now.saturating_add(8 * 60 * 60) / 86_400;
-    if state.daily_vigor_day == 0 {
-        state.daily_vigor_day = day;
-        state.daily_vigor_used = ctx
-            .snapshot
-            .and_then(|snapshot| snapshot.frame(28000))
-            .and_then(|frame| Sc28000::decode(frame.payload.as_slice()).ok())
-            .map(|snapshot| snapshot.daily_vigor_max)
-            .unwrap_or_default();
-    }
-    if state.daily_vigor_day != day {
-        state.daily_vigor_day = day;
-        state.daily_vigor_used = 0;
-    }
+    let region = super::weekly::region(ctx);
+    state.daily_vigor_used = super::weekly::vigor_used(state, now, region);
+    state.vigor_week = super::weekly::week(now, region);
     let cap = ctx
         .gamedata
         .and_then(|g| g.dorm3d_setting("daily_vigor_max"))
@@ -201,7 +190,7 @@ fn update_ins(ins: &mut BTreeMap<u32, ApartmentIns>, state: &Dorm3dState) {
     );
 }
 
-pub fn room_unlock(ctx: &Ctx<'_>, commander: Commander, req: Cs28001) -> Option<Sc28002> {
+pub fn room_unlock(ctx: &Ctx<'_>, commander: Commander, req: Cs28001) -> Option<Reply<Sc28002>> {
     let baseline = ctx
         .snapshot
         .and_then(|snapshot| snapshot.frame(28000))
@@ -224,7 +213,7 @@ pub fn room_unlock(ctx: &Ctx<'_>, commander: Commander, req: Cs28001) -> Option<
                     .cloned()
             }) {
                 update_ins(&mut ins, &state);
-                return Ok((room, ins.into_values().collect()));
+                return Ok((room, ins.into_values().collect(), vec![]));
             }
             let row = table(ctx, "rooms", req.room_id).ok_or(StoreError::Rejected(()))?;
             let costs = costs(row, "unlock_item").ok_or(StoreError::Rejected(()))?;
@@ -239,6 +228,7 @@ pub fn room_unlock(ctx: &Ctx<'_>, commander: Commander, req: Cs28001) -> Option<
                 id: req.room_id,
                 ..Default::default()
             };
+            let mut groups_to_check = Vec::new();
             if number(row, "type") == Some(2)
                 && let Some(groups) = row.get("character").and_then(list)
             {
@@ -247,6 +237,7 @@ pub fn room_unlock(ctx: &Ctx<'_>, commander: Commander, req: Cs28001) -> Option<
                     .filter_map(Value::as_u64)
                     .filter_map(|v| u32::try_from(v).ok())
                 {
+                    groups_to_check.push(group);
                     if owned_ship(ctx, &state, group).is_none()
                         && let std::collections::btree_map::Entry::Vacant(entry) =
                             state.ships.entry(group)
@@ -283,68 +274,56 @@ pub fn room_unlock(ctx: &Ctx<'_>, commander: Commander, req: Cs28001) -> Option<
                 }
             }
             state.rooms.insert(req.room_id, room.encode_to_vec());
+            update_ins(&mut ins, &state);
+            let unlocked = groups_to_check
+                .into_iter()
+                .flat_map(|group| super::events::unlock(ctx, &mut state, group, None))
+                .collect();
             if !crate::dorm3d::overview::valid_state(&state) {
                 return Err(StoreError::Rejected(()));
             }
-            update_ins(&mut ins, &state);
             doc.dorm3d = Some(state);
             doc.inventory = Some(next);
-            Ok((room, ins.into_values().collect()))
+            Ok((room, ins.into_values().collect(), unlocked))
         })
     });
-    let (result, room, ins) = match result {
-        Some(Ok((room, ins))) => (0, room, ins),
-        _ => (1, ApartmentRoom::default(), Vec::new()),
+    let (result, room, ins, unlocked) = match result {
+        Some(Ok((room, ins, unlocked))) => (0, room, ins, unlocked),
+        _ => (1, ApartmentRoom::default(), Vec::new(), Vec::new()),
     };
-    Some(Sc28002 { result, room, ins })
+    Some(super::events::with_unlocks(
+        Sc28002 { result, room, ins },
+        unlocked,
+    ))
 }
 
-fn advance_weekly_task(ctx: &Ctx<'_>, state: &mut Dorm3dState, now: u32) -> Option<TaskProgress> {
-    let data = ctx.gamedata?;
-    let task_id = data.dorm3d_setting("drom3d_weekly_task")?;
-    let task = data
-        .dorm3d("task_data_template", task_id)
-        .or_else(|| data.tasks.get(&task_id))?;
-    if number(task, "sub_type") != Some(500) {
-        return None;
-    }
-    let target = number(task, "target_num")?;
-    let info = ctx
-        .snapshot
-        .and_then(|snapshot| snapshot.frame(20001))
-        .and_then(|frame| Sc20001::decode(frame.payload.as_slice()).ok())?
-        .info
-        .into_iter()
-        .find(|info| info.id == task_id && info.submit_time == 0)?;
-    let now = now.saturating_add(8 * 60 * 60);
-    let day = now / 86_400;
-    let week = now.saturating_add(3 * 86_400) / 604_800;
-    let mut progress = state
-        .weekly_task
-        .as_ref()
-        .filter(|stored| stored.id == task_id && stored.week == week)
-        .map(|stored| stored.progress)
-        .unwrap_or(info.progress);
-    let last_day = state
-        .weekly_task
-        .as_ref()
-        .filter(|stored| stored.id == task_id && stored.week == week)
-        .map(|stored| stored.last_day)
-        .unwrap_or(0);
-    if progress >= target || day == last_day {
-        return None;
-    }
-    progress = progress.saturating_add(1).min(target);
-    state.weekly_task = Some(crate::player::document::Dorm3dWeeklyTask {
-        id: task_id,
-        progress,
-        last_day: day,
-        week,
-    });
-    Some(TaskProgress {
-        id: task_id,
-        progress,
-    })
+pub(crate) fn gift_count(ctx: &Ctx<'_>, state: &Dorm3dState, id: u32) -> [u32; 2] {
+    state
+        .gifts
+        .get(&id)
+        .copied()
+        .or_else(|| {
+            Sc28000::decode(ctx.snapshot?.payload(28000)?)
+                .ok()?
+                .gifts
+                .into_iter()
+                .find(|gift| gift.gift_id == id)
+                .map(|gift| [gift.number, gift.used_number])
+        })
+        .unwrap_or_default()
+}
+
+pub(crate) fn grant_gift(
+    ctx: &Ctx<'_>,
+    state: &mut Dorm3dState,
+    id: u32,
+    count: u32,
+) -> Option<()> {
+    let [available, used] = gift_count(ctx, state, id);
+    state
+        .gifts
+        .insert(id, [available.checked_add(count)?, used]);
+    Some(())
 }
 
 pub fn trigger_favor(ctx: &Ctx<'_>, commander: Commander, req: Cs28003) -> Option<Reply<Sc28004>> {
@@ -362,7 +341,7 @@ pub fn trigger_favor(ctx: &Ctx<'_>, commander: Commander, req: Cs28003) -> Optio
             FavorMode::Trigger,
         )?;
         state.ships.insert(req.ship_group, ship.encode_to_vec());
-        let task_progress = advance_weekly_task(ctx, &mut state, ctx.clock.unix_seconds());
+        let task_progress = super::weekly::advance(ctx, &mut state);
         doc.dorm3d = Some(state);
         Ok::<_, ()>(task_progress)
     })?;
@@ -381,7 +360,7 @@ pub fn trigger_favor(ctx: &Ctx<'_>, commander: Commander, req: Cs28003) -> Optio
     Some(reply)
 }
 
-pub fn level_up(ctx: &Ctx<'_>, commander: Commander, req: Cs28005) -> Option<Sc28006> {
+pub fn level_up(ctx: &Ctx<'_>, commander: Commander, req: Cs28005) -> Option<Reply<Sc28006>> {
     let mut drop_list = Vec::new();
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let mut state = doc.dorm3d.clone().unwrap_or_default();
@@ -404,6 +383,7 @@ pub fn level_up(ctx: &Ctx<'_>, commander: Commander, req: Cs28005) -> Option<Sc2
             return Err(StoreError::Rejected(()));
         }
         let mut drops = Vec::new();
+        let mut icon_frames = BTreeSet::new();
         for value in row
             .get("levelup_item")
             .and_then(list)
@@ -453,27 +433,10 @@ pub fn level_up(ctx: &Ctx<'_>, commander: Commander, req: Cs28005) -> Option<Sc2
                     }
                     state.rooms.insert(room_id, room.encode_to_vec());
                 }
-                27 => {
-                    let current = state
-                        .gifts
-                        .get(&id)
-                        .copied()
-                        .or_else(|| {
-                            ctx.snapshot
-                                .and_then(|s| s.frame(28000))
-                                .and_then(|f| Sc28000::decode(f.payload.as_slice()).ok())
-                                .and_then(|s| {
-                                    s.gifts
-                                        .into_iter()
-                                        .find(|x| x.gift_id == id)
-                                        .map(|x| [x.number, x.used_number])
-                                })
-                        })
-                        .unwrap_or([0, 0]);
-                    state
-                        .gifts
-                        .insert(id, [current[0].saturating_add(count), current[1]]);
+                14 => {
+                    icon_frames.insert(id);
                 }
+                27 => grant_gift(ctx, &mut state, id, count).ok_or(StoreError::Rejected(()))?,
                 29 => {
                     state.livingarea_covers.insert(id);
                 }
@@ -503,13 +466,24 @@ pub fn level_up(ctx: &Ctx<'_>, commander: Commander, req: Cs28005) -> Option<Sc2
         ship.favor_exp -= threshold;
         ship.favor_lv += 1;
         state.ships.insert(req.ship_group, ship.encode_to_vec());
+        let unlocked = super::events::unlock(ctx, &mut state, req.ship_group, None);
+        if !icon_frames.is_empty() {
+            doc.attire
+                .get_or_insert_with(Default::default)
+                .earned_icon_frames
+                .extend(icon_frames);
+        }
         doc.dorm3d = Some(state);
-        Ok(())
+        Ok(unlocked)
     })?;
-    Some(Sc28006 {
-        result: if result.is_ok() { 0 } else { 1 },
-        drop_list: if result.is_ok() { drop_list } else { vec![] },
-    })
+    let (result, drop_list, unlocked) = match result {
+        Ok(unlocked) => (0, drop_list, unlocked),
+        Err(_) => (1, vec![], vec![]),
+    };
+    Some(super::events::with_unlocks(
+        Sc28006 { result, drop_list },
+        unlocked,
+    ))
 }
 
 pub fn replace_furniture(ctx: &Ctx<'_>, commander: Commander, req: Cs28007) -> Option<Sc28008> {
@@ -577,7 +551,7 @@ pub fn replace_furniture(ctx: &Ctx<'_>, commander: Commander, req: Cs28007) -> O
     })
 }
 
-pub fn give_gift(ctx: &Ctx<'_>, commander: Commander, req: Cs28009) -> Option<Sc28010> {
+pub fn give_gift(ctx: &Ctx<'_>, commander: Commander, req: Cs28009) -> Option<Reply<Sc28010>> {
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let mut state = doc.dorm3d.clone().unwrap_or_default();
         let mut ship = owned_ship(ctx, &state, req.ship_group).ok_or(StoreError::Rejected(()))?;
@@ -593,22 +567,7 @@ pub fn give_gift(ctx: &Ctx<'_>, commander: Commander, req: Cs28009) -> Option<Sc
             if number(row, "ship_group_id").is_some_and(|v| v != 0 && v != req.ship_group) {
                 return Err(StoreError::Rejected(()));
             }
-            let available = state
-                .gifts
-                .get(&gift.gift_id)
-                .copied()
-                .or_else(|| {
-                    ctx.snapshot
-                        .and_then(|s| s.frame(28000))
-                        .and_then(|f| Sc28000::decode(f.payload.as_slice()).ok())
-                        .and_then(|s| {
-                            s.gifts
-                                .into_iter()
-                                .find(|g| g.gift_id == gift.gift_id)
-                                .map(|g| [g.number, g.used_number])
-                        })
-                })
-                .unwrap_or([0, 0]);
+            let available = gift_count(ctx, &state, gift.gift_id);
             if available[0] < gift.number {
                 return Err(StoreError::Rejected(()));
             }
@@ -630,12 +589,17 @@ pub fn give_gift(ctx: &Ctx<'_>, commander: Commander, req: Cs28009) -> Option<Sc
                 FavorMode::Gift,
             )
             .map_err(|_| StoreError::Rejected(()))?;
+            let total = state.gifts_given.entry(req.ship_group).or_default();
+            *total = total.saturating_add(gift.number);
         }
         state.ships.insert(req.ship_group, ship.encode_to_vec());
+        let unlocked = super::events::unlock(ctx, &mut state, req.ship_group, None);
         doc.dorm3d = Some(state);
-        Ok(())
+        Ok(unlocked)
     })?;
-    Some(Sc28010 {
-        result: if result.is_ok() { 0 } else { 1 },
-    })
+    let (result, unlocked) = match result {
+        Ok(unlocked) => (0, unlocked),
+        Err(_) => (1, vec![]),
+    };
+    Some(super::events::with_unlocks(Sc28010 { result }, unlocked))
 }

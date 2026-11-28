@@ -16,5 +16,5 @@ fn room_unlock_returns_failure_when_player_state_is_unavailable() {
     };
     let response = dorm3d_actions::room_unlock(&context, Commander(1), Cs28001 { room_id: 1 })
         .expect("request receives a response");
-    assert_eq!(response.result, 1);
+    assert_eq!(response.response.result, 1);
 }

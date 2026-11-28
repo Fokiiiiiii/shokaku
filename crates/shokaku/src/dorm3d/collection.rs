@@ -1,6 +1,6 @@
 use crate::{
     dorm3d::actions::{FavorMode, apply_favor, owned_ship},
-    network::router::{Commander, Ctx},
+    network::router::{Commander, Ctx, Reply},
     packet::Packet,
     proto::{ApartmentRoom, Cs28011, Sc28000, Sc28012},
 };
@@ -40,7 +40,7 @@ fn unlock_level(unlock: &Value) -> Option<Option<(u32, u32)>> {
     Some(Some((get(1)?, get(2)?)))
 }
 
-pub fn route(ctx: &Ctx<'_>, commander: Commander, req: Cs28011) -> Option<Sc28012> {
+pub fn route(ctx: &Ctx<'_>, commander: Commander, req: Cs28011) -> Option<Reply<Sc28012>> {
     let result = ctx.player_state.and_then(|store| {
         store.write(Some(commander.0), |doc| {
             let row = ctx
@@ -95,16 +95,29 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, req: Cs28011) -> Option<Sc2801
             }
             room.collections.push(req.collection_id);
             state.rooms.insert(req.room_id, room.encode_to_vec());
+            let mut unlocked = Vec::new();
+            if let Some(rooms) = ctx
+                .gamedata
+                .and_then(|data| data.dorm3d_rows("dorm_template"))
+            {
+                for (&group, template) in rooms {
+                    if number(template, "bind_room") == Some(req.room_id) {
+                        unlocked.extend(super::events::unlock(ctx, &mut state, group, None));
+                    }
+                }
+            }
             if !crate::dorm3d::overview::valid_state(&state) {
                 return Err(());
             }
             doc.dorm3d = Some(state);
-            Ok::<_, ()>(())
+            Ok::<_, ()>(unlocked)
         })
     });
-    Some(Sc28012 {
-        result: u32::from(!matches!(result, Some(Ok(())))),
-    })
+    let (result, unlocked) = match result {
+        Some(Ok(unlocked)) => (0, unlocked),
+        _ => (1, vec![]),
+    };
+    Some(super::events::with_unlocks(Sc28012 { result }, unlocked))
 }
 
 #[cfg(test)]

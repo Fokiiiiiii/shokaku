@@ -9,3 +9,4 @@ pub mod overview;
 pub(crate) mod routes;
 pub mod select;
 pub mod settings;
+pub(crate) mod weekly;

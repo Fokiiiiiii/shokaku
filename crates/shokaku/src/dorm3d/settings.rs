@@ -1,5 +1,5 @@
 use crate::{
-    network::router::{Commander, Ctx},
+    network::router::{Commander, Ctx, Reply},
     packet::Packet,
     player::document::Dorm3dState,
     proto::*,
@@ -39,7 +39,7 @@ fn ship(ctx: &Ctx<'_>, state: &Dorm3dState, id: u32) -> Option<ApartmentShip> {
         })
 }
 
-fn ins(ctx: &Ctx<'_>, state: &Dorm3dState, id: u32) -> Option<ApartmentIns> {
+pub(crate) fn ins(ctx: &Ctx<'_>, state: &Dorm3dState, id: u32) -> Option<ApartmentIns> {
     state
         .ins
         .get(&id)
@@ -122,12 +122,37 @@ pub fn set_topic(ctx: &Ctx<'_>, commander: Commander, req: Cs28034) -> Option<Sc
     })
 }
 
-pub fn record_visit(ctx: &Ctx<'_>, commander: Commander, req: Cs28036) -> Option<Sc28037> {
-    Some(Sc28037 {
-        result: update_ship(ctx, commander, req.ship_id, |ship| {
-            ship.visit_time = ctx.clock.unix_seconds();
-            Ok(())
+pub fn record_visit(ctx: &Ctx<'_>, commander: Commander, req: Cs28036) -> Option<Reply<Sc28037>> {
+    let result = ctx.player_state.and_then(|store| {
+        store.write(Some(commander.0), |doc| {
+            let mut state = doc.dorm3d.clone().unwrap_or_default();
+            let mut ship = ship(ctx, &state, req.ship_id).ok_or(())?;
+            let now = ctx.clock.unix_seconds();
+            let region = super::weekly::region(ctx);
+            let today = super::weekly::day(now, region);
+            let first_visit = ship.visit_time == 0;
+            let previous = if first_visit {
+                today
+            } else {
+                super::weekly::day(ship.visit_time, region)
+            };
+            if first_visit || previous != today {
+                let days = state
+                    .visit_days
+                    .entry(req.ship_id)
+                    .or_insert(u32::from(!first_visit));
+                *days = days.saturating_add(1);
+            }
+            ship.visit_time = now;
+            state.ships.insert(req.ship_id, ship.encode_to_vec());
+            let unlocked = super::events::unlock(ctx, &mut state, req.ship_id, None);
+            doc.dorm3d = Some(state);
+            Ok::<_, ()>(unlocked)
         })
-        .unwrap_or(1),
-    })
+    });
+    let (result, unlocked) = match result {
+        Some(Ok(unlocked)) => (0, unlocked),
+        _ => (1, vec![]),
+    };
+    Some(super::events::with_unlocks(Sc28037 { result }, unlocked))
 }
