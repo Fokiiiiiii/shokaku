@@ -68,37 +68,77 @@ fn accelerate(
             }],
         )
         .map_err(|_| ())?;
-    for (i, amount) in reductions {
+    apply_reductions(state, now, &reductions, TOOL_SECONDS);
+    Ok(spent)
+}
+
+pub(crate) fn accelerate_box(
+    state: &mut MeowfficerState,
+    inventory: &Inventory,
+    ledger: &Ledger,
+    cost: Cost,
+    box_id: u32,
+    now: u32,
+    seconds: u32,
+) -> Result<Ledger, ()> {
+    let index = state
+        .boxes
+        .iter()
+        .position(|b| b.id == box_id && b.begin_time <= now && b.finish_time > now)
+        .ok_or(())?;
+    let count = cost.count;
+    let spent = inventory.spend(ledger, &[cost]).map_err(|_| ())?;
+    apply_reductions(state, now, &[(index, count)], seconds);
+    Ok(spent)
+}
+
+fn apply_reductions(
+    state: &mut MeowfficerState,
+    now: u32,
+    reductions: &[(usize, u64)],
+    seconds: u32,
+) {
+    let mut free = [now; WORKERS];
+    let mut waiting = Vec::new();
+    for (i, b) in state
+        .boxes
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| b.finish_time > now)
+    {
+        if b.begin_time > now {
+            waiting.push(i);
+        }
+    }
+    for &(i, amount) in reductions {
         let b = &mut state.boxes[i];
         let start = b.begin_time.max(now);
         b.finish_time = b
             .finish_time
-            .saturating_sub((amount * u64::from(TOOL_SECONDS)).min(u64::from(u32::MAX)) as u32)
+            .saturating_sub(
+                amount
+                    .saturating_mul(u64::from(seconds))
+                    .min(u64::from(u32::MAX)) as u32,
+            )
             .max(start);
     }
-    let mut free = [now; WORKERS];
-    for &i in &indices {
-        let b = &mut state.boxes[i];
+    for b in &state.boxes {
         if b.begin_time <= now
+            && b.finish_time > now
             && let Some(slot) = free.iter_mut().min()
         {
             *slot = b.finish_time.max(now);
         }
     }
-    let mut waiting: Vec<_> = indices
-        .into_iter()
-        .filter(|&i| state.boxes[i].begin_time > now)
-        .collect();
     waiting.sort_by_key(|&i| (state.boxes[i].begin_time, state.boxes[i].id));
     for i in waiting {
         let b = &mut state.boxes[i];
-        let slot = free.iter_mut().min().ok_or(())?;
-        let duration = b.finish_time - b.begin_time;
+        let slot = free.iter_mut().min().unwrap();
+        let duration = b.finish_time.saturating_sub(b.begin_time);
         b.begin_time = (*slot).min(b.begin_time).max(now);
-        b.finish_time = b.begin_time.checked_add(duration).ok_or(())?;
+        b.finish_time = b.begin_time + duration;
         *slot = b.finish_time;
     }
-    Ok(spent)
 }
 
 pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs25037) -> Option<Sc25038> {

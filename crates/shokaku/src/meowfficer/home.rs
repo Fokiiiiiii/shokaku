@@ -79,8 +79,16 @@ pub fn scene_route(ctx: &Ctx<'_>, commander: Commander, request: Option<Cs25036>
     let Some(store) = ctx.player_state else {
         return;
     };
+    let templates: Vec<_> = ctx
+        .gamedata
+        .into_iter()
+        .flat_map(|data| data.commander_templates())
+        .cloned()
+        .collect();
+    let now = ctx.clock.unix_seconds();
     let _ = store.write(Some(commander.0), |doc| {
         let mut state = doc.meowfficer.clone().unwrap_or(base);
+        crate::meowfficer::placement::settle(&mut state, &templates, now);
         let home = home(&mut state);
         home.scene_open = request.is_open == 0;
         if home.scene_open {
