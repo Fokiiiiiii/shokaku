@@ -28,11 +28,12 @@ fn tower_operations_restore_saved_data_after_restart() {
     ] {
         std::fs::write(data_path.join(format!("{name}.json")), value).unwrap();
     }
-    for (operation, expected) in [
-        (vec![7, 2, 12, 34], vec![12, 34]),
-        (vec![7, 3], vec![12, 34]),
-        (vec![7, 4], vec![12, 34]),
-        (vec![7, 1], vec![12, 34]),
+    for (operation, best, map) in [
+        (vec![7, 2, 12, 34], 0, 0),
+        (vec![7, 3, 420, 2], 420, 0),
+        (vec![7, 4, 230, 2], 420, 230),
+        (vec![7, 4, 100, 2], 420, 230),
+        (vec![7, 1], 420, 230),
     ] {
         let (server, unauth, mut auth) = common::launch(&path, &state_path, Some(&data_path));
         common::login(&mut auth);
@@ -53,7 +54,14 @@ fn tower_operations_restore_saved_data_after_restart() {
         assert_eq!(response.hub.unwrap().id, 3);
         let data = response.data.unwrap();
         assert_eq!(data.id, 7);
-        assert_eq!(data.datas, expected);
+        assert_eq!(data.datas, [12, 34]);
+        if best != 0 {
+            assert_eq!(
+                data.date1_key_value_list[0].value_list[1].value2,
+                Some(best)
+            );
+            assert_eq!(data.date1_key_value_list[1].value_list[1].value, map);
+        }
         drop((server, unauth, auth));
     }
     std::fs::remove_file(state_path).unwrap();

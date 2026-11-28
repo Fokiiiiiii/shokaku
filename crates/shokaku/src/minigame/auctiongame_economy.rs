@@ -50,6 +50,14 @@ pub struct PtgcBidKingItemState {
 }
 
 impl AuctionGameEconomyState {
+    pub fn relief_used(&self, now: u32) -> u32 {
+        if self.relief_day == now / 86_400 {
+            self.relief_count
+        } else {
+            0
+        }
+    }
+
     pub fn valid(&self) -> bool {
         self.currency <= CURRENCY_CEILING
             && self.relief_count <= RELIEF_DAILY_COUNT
@@ -186,7 +194,6 @@ pub fn show_match_warning(
 
 pub fn get_relief(ctx: &Ctx<'_>, commander: Commander, request: Cs23426) -> Option<Sc23427> {
     let now = ctx.clock.unix_seconds();
-    let day = now / 86_400;
     let result = ctx.player_state?.write(Some(commander.0), |document| {
         if request.arg != 1 {
             return Err(RESULT_INVALID);
@@ -194,10 +201,8 @@ pub fn get_relief(ctx: &Ctx<'_>, commander: Commander, request: Cs23426) -> Opti
         let state = document
             .auction_game_economy
             .get_or_insert_with(Default::default);
-        if state.relief_day != day {
-            state.relief_day = day;
-            state.relief_count = 0;
-        }
+        state.relief_count = state.relief_used(now);
+        state.relief_day = now / 86_400;
         if state.currency >= RELIEF_LIMIT || state.relief_count >= RELIEF_DAILY_COUNT {
             return Err(RESULT_INVALID);
         }

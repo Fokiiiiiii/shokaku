@@ -48,6 +48,6 @@ pub fn init(ctx: &Ctx<'_>, commander: Commander, _request: Cs23430) -> Option<Sc
         inactive_state: u32::from(economy.match_warning_shown),
         back_forbidden: 0,
         acc_item_price: 0,
-        get_relief_num: economy.relief_count,
+        get_relief_num: economy.relief_used(ctx.clock.unix_seconds()),
     })
 }

@@ -1,8 +1,12 @@
+use super::playroom::{PlayRoomState, RoomPhase, player_data, room_data};
 use crate::{
     network::router::{Commander, Ctx, Reply},
     packet::Packet,
     player::store::StoreError,
-    proto::{Cs23017, Cs23019, Cs23021, Cs23023, Sc23018, Sc23020, Sc23022, Sc23024, Sc23098},
+    proto::{
+        Cs23017, Cs23019, Cs23021, Cs23023, PtgcLoad, PtgcRoom, Sc23018, Sc23020, Sc23022, Sc23024,
+        Sc23094, Sc23095, Sc23098,
+    },
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -78,43 +82,102 @@ impl Packet for SendChat {
     type Response = Sc23024;
 }
 
-pub fn start_game(ctx: &Ctx<'_>, commander: Commander, request: Cs23017) -> Option<Sc23018> {
+fn room_players(ctx: &Ctx<'_>, commander: Commander, room: PlayRoomState) -> Option<PtgcRoom> {
+    let snapshot = ctx.snapshot?;
+    let profile = snapshot.authenticated_profile(commander.0)?;
+    Some(room_data(
+        commander.0,
+        room,
+        player_data(snapshot, commander.0, profile.level)?,
+    ))
+}
+
+pub fn start_game(ctx: &Ctx<'_>, commander: Commander, request: Cs23017) -> Option<Reply<Sc23018>> {
     let result = ctx.player_state?.write(Some(commander.0), |document| {
-        if request.arg != 1 || document.playroom.is_none() {
+        let room = document.playroom.as_mut().ok_or(RESULT_INVALID)?;
+        if request.arg != 1 || room.phase != RoomPhase::Waiting || room.team_id == 0 {
             return Err(RESULT_INVALID);
         }
+        room.phase = RoomPhase::Preparing;
+        room.load_progress = 0;
         let state = document
             .playroom_actions
             .get_or_insert_with(Default::default);
         state.started = true;
-        Ok(())
+        state.ready = false;
+        Ok(*room)
     })?;
-    Some(Sc23018 {
-        result: match result {
-            Ok(()) => 0,
-            Err(StoreError::Rejected(code)) => code,
-            Err(StoreError::Persist(_)) => RESULT_INVALID,
+    let Ok(room) = result else {
+        return Some(
+            Sc23018 {
+                result: RESULT_INVALID,
+            }
+            .into(),
+        );
+    };
+    let players = room_players(ctx, commander, room)?;
+    Some(Reply::from(Sc23018 { result: 0 }).with_push(
+        23095,
+        &Sc23095 {
+            game_type: room.game_type,
+            player_list: players.player_list,
+            team_list: players.team_list,
+            ready_list: Vec::new(),
+            time: ctx.clock.unix_seconds().saturating_add(30),
         },
+    ))
+}
+
+pub(super) fn room_load(
+    ctx: &Ctx<'_>,
+    commander: Commander,
+    room: PlayRoomState,
+) -> Option<Sc23094> {
+    let players = room_players(ctx, commander, room)?;
+    Some(Sc23094 {
+        game_type: room.game_type,
+        player_list: players.player_list,
+        team_list: players.team_list,
+        load_list: vec![PtgcLoad {
+            user_id: commander.0,
+            load: room.load_progress,
+        }],
+        time: ctx.clock.unix_seconds().saturating_add(30),
     })
 }
 
-pub fn match_ready(ctx: &Ctx<'_>, commander: Commander, request: Cs23019) -> Option<Sc23020> {
+pub fn match_ready(
+    ctx: &Ctx<'_>,
+    commander: Commander,
+    request: Cs23019,
+) -> Option<Reply<Sc23020>> {
     let result = ctx.player_state?.write(Some(commander.0), |document| {
-        if request.ready > 1 || document.playroom.is_none() {
+        let room = document.playroom.as_mut().ok_or(RESULT_INVALID)?;
+        if request.ready > 1 || room.phase != RoomPhase::Preparing {
             return Err(RESULT_INVALID);
         }
         document
             .playroom_actions
             .get_or_insert_with(Default::default)
             .ready = request.ready == 1;
-        Ok(())
+        if request.ready == 1 {
+            room.phase = RoomPhase::Loading;
+        }
+        Ok(*room)
     })?;
-    Some(Sc23020 {
-        result: match result {
-            Ok(()) => 0,
-            Err(StoreError::Rejected(code)) => code,
-            Err(StoreError::Persist(_)) => RESULT_INVALID,
-        },
+    let Ok(room) = result else {
+        return Some(
+            Sc23020 {
+                result: RESULT_INVALID,
+            }
+            .into(),
+        );
+    };
+    let reply = Reply::from(Sc23020 { result: 0 });
+    Some(if room.phase == RoomPhase::Loading {
+        reply.with_push(23094, &room_load(ctx, commander, room)?)
+    } else {
+        reply
     })
 }
 

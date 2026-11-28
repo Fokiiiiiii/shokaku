@@ -545,10 +545,20 @@ fn main() -> Result<(), Box<dyn Error>> {
     let order = admin_enabled.then(|| Arc::clone(&clients.order));
     serve_many_with_pushes(listeners, stop_rx, order, move |peer, writer| {
         let handlers = handlers.clone();
-        let client = admin_enabled.then(|| clients.register(peer, writer));
+        let client = admin_enabled.then(|| clients.register(peer, Arc::clone(&writer)));
+        let auction_generation = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let mut session = Session::new(peer);
         move |frame| {
-            let reply = handlers.dispatch(&mut session, frame);
+            let packet = frame.packet_id;
+            let mut reply = handlers.dispatch(&mut session, frame);
+            if matches!(packet, 23409 | 23418) {
+                auction_generation.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            if packet == 23405
+                && let Some(bytes) = &mut reply
+            {
+                runtime::handlers::delay_auction_round(bytes, &writer, &auction_generation);
+            }
             if let Some(client) = &client {
                 client.set_account(session.authenticated);
             }
