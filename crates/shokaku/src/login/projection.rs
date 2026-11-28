@@ -305,6 +305,7 @@ pub fn project_with_data(
                     permanent.activity_list.push(info);
                 }
             }
+            state.project_operations(&mut permanent.activity_list);
             payload = permanent.encode_to_vec();
         }
         if original.packet_id == 11200

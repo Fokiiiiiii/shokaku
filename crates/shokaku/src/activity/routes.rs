@@ -31,7 +31,7 @@ pub(crate) fn register(router: Router) -> Router {
             crate::activity::event_packet_data::activity_store,
         )
         .authed::<crate::activity::queries::Coloring, _>(crate::activity::queries::coloring)
-        .authed::<crate::activity::coloring_packets::Achieve, _>(
+        .authed_with_pushes::<crate::activity::coloring_packets::Achieve, _>(
             crate::activity::coloring_packets::achieve,
         )
         .authed::<crate::activity::coloring_packets::Cell, _>(
