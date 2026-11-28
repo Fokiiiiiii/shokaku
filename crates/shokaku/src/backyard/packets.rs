@@ -261,40 +261,28 @@ pub fn visit(
     commander: Commander,
     request: proto::Cs19101,
 ) -> Option<proto::Sc19102> {
-    let _requested_user_id = request.user_id;
-    let dorm = ctx
-        .player_state
-        .and_then(|state| {
-            state
-                .read(Some(commander.0), |doc| read_dorm(ctx, doc))
-                .flatten()
-        })
-        .or_else(|| {
-            ctx.snapshot
-                .and_then(|snapshot| proto::Sc19001::decode(snapshot.payload(19001)?).ok())
-        });
-    let Some(dorm) = dorm else {
-        return Some(proto::Sc19102 {
-            lv: 0,
-            food: 0,
-            food_max_increase: 0,
-            food_max_increase_count: 0,
-            ship_list: Vec::new(),
-            furniture_id_list: Vec::new(),
-            floor_num: 0,
-            exp_pos: 0,
-            furniture_put_list: Vec::new(),
-            name: String::new(),
-        });
+    let dorm = match (request.user_id, ctx.player_state) {
+        (0, _) => None,
+        (target, Some(state)) => state
+            .read(Some(commander.0), |doc| {
+                (target == doc.commander_id)
+                    .then(|| crate::backyard::ops::read_snapshot(ctx, doc))
+                    .flatten()
+            })
+            .flatten(),
+        (target, None) => ctx.snapshot.and_then(|snapshot| {
+            let profile = snapshot.authenticated_profile(commander.0)?;
+            if target != profile.commander_id {
+                return None;
+            }
+            proto::Sc19001::decode(snapshot.payload(19001)?).ok()
+        }),
     };
-    let level = ctx
-        .snapshot
-        .and_then(|snapshot| snapshot.payload(11003))
-        .and_then(|payload| proto::Sc11003::decode(payload).ok())
-        .map(|profile| profile.level)
-        .unwrap_or(0);
+    let Some(dorm) = dorm.filter(|dorm| dorm.lv > 0) else {
+        return Some(proto::Sc19102::default());
+    };
     Some(proto::Sc19102 {
-        lv: if request.user_id == 0 { 0 } else { level },
+        lv: dorm.lv,
         food: dorm.food,
         food_max_increase: dorm.food_max_increase,
         food_max_increase_count: dorm.food_max_increase_count,
