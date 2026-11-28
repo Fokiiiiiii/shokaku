@@ -9,7 +9,6 @@ use std::collections::{BTreeMap, BTreeSet};
 const MAX_ACTIVITY_VALUES: usize = 256;
 const MAX_PARTY_SIZE: usize = 5;
 const MAX_STORED_TEXT_CHARS: usize = 20;
-const FEAST_TIMEZONE_SECONDS: u32 = 8 * 60 * 60;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -18,6 +17,8 @@ pub struct EventPacketData {
     pub activity: BTreeMap<u32, ActivityValue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feast: Option<FeastParty>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub feast_parties: BTreeMap<u32, FeastParty>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -37,6 +38,12 @@ pub struct FeastParty {
 }
 
 impl EventPacketData {
+    pub(super) fn saved_party(&self, id: u32, legacy_activity: Option<u32>) -> Option<&FeastParty> {
+        self.feast_parties
+            .get(&id)
+            .or_else(|| self.feast.as_ref().filter(|_| legacy_activity == Some(id)))
+    }
+
     pub fn valid(&self) -> bool {
         self.activity.len() <= MAX_ACTIVITY_VALUES
             && self.activity.iter().all(|(id, value)| {
@@ -44,17 +51,23 @@ impl EventPacketData {
                     && value.str_value.chars().count() <= MAX_STORED_TEXT_CHARS
                     && !value.str_value.chars().any(char::is_control)
             })
-            && self.feast.as_ref().is_none_or(|party| {
-                party.ship_group_ids.len() <= MAX_PARTY_SIZE
-                    && party.ship_group_ids.iter().all(|id| *id > 0)
-                    && party
-                        .ship_group_ids
-                        .iter()
-                        .copied()
-                        .collect::<BTreeSet<_>>()
-                        .len()
-                        == party.ship_group_ids.len()
-            })
+            && self.feast_parties.len() <= MAX_ACTIVITY_VALUES
+            && !self.feast_parties.contains_key(&0)
+            && self
+                .feast
+                .iter()
+                .chain(self.feast_parties.values())
+                .all(|party| {
+                    party.ship_group_ids.len() <= MAX_PARTY_SIZE
+                        && party.ship_group_ids.iter().all(|id| *id > 0)
+                        && party
+                            .ship_group_ids
+                            .iter()
+                            .copied()
+                            .collect::<BTreeSet<_>>()
+                            .len()
+                            == party.ship_group_ids.len()
+                })
     }
 }
 
@@ -72,9 +85,12 @@ pub fn feast_random_ships(
     request: proto::Cs26158,
 ) -> Option<proto::Sc26159> {
     let now = ctx.clock.unix_seconds();
-    let local_day = now.saturating_add(FEAST_TIMEZONE_SECONDS) / 86_400;
+    let data = ctx.gamedata?;
+    let legacy_activity = super::feast_data::legacy_activity(data);
     let groups = &request.ship_group_id;
-    if request.act_id == 0
+    if !data
+        .activity_template(request.act_id)
+        .is_some_and(|row| super::feast_data::is_open_feast(row, now))
         || groups.len() > MAX_PARTY_SIZE
         || groups.contains(&0)
         || groups.iter().copied().collect::<BTreeSet<_>>().len() != groups.len()
@@ -88,31 +104,31 @@ pub fn feast_random_ships(
     let state = ctx.player_state?;
     let snapshot = ctx.snapshot?;
     let saved = state.write(Some(commander.0), |doc| {
+        let local_day = super::operations::local_day(now, &doc.region);
         if doc
             .event_packet_data
             .as_ref()
-            .and_then(|data| data.feast.as_ref())
+            .and_then(|data| data.saved_party(request.act_id, legacy_activity))
             .is_some_and(|party| party.day == local_day)
         {
             return Err(());
         }
-        let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, doc);
-        let owned_groups: BTreeSet<u32> = roster
-            .owned_ids()
-            .iter()
-            .filter_map(|id| roster.ship(*id))
-            .map(|ship| ship.template_id / 10)
-            .collect();
+        let owned_groups = super::feast_data::owned_groups(ctx, snapshot, doc, data);
         if groups.iter().any(|group| !owned_groups.contains(group)) {
             return Err(());
         }
-        doc.event_packet_data
-            .get_or_insert_with(Default::default)
-            .feast = Some(FeastParty {
-            day: local_day,
-            refresh_time: now,
-            ship_group_ids: groups.clone(),
-        });
+        let events = doc.event_packet_data.get_or_insert_with(Default::default);
+        if legacy_activity == Some(request.act_id) {
+            events.feast = None;
+        }
+        events.feast_parties.insert(
+            request.act_id,
+            FeastParty {
+                day: local_day,
+                refresh_time: now,
+                ship_group_ids: groups.clone(),
+            },
+        );
         Ok::<_, ()>(())
     });
     if !matches!(saved, Some(Ok(()))) {
@@ -125,16 +141,20 @@ pub fn feast_random_ships(
     Some(proto::Sc26159 {
         ret: 0,
         refresh_time: Some(now),
-        party_roles: groups
-            .iter()
-            .enumerate()
-            .map(|(i, group)| proto::PPartyRole {
-                tid: *group,
-                bubble: ((now as usize + i) % 5 + 1) as u32,
-                speech_bubble: ((now as usize + i) % 2 + 1) as u32,
-            })
-            .collect(),
+        party_roles: party_roles(now, groups),
     })
+}
+
+pub(super) fn party_roles(time: u32, groups: &[u32]) -> Vec<proto::PPartyRole> {
+    groups
+        .iter()
+        .enumerate()
+        .map(|(i, &tid)| proto::PPartyRole {
+            tid,
+            bubble: ((u64::from(time) + i as u64) % 5 + 1) as u32,
+            speech_bubble: ((u64::from(time) + i as u64) % 2 + 1) as u32,
+        })
+        .collect()
 }
 
 pub struct ActivityStore;

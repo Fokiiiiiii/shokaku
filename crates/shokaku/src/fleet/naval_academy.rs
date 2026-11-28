@@ -52,6 +52,8 @@ pub struct AcademyState {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub ship_updates: BTreeMap<u32, Vec<u8>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub world_intimacy: BTreeMap<u32, u32>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub lessons: BTreeMap<u32, crate::fleet::tactical_lessons::Lesson>,
 }
 
@@ -59,6 +61,11 @@ impl AcademyState {
     pub(crate) fn valid(&self) -> bool {
         self.finished_rooms.len() <= MAX_ACADEMY_ROOMS
             && self.ship_updates.len() <= MAX_ACADEMY_SHIPS
+            && self.world_intimacy.len() <= MAX_ACADEMY_SHIPS
+            && self
+                .world_intimacy
+                .iter()
+                .all(|(id, intimacy)| self.ship_updates.contains_key(id) && *intimacy <= 20_000)
             && self.lessons.len() <= MAX_ACADEMY_ROOMS
             && self.lessons.iter().all(|(room, lesson)| {
                 *room == lesson.room_id
@@ -476,6 +483,9 @@ pub(crate) fn apply_ship_update(ship: &mut crate::wire::WireMessage, state: &Aca
     };
     ship.set_varint(3, u64::from(update.level));
     ship.set_varint(4, u64::from(update.exp));
+    if let Some(&intimacy) = state.world_intimacy.get(&update.id) {
+        ship.set_varint(11, u64::from(intimacy));
+    }
     if ship.last_varint(2) == Some(u64::from(update.template_id)) {
         ship.fields.retain(|field| field.tag != 10);
         ship.fields

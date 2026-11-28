@@ -2,7 +2,7 @@ use crate::{
     inventory::ledger::{Cost, Drop, DropKind, Inventory},
     network::router::{Commander, Ctx},
     packet::Packet,
-    proto::{self, Sc12001, Sc12010, Sc13002},
+    proto::{self, Sc13002},
 };
 use prost::Message;
 use serde::{Deserialize, Serialize};
@@ -50,6 +50,20 @@ impl Packet for Finish {
     type Response = proto::Sc13006;
 }
 
+pub fn projected_events(
+    payload: &[u8],
+    doc: &crate::player::document::PlayerDocument,
+) -> Option<Vec<u8>> {
+    let legacy = super::commission_start::project(
+        payload,
+        &doc.commission_starts,
+        &doc.commission_cancellations,
+        &doc.commission_finished,
+        &doc.commission_offers,
+    )?;
+    project(&legacy, &doc.commission_runs)
+}
+
 pub fn project(payload: &[u8], runs: &BTreeMap<u32, CommissionRun>) -> Option<Vec<u8>> {
     let mut state = Sc13002::decode(payload).ok()?;
     state
@@ -81,21 +95,9 @@ fn number(row: &Value, name: &str) -> Option<u32> {
     u32::try_from(row.get(name)?.as_u64()?).ok()
 }
 
-fn ship_map(ctx: &Ctx<'_>) -> Option<BTreeMap<u32, proto::Shipinfo>> {
-    let snapshot = ctx.snapshot?;
-    let mut ships = BTreeMap::new();
-    for packet in [12001, 12010] {
-        let payload = snapshot.payload(packet)?;
-        let list = if packet == 12001 {
-            Sc12001::decode(payload).ok()?.shiplist
-        } else {
-            Sc12010::decode(payload).ok()?.ship_list
-        };
-        for ship in list {
-            ships.insert(ship.id, ship);
-        }
-    }
-    Some(ships)
+fn roster_ship(roster: &crate::login::roster::Roster<'_>, id: u32) -> Option<proto::Shipinfo> {
+    let bytes = crate::login::snapshot::normalize_snapshot_ship(&roster.ship_bytes(id)?)?;
+    proto::Shipinfo::decode(bytes.as_slice()).ok()
 }
 
 fn active_events(payload: &[u8]) -> Option<Sc13002> {
@@ -111,14 +113,13 @@ pub fn start(
     let config = ctx.gamedata?;
     let rows = &config.collection_templates;
     let row = rows.get(&request.id);
-    let ships = ship_map(ctx)?;
     let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
     let event_payload = snapshot.payload(13002)?.to_vec();
     let now = ctx.clock.unix_seconds();
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let row = row.ok_or(())?;
         let event_state =
-            active_events(&project(&event_payload, &doc.commission_runs).ok_or(())?).ok_or(())?;
+            active_events(&projected_events(&event_payload, doc).ok_or(())?).ok_or(())?;
         let event = event_state
             .collection_list
             .iter()
@@ -168,19 +169,19 @@ pub fn start(
         {
             busy.extend(active.ship_id_list.iter().copied());
         }
-        for active in doc
-            .commission_runs
-            .values()
-            .filter(|run| run.finish_time != 0)
-        {
-            busy.extend(active.ship_ids.iter().copied());
-        }
+        let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, doc);
         let mut enough_level = false;
         for id in &request.ship_id_list {
             if busy.contains(id) {
                 return Err(());
             }
-            let ship = ships.get(id).ok_or(())?;
+            let ship = roster_ship(&roster, *id).ok_or(())?;
+            let level = doc
+                .academy
+                .as_ref()
+                .and_then(|state| state.ship_updates.get(id))
+                .and_then(|bytes| proto::Shipinfo::decode(bytes.as_slice()).ok())
+                .map_or(ship.level, |ship| ship.level);
             let ship_type = config
                 .ship(ship.template_id)
                 .and_then(|row| row.kind)
@@ -188,7 +189,7 @@ pub fn start(
             if !ship_types.contains(&ship_type) {
                 return Err(());
             }
-            enough_level |= ship.level >= ship_lv;
+            enough_level |= level >= ship_lv;
         }
         if !enough_level {
             return Err(());
@@ -202,13 +203,15 @@ pub fn start(
                     &ledger,
                     &[Cost {
                         kind: DropKind::Resource,
-                        id: 4,
+                        id: 2,
                         count: u64::from(oil),
                     }],
                 )
                 .map_err(|_| ())?
         };
         doc.inventory = Some(ledger);
+        doc.commission_cancellations.remove(&request.id);
+        doc.commission_starts.remove(&request.id);
         doc.commission_runs.insert(
             request.id,
             CommissionRun {
@@ -333,8 +336,7 @@ pub fn finish(
     let snapshot = ctx.snapshot?;
     let config = ctx.gamedata?;
     let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
-    let events = active_events(snapshot.payload(13002)?)?;
-    let ships = ship_map(ctx)?;
+    let event_payload = snapshot.payload(13002)?;
     let now = ctx.clock.unix_seconds();
     let level = proto::Sc11003::decode(snapshot.payload(11003)?).ok()?.level;
     let mut entropy = [0; 8];
@@ -357,9 +359,9 @@ pub fn finish(
                 if doc.commission_cancellations.contains(&request.id) {
                     return None;
                 }
-                let event = events
+                let event = active_events(&projected_events(event_payload, doc)?)?
                     .collection_list
-                    .iter()
+                    .into_iter()
                     .find(|event| event.id == request.id)?;
                 Some(CommissionRun {
                     finish_time: event.finish_time,
@@ -385,6 +387,7 @@ pub fn finish(
             .grant(&ledger, &ledger_drops(&drops))
             .map_err(|_| ())?;
         let exp = number(row, "exp").unwrap_or(0);
+        let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, doc);
         let mut updated_ships = Vec::new();
         for id in &run.ship_ids {
             let mut ship = doc
@@ -392,7 +395,7 @@ pub fn finish(
                 .as_ref()
                 .and_then(|academy| academy.ship_updates.get(id))
                 .and_then(|bytes| proto::Shipinfo::decode(bytes.as_slice()).ok())
-                .or_else(|| ships.get(id).cloned())
+                .or_else(|| roster_ship(&roster, *id))
                 .ok_or(())?;
             crate::fleet::naval_academy::add_ship_exp(&mut ship, exp, config).ok_or(())?;
             updated_ships.push(ship);
@@ -411,10 +414,7 @@ pub fn finish(
                 offered: false,
             },
         );
-        let existing = active_events(
-            &project(snapshot.payload(13002).ok_or(())?, &doc.commission_runs).ok_or(())?,
-        )
-        .ok_or(())?;
+        let existing = active_events(&projected_events(event_payload, doc).ok_or(())?).ok_or(())?;
         let day = now.saturating_add(SERVER_DAY_OFFSET_SECONDS) / 86_400;
         let daily = doc.commission_daily.get_or_insert(CommissionDaily {
             day,

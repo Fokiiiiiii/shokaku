@@ -320,12 +320,13 @@ impl Router {
             .next()
             .unwrap_or("");
         let source = include_str!("../../../shokaku-core/src/proto/mod.rs");
+        let has_result = has_result_field(source, name);
         self.handlers.insert(
             P::REQUEST,
             Handler {
                 run,
                 response: P::RESPONSE,
-                has_result: response_has_result(source, name),
+                has_result,
                 failure_payload: P::failure_response().map(|message| message.encode_to_vec()),
             },
         );
@@ -376,20 +377,15 @@ impl Router {
     }
 }
 
-fn response_has_result(source: &str, name: &str) -> bool {
+fn has_result_field(source: &str, name: &str) -> bool {
     let declaration = format!("pub struct {name} {{");
-    source
-        .split_once(&declaration)
-        .and_then(|(_, rest)| {
-            rest.strip_prefix("\r\n")
-                .or_else(|| rest.strip_prefix('\n'))
-        })
-        .and_then(|rest| rest.split_once("\n}"))
-        .is_some_and(|(body, _)| {
-            body.lines().zip(body.lines().skip(1)).any(|(attr, field)| {
-                attr.contains("tag = \"1\"") && field.trim_start().starts_with("pub result:")
-            })
-        })
+    let Some((_, body)) = source.split_once(&declaration) else {
+        return false;
+    };
+    let lines = body.lines().take_while(|line| *line != "}");
+    lines.clone().zip(lines.skip(1)).any(|(attribute, field)| {
+        attribute.contains("tag = \"1\"") && field.trim_start().starts_with("pub result:")
+    })
 }
 
 fn frames<R: Message>(request: &Frame, id: u16, result: Reply<R>) -> Option<Vec<Frame>> {
@@ -453,6 +449,25 @@ mod tests {
             TestRequest { value: Some(2) }.encode_to_vec(),
         );
         (router, clock, session, frame)
+    }
+
+    #[test]
+    fn result_field_detection_handles_lf_and_crlf() {
+        for newline in ["\n", "\r\n"] {
+            let source = [
+                "pub struct NoResult {",
+                "    #[prost(uint32, required, tag = \"1\")]",
+                "    pub value: u32,",
+                "}",
+                "pub struct WithResult {",
+                "    #[prost(uint32, required, tag = \"1\")]",
+                "    pub result: u32,",
+                "}",
+            ]
+            .join(newline);
+            assert!(!has_result_field(&source, "NoResult"));
+            assert!(has_result_field(&source, "WithResult"));
+        }
     }
 
     #[test]
@@ -534,8 +549,8 @@ mod tests {
             "}\n",
         );
         for source in [source.to_owned(), source.replace('\n', "\r\n")] {
-            assert!(response_has_result(&source, "ErrorReply"));
-            assert!(!response_has_result(&source, "DataReply"));
+            assert!(has_result_field(&source, "ErrorReply"));
+            assert!(!has_result_field(&source, "DataReply"));
         }
     }
 

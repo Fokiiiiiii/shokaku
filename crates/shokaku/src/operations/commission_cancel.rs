@@ -30,23 +30,29 @@ pub fn route(
 ) -> Option<Sc13008> {
     let snapshot = ctx.snapshot?;
     let state = ctx.player_state?;
-    let frame = snapshot.frame(13002)?;
-    let events = Sc13002::decode(frame.payload.as_slice()).ok()?;
+    let payload = snapshot.payload(13002)?;
     let result = state
         .write(Some(commander.0), |doc| {
-            let valid = request.id != 0
-                && !doc.commission_cancellations.contains(&request.id)
-                && doc.commission_cancellations.len() < 1024
-                && events
-                    .collection_list
-                    .iter()
-                    .any(|event| event.id == request.id && event.finish_time != 0);
-            if valid {
-                doc.commission_cancellations.insert(request.id);
-                Ok::<_, ()>(0)
-            } else {
-                Ok(1)
+            let bytes = super::commission_run::projected_events(payload, doc).ok_or(())?;
+            let events = Sc13002::decode(bytes.as_slice()).map_err(|_| ())?;
+            if request.id == 0
+                || !events.collection_list.iter().any(|event| {
+                    event.id == request.id && event.finish_time > ctx.clock.unix_seconds()
+                })
+            {
+                return Err(());
             }
+            if let Some(run) = doc.commission_runs.get_mut(&request.id) {
+                run.finish_time = 0;
+                run.ship_ids.clear();
+            } else {
+                if doc.commission_cancellations.len() >= 1024 {
+                    return Err(());
+                }
+                doc.commission_cancellations.insert(request.id);
+                doc.commission_starts.remove(&request.id);
+            }
+            Ok(0)
         })?
         .unwrap_or(1);
     Some(Sc13008 { result })

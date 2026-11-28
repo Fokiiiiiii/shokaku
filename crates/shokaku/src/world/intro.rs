@@ -67,7 +67,7 @@ fn place_fleets(world: &mut WorldProgress, cell: (u32, u32)) {
         .collect();
 }
 
-fn transfer(
+pub(crate) fn transfer(
     world: &mut WorldProgress,
     map: u32,
     entrance: u32,

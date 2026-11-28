@@ -183,11 +183,9 @@ pub fn flush(
         });
     }
     let payload = ctx.snapshot?.payload(13002)?;
-    let runs = ctx
-        .player_state?
-        .read(Some(_commander.0), |doc| doc.commission_runs.clone())?;
-    let state = crate::operations::commission_run::project(payload, &runs)
-        .unwrap_or_else(|| payload.to_vec());
+    let state = ctx.player_state?.read(Some(_commander.0), |doc| {
+        crate::operations::commission_run::projected_events(payload, doc)
+    })??;
     let list = proto::Sc13002::decode(state.as_slice())
         .ok()?
         .collection_list;
