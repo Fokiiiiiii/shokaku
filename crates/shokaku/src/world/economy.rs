@@ -435,7 +435,15 @@ pub fn use_item(
                 "usage_world_healing" | "usage_world_healing_value" => {
                     if usage == "usage_world_healing" {
                         let amount = args.get(1)?.checked_mul(request.count)?;
-                        for id in &world.ship_ids {
+                        let limit = *args.first()? as usize;
+                        if request.arg.is_empty() || request.arg.len() > limit {
+                            return None;
+                        }
+                        let mut seen = std::collections::BTreeSet::new();
+                        for id in &request.arg {
+                            if !world.ship_ids.contains(id) || !seen.insert(*id) {
+                                return None;
+                            }
                             let hp = world.ship_hp.entry(*id).or_insert(10000);
                             *hp = hp.saturating_add(amount).min(10000);
                         }
@@ -500,6 +508,7 @@ pub fn use_item(
                 _ => return None,
             }
             world.world_items.insert(request.id, count - request.count);
+            super::tasks::refresh_progress(world, ctx.gamedata?);
             Some(drop_list)
         })()
         .ok_or(())

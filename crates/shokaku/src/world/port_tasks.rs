@@ -213,42 +213,6 @@ pub fn repair(
     })
 }
 
-fn group_info(
-    id: u32,
-    ship_ids: &[u32],
-    commanders: &[proto::Commandersinfo],
-    world: &crate::world::state::WorldProgress,
-) -> proto::Groupinchapter {
-    proto::Groupinchapter {
-        id,
-        ship_list: ship_ids
-            .iter()
-            .map(|ship_id| proto::Shipinchapter {
-                id: *ship_id,
-                hp_rant: world.ship_hp.get(ship_id).copied().unwrap_or(10000),
-                buff_list: Vec::new(),
-            })
-            .collect(),
-        pos: proto::Chaptercellpos {
-            row: world.row,
-            column: world.column,
-        },
-        loss_flag: 0,
-        box_strategy_list: Vec::new(),
-        ship_strategy_list: Vec::new(),
-        strategy_ids: Vec::new(),
-        bullet: 0,
-        start_pos: proto::Chaptercellpos { row: 4, column: 4 },
-        attach_list: Vec::new(),
-        damage_level: 0,
-        buff_list: Vec::new(),
-        commander_list: commanders.to_vec(),
-        kill_count: 0,
-        cmd_collection: None,
-        bullet_max: 0,
-    }
-}
-
 pub fn redeploy(
     ctx: &crate::network::router::Ctx<'_>,
     commander: crate::network::router::Commander,
@@ -286,17 +250,28 @@ pub fn redeploy(
         world.action_power -= spend;
         world.action_power_extra -= REDEPLOY_STAMINA_COST - spend;
         world.world_fleets.clear();
-        let fleets = request.elite_fleet_list;
-        for (index, fleet) in fleets.iter().enumerate() {
+        world.fleet_positions.clear();
+        world.fleet_commanders.clear();
+        world.salvage.clear();
+        world.active_fleet = 1;
+        for (index, fleet) in request.elite_fleet_list.iter().enumerate() {
+            if fleet.commanders.len() > 2 {
+                return Err(());
+            }
             let id = u32::try_from(index + 1).map_err(|_| ())?;
             world.world_fleets.insert(id, fleet.ship_id_list.clone());
-            response.group_list.push(group_info(
+            world.fleet_positions.insert(id, (world.row, world.column));
+            world.fleet_commanders.insert(
                 id,
-                &fleet.ship_id_list,
-                &fleet.commanders,
-                world,
-            ));
+                fleet
+                    .commanders
+                    .iter()
+                    .filter(|cat| cat.id != 0)
+                    .map(|cat| (cat.pos, cat.id))
+                    .collect(),
+            );
         }
+        response.group_list = world.info().group_list;
         Ok(true)
     })?;
     if matches!(outcome, Ok(true)) {
@@ -322,7 +297,7 @@ fn fill_daily_offer(
                 gamedata
                     .and_then(|data| data.world_task(*id))
                     .and_then(|row| number(row, "server_type"))
-                    == Some(1)
+                    .is_some_and(|kind| matches!(kind, 1 | 3))
             })
             .filter(|id| {
                 !world
@@ -428,7 +403,19 @@ pub fn trigger_daily_tasks(
             let Some(config) = ctx.gamedata.and_then(|data| data.world_task(id)) else {
                 continue;
             };
-            let progress = number(config, "complete_parameter_num").unwrap_or(1).max(1);
+            if world.tasks.len() >= super::tasks::WORLD_TASK_LIMIT {
+                let Some(index) = world.tasks.iter().position(|task| task.submit_time != 0) else {
+                    result_code = 6;
+                    break;
+                };
+                world.tasks.remove(index);
+            }
+            if number(config, "complete_condition") == Some(8)
+                && let Some(effect) = config["complete_parameter"][0].as_u64()
+            {
+                world.world_task_events.remove(&(effect as u32));
+            }
+            let progress = super::tasks::task_progress(world, config);
             let task = crate::world::tasks::WorldTask {
                 id,
                 progress,
@@ -439,6 +426,10 @@ pub fn trigger_daily_tasks(
             world.daily_task_ids.retain(|daily_id| *daily_id != id);
             response.task_list.push(task_info(&task));
             world.tasks.push(task);
+            world.world_task_acceptances.insert(id);
+        }
+        if let Some(data) = ctx.gamedata {
+            super::tasks::refresh_progress(world, data);
         }
         if response.task_list.is_empty() {
             response.result = result_code;

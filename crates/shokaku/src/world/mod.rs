@@ -5,5 +5,6 @@ pub(crate) mod intro;
 pub mod meta;
 pub mod port_tasks;
 pub(crate) mod routes;
+pub(crate) mod sector;
 pub mod state;
 pub mod tasks;

@@ -67,6 +67,18 @@ pub struct LimitChallengeState {
 }
 
 impl LimitChallengeState {
+    fn record(&mut self, month: u32, id: u32, time: u32) {
+        if self.month != month {
+            self.month = month;
+            self.passed.clear();
+        }
+        self.passed.insert(id);
+        self.times
+            .entry(id)
+            .and_modify(|old| *old = (*old).min(time))
+            .or_insert(time);
+    }
+
     pub fn valid(&self) -> bool {
         self.month <= 30_000
             && self.times.len() <= 36
@@ -130,10 +142,8 @@ pub fn limit_challenge_info(
             .limit_challenge
             .get_or_insert_with(LimitChallengeState::default);
         if state.month != month {
-            *state = LimitChallengeState {
-                month,
-                ..LimitChallengeState::default()
-            };
+            state.month = month;
+            state.passed.clear();
         }
         Ok::<_, ()>(state.clone())
     })?;
@@ -181,32 +191,94 @@ pub fn limit_challenge_award(
             drop_list: Vec::new(),
         });
     }
+    let data = ctx.gamedata?;
     let result = ctx.player_state?.write(Some(commander.0), |document| {
-        let Some(state) = document.limit_challenge.as_mut() else {
-            return Err(INVALID);
-        };
-        if request
-            .challengeids
-            .iter()
-            .any(|id| !state.passed.contains(id) || state.awarded.contains(id))
-            || request
-                .challengeids
-                .iter()
-                .enumerate()
-                .any(|(index, id)| request.challengeids[..index].contains(id))
-        {
-            return Err(INVALID);
+        let month = crate::minigame::game_room_settlement::month(
+            ctx.clock.unix_seconds(),
+            &document.region,
+        );
+        let state = document
+            .limit_challenge
+            .as_mut()
+            .filter(|state| state.month == month)
+            .ok_or(())?;
+        let mut seen = BTreeSet::new();
+        let mut drops = Vec::new();
+        for id in &request.challengeids {
+            if !seen.insert(*id) || !state.passed.contains(id) || state.awarded.contains(id) {
+                return Err(());
+            }
+            let row = data
+                .world_config("expedition_constellation_challenge_template", *id)
+                .ok_or(())?;
+            for entry in row["award_display"].as_array().ok_or(())? {
+                let kind = entry[0].as_u64().ok_or(())? as u32;
+                let id = entry[1].as_u64().ok_or(())? as u32;
+                let number = entry[2].as_u64().ok_or(())? as u32;
+                let attire = document.attire.get_or_insert_with(Default::default);
+                match kind {
+                    14 => {
+                        attire.earned_icon_frames.insert(id);
+                    }
+                    15 => {
+                        attire.earned_chat_frames.insert(id);
+                    }
+                    _ => return Err(()),
+                }
+                drops.push(crate::proto::Dropinfo {
+                    r#type: kind,
+                    id,
+                    number,
+                });
+            }
         }
-        state.awarded.extend(request.challengeids);
-        Ok(())
+        state.awarded.extend(seen);
+        Ok(drops)
     })?;
-    Some(Sc24023 {
-        result: match result {
-            Ok(()) => 0,
-            Err(StoreError::Rejected(code)) => code,
-            Err(StoreError::Persist(_)) => INVALID,
+    Some(match result {
+        Ok(drop_list) => Sc24023 {
+            result: 0,
+            drop_list,
         },
-        drop_list: Vec::new(),
+        Err(_) => Sc24023 {
+            result: INVALID,
+            drop_list: Vec::new(),
+        },
+    })
+}
+
+pub(crate) const SYSTEM_LIMIT_CHALLENGE: u32 = 14;
+
+pub(crate) fn limit_challenge_finish(
+    ctx: &Ctx<'_>,
+    commander: Commander,
+    request: crate::proto::Cs40003,
+) -> Option<crate::proto::Sc40004> {
+    let data = ctx.gamedata?;
+    let result = ctx.player_state?.write(Some(commander.0), |doc| {
+        let month =
+            crate::minigame::game_room_settlement::month(ctx.clock.unix_seconds(), &doc.region);
+        let stages = data
+            .world_config("constellation_challenge_month", month % 12 + 1)
+            .and_then(|row| row["stage"].as_array())
+            .ok_or(())?;
+        let id = stages
+            .iter()
+            .filter_map(|id| id.as_u64().map(|id| id as u32))
+            .find(|id| {
+                data.world_config("expedition_constellation_challenge_template", *id)
+                    .is_some_and(|row| row["dungeon_id"].as_u64() == Some(u64::from(request.data)))
+            })
+            .ok_or(())?;
+        if request.score.unwrap_or_default() > 1 {
+            let state = doc.limit_challenge.get_or_insert_with(Default::default);
+            state.record(month, id, request.total_time);
+        }
+        Ok::<_, ()>(())
+    })?;
+    Some(crate::proto::Sc40004 {
+        result: u32::from(result.is_err()),
+        ..Default::default()
     })
 }
 
