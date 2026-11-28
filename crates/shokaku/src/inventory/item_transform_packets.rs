@@ -232,6 +232,17 @@ pub fn use_item(ctx: &Ctx<'_>, commander: Commander, request: Cs15002) -> Option
             id: request.id,
             count: u64::from(request.count),
         };
+        if usage == "usage_dorm_lv_up" {
+            if request.count != 1 {
+                return Err(());
+            }
+            let ledger = inventory
+                .spend(&doc.inventory.clone().unwrap_or_default(), &[cost])
+                .map_err(|_| ())?;
+            crate::backyard::ops::expand_area(ctx, doc).ok_or(())?;
+            doc.inventory = Some(ledger);
+            return Ok(());
+        }
         if usage == "usage_food" {
             let amount = crate::player::gamedata::list_entry(item.usage_arg.as_ref().ok_or(())?, 0)
                 .and_then(Value::as_u64)

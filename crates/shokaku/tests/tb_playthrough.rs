@@ -1,6 +1,7 @@
 #[allow(dead_code)]
 mod common;
 
+use prost::Message;
 use serde_json::Value;
 use shokaku::{
     educate::{new_choices, new_final, new_flow, new_lifecycle, new_packets},
@@ -154,7 +155,6 @@ fn jp_new_educate_playthroughs_persist_through_endings() {
     let nodes = table(&root, "node");
     let conditions = table(&root, "condition");
     let events = table(&root, "site_event_group");
-    let goods = table(&root, "shop");
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, _, _) = common::start(&path, &snapshot);
     drop(server);
@@ -181,10 +181,9 @@ fn jp_new_educate_playthroughs_persist_through_endings() {
         };
     }
 
-    for (id, normal, travel, money) in [(1, 1, 4, 1), (2, 7, 10, 301)] {
+    for (id, normal, travel, shop) in [(1, 1, 4, 5), (2, 7, 10, 3002)] {
         let finish = |ctx: &Ctx<'_>, node| finish_nodes(ctx, id, node, &nodes, &conditions);
         let mut state = load();
-        let mut shopped = false;
         let mut branched = false;
         for turn in 1..=20 {
             let ctx = context!(&state);
@@ -242,6 +241,51 @@ fn jp_new_educate_playthroughs_persist_through_endings() {
             let map = new_packets::get_map(&ctx, commander, Cs29060 { id }).unwrap();
             assert_eq!(map.result, 0);
             let site = map.fsm_site.unwrap();
+            if turn == 8 {
+                assert!(!site.shops.is_empty(), "character {id}");
+                let stocked = state
+                    .write(Some(commander.0), |doc| {
+                        let character = doc
+                            .new_educate
+                            .as_mut()
+                            .unwrap()
+                            .characters
+                            .get_mut(&id)
+                            .unwrap();
+                        let mut tb = Tbinfo::decode(character.tb.as_slice()).unwrap();
+                        tb.fsm.cache[0].cache_site[0].shops = vec![shop];
+                        character.tb = tb.encode_to_vec();
+                        Ok::<_, ()>(())
+                    })
+                    .unwrap();
+                assert!(stocked.is_ok(), "character {id}, shop {shop}");
+                let request = || Cs29066 { id, shop, num: 1 };
+                let reply = new_packets::shopping(&ctx, commander, request()).unwrap();
+                assert_eq!(reply.result, 0, "character {id}, shop {shop}");
+                assert!(!reply.drop.base_drop.is_empty());
+                drop(state);
+                state = load();
+                let ctx = context!(&state);
+                let reopened = new_packets::get_map(&ctx, commander, Cs29060 { id })
+                    .unwrap()
+                    .fsm_site
+                    .unwrap();
+                assert_eq!(reopened.shops, [shop]);
+                assert_eq!(
+                    reopened.buys,
+                    [Kvdata {
+                        key: shop,
+                        value: 1
+                    }]
+                );
+                assert_ne!(
+                    new_packets::shopping(&ctx, commander, request())
+                        .unwrap()
+                        .result,
+                    0
+                );
+            }
+            let ctx = context!(&state);
             if turn == 2 || turn == 3 {
                 for work_id in [travel, travel, normal] {
                     let visit =
@@ -286,28 +330,6 @@ fn jp_new_educate_playthroughs_persist_through_endings() {
                     new_packets::map_ship(&ctx, commander, Cs29068 { id, character }).unwrap();
                 assert_eq!(visit.result, 0);
                 finish(&ctx, visit.first_node);
-            }
-            if turn >= 8 && !shopped {
-                let tb = read(&ctx, id).tb;
-                let cash = tb
-                    .res
-                    .resource
-                    .iter()
-                    .find(|v| v.key == money)
-                    .unwrap()
-                    .value;
-                if let Some(shop) = site.shops.into_iter().find(|shop| {
-                    matches!(goods[shop]["goods_type"].as_u64(), Some(1..=3))
-                        && goods[shop]["resource_num"]
-                            .as_u64()
-                            .is_some_and(|cost| cost <= u64::from(cash))
-                }) {
-                    let reply =
-                        new_packets::shopping(&ctx, commander, Cs29066 { id, shop, num: 1 })
-                            .unwrap();
-                    assert_eq!(reply.result, 0);
-                    shopped = true;
-                }
             }
             let value = match (id, row["stage"].as_u64().unwrap() > 1) {
                 (1, false) => 1106,
@@ -377,7 +399,6 @@ fn jp_new_educate_playthroughs_persist_through_endings() {
                 assert_eq!(read(&context!(&state), id).tb, before);
             }
         }
-        assert!(shopped, "character {id}");
         assert!(branched, "character {id}");
         let ctx = context!(&state);
         let endings = new_lifecycle::get_endings(&ctx, commander, Cs29003 { id }).unwrap();

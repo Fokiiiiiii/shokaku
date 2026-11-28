@@ -12,6 +12,7 @@ const RESULT_OK: u32 = 0;
 const RESULT_FAILED: u32 = 1;
 const MAX_NAME_CHARS: usize = 20;
 const MAX_FLOORS: u32 = 2;
+const MAX_DORM_LEVEL: u32 = 4;
 const MAX_SHIPS_PER_FLOOR: usize = 6;
 const TRAINING_INTERVAL_SECONDS: u32 = 15 * 60;
 
@@ -105,6 +106,19 @@ pub(crate) fn add_starter_furniture(
             });
         }
     }
+}
+
+pub(crate) fn expand_area(ctx: &Ctx<'_>, doc: &mut PlayerDocument) -> Option<()> {
+    let mut dorm = read_snapshot(ctx, doc)?;
+    if dorm.lv >= MAX_DORM_LEVEL {
+        return None;
+    }
+    let next_level = dorm.lv + 1;
+    ctx.gamedata?
+        .backyard_config("dorm_data_template", next_level)?;
+    dorm.lv = next_level;
+    save_snapshot(doc, &dorm);
+    Some(())
 }
 
 pub(crate) fn add_food(ctx: &Ctx<'_>, doc: &mut PlayerDocument, food: u32) -> Option<()> {
