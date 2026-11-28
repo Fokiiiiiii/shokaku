@@ -204,12 +204,7 @@ pub fn start_lesson(ctx: &Ctx<'_>, commander: Commander, request: Cs22201) -> Op
             class_info: None,
         });
     };
-    if skill.skill_lv >= max_level
-        || duration == 0
-        || base_exp == 0
-        || request.room_id == 0
-        || request.room_id > academy.skill_class_num
-    {
+    if skill.skill_lv >= max_level || duration == 0 || base_exp == 0 || request.room_id == 0 {
         return Some(Sc22202 {
             result: 1,
             class_info: None,
@@ -239,7 +234,13 @@ pub fn start_lesson(ctx: &Ctx<'_>, commander: Commander, request: Cs22201) -> Op
     let base_inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
     let response = crate::fleet::naval_academy::with_state(ctx, commander, |doc| {
         let mut academy_state = doc.academy.clone().unwrap_or_default();
-        if academy_state.lessons.contains_key(&request.room_id)
+        let room_count = academy.skill_class_num.saturating_add(
+            doc.normal_shop
+                .as_ref()
+                .map_or(0, |shop| crate::shop::normal::capacity(shop, 9)),
+        );
+        if request.room_id > room_count
+            || academy_state.lessons.contains_key(&request.room_id)
             || academy_state
                 .lessons
                 .values()
@@ -258,7 +259,7 @@ pub fn start_lesson(ctx: &Ctx<'_>, commander: Commander, request: Cs22201) -> Op
                             && !academy_state.lessons.contains_key(&entry.room_id)
                     })
                     .count()
-                >= academy.skill_class_num as usize
+                >= room_count as usize
         {
             return Err(());
         }

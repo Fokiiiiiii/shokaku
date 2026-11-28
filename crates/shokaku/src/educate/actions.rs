@@ -20,14 +20,6 @@ const RES_MOOD: u32 = 2;
 const RES_SITE: u32 = 3;
 const RES_FAVOR: u32 = 4;
 const MAX_RESOURCE: u32 = 99_999;
-const WEEKLY_PLAN_DROPS: [(u32, u32, i32); 6] = [
-    (DROP_ATTR, 101, 2),
-    (DROP_ATTR, 102, 2),
-    (DROP_RESOURCE, RES_MONEY, 5),
-    (DROP_RESOURCE, RES_MOOD, 5),
-    (DROP_RESOURCE, RES_FAVOR, 10),
-    (DROP_ATTR, 201, 2),
-];
 const FAVOR_EXP: [u32; 6] = [50, 50, 50, 100, 100, 200];
 const FAVOR_MAX_LEVEL: u32 = 7;
 const ENDING_TIME: ChildTime = ChildTime {
@@ -167,6 +159,40 @@ const OPTION_BRANCHES: &[(u32, u32)] = &[
     (17052, 170520),
     (17053, 170530),
 ];
+
+const SITE_OPTIONS: &[(u32, &[u32])] = &[
+    (
+        110,
+        &[1103, 1104, 1105, 1106, 1107, 1108, 1109, 1110, 11032, 11033],
+    ),
+    (111, &[1112, 11122, 11123]),
+    (120, &[1204, 1205, 1206, 1207, 12042, 12043]),
+    (
+        121,
+        &[1211, 1212, 1213, 12112, 12113, 12122, 12123, 12132, 12133],
+    ),
+    (
+        130,
+        &[1304, 1305, 1306, 1307, 1308, 1309, 1310, 1321, 13042, 13043],
+    ),
+    (131, &[1311, 1312, 1313, 13112, 13122, 13132]),
+    (140, &[1403, 1404, 1405, 1406, 14032, 14033]),
+    (141, &[1411, 1412, 1413, 14112, 14122, 14132]),
+    (150, &[1501, 1502, 1503, 1504]),
+    (
+        160,
+        &[
+            1601, 16012, 16013, 1602, 1603, 1604, 1605, 1606, 1607, 1608, 1609, 16022, 16023,
+        ],
+    ),
+    (
+        170,
+        &[
+            1701, 17012, 17013, 1702, 17022, 17023, 1705, 1706, 1707, 1708, 1709, 1710, 1711, 1712,
+            1713, 1714, 1715, 1716, 1717, 1718, 1719, 1720, 1721, 1722, 1723, 17052, 17053,
+        ],
+    ),
+];
 pub struct ExecutePlans;
 impl Packet for ExecutePlans {
     const REQUEST: u16 = 27002;
@@ -214,23 +240,104 @@ pub fn execute_plans(ctx: &Ctx<'_>, commander: Commander, request: Cs27002) -> O
             return Err(INVALID);
         }
 
-        for (index, (kind, id, amount)) in WEEKLY_PLAN_DROPS.iter().enumerate() {
-            let drop = ChildDrop {
-                r#type: *kind,
-                id: *id,
-                number: *amount,
+        let mut plan_rows = Vec::new();
+        let mut planned_specials = std::collections::BTreeSet::new();
+        let next = next_week(&child.cur_time);
+        let mut money_cost = 0u32;
+        let mut mood_cost = 0u32;
+        for cell in &child.plans {
+            let Some(value) = cell.value.first() else {
+                continue;
             };
-            apply_drop(&mut child, &drop);
-            response.plan_results.push(ChildPlanResult {
-                day: index as u32 + 1,
-                index: 1,
-                plan_drops: vec![drop],
-                event_drops: Vec::new(),
-                spec_event_drops: Vec::new(),
-            });
+            if let Some(id) = value.spec_event_id.filter(|&id| id != 0) {
+                let row = ctx
+                    .gamedata
+                    .and_then(|data| data.world_config("child_event_special", id))
+                    .ok_or(INVALID)?;
+                let date = row.get("date");
+                let start = date.and_then(|date| date[0][3].as_u64()).unwrap_or(1);
+                let end = date.and_then(|date| date[1][3].as_u64()).unwrap_or(3);
+                let time = crate::proto::ChildTime {
+                    day: cell.day,
+                    ..next
+                };
+                if row["type"].as_u64() != Some(1)
+                    || child.spec_events.contains(&id)
+                    || !(start..=end).contains(&u64::from(cell.index))
+                    || !super::lifecycle::special_event_time_open(date, &time)
+                    || row["child_attr2"].as_u64().is_some_and(|attr| {
+                        attr != 0
+                            && attr != u64::from(super::lifecycle::educate_personality(&child))
+                    })
+                {
+                    return Err(INVALID);
+                }
+                planned_specials.insert(id);
+                continue;
+            }
+            let plan_id = value.plan_id.unwrap_or_default();
+            if plan_id == 0 {
+                continue;
+            }
+            let Some(row) = ctx
+                .gamedata
+                .and_then(|data| data.world_config("child_plan", plan_id))
+            else {
+                return Err(INVALID);
+            };
+            let Some(money) = row
+                .get("cost_resource1")
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|value| u32::try_from(value).ok())
+            else {
+                return Err(INVALID);
+            };
+            let Some(mood) = row
+                .get("cost_resource2")
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|value| u32::try_from(value).ok())
+            else {
+                return Err(INVALID);
+            };
+            money_cost = money_cost.checked_add(money).ok_or(INVALID)?;
+            mood_cost = mood_cost.checked_add(mood).ok_or(INVALID)?;
+            let Some(drops) = plan_drops(row) else {
+                return Err(INVALID);
+            };
+            plan_rows.push((cell.day, cell.index, drops));
         }
-        child.cur_time = next_week(&child.cur_time);
-        child.site_number = child.site_number.saturating_add(2).min(4);
+        if child.money < money_cost || child.mood < mood_cost {
+            return Err(INVALID);
+        }
+        child.money -= money_cost;
+        child.mood -= mood_cost;
+        response.plan_results = (1..=6)
+            .flat_map(|day| {
+                (1..=3).map(move |index| ChildPlanResult {
+                    day,
+                    index,
+                    plan_drops: Vec::new(),
+                    event_drops: Vec::new(),
+                    spec_event_drops: Vec::new(),
+                })
+            })
+            .collect();
+        for (day, index, drops) in plan_rows {
+            let Some(result) = response
+                .plan_results
+                .iter_mut()
+                .find(|result| result.day == day && result.index == index)
+            else {
+                return Err(INVALID);
+            };
+            for drop in &drops {
+                apply_drop(&mut child, drop);
+            }
+            result.plan_drops = drops;
+        }
+        child.spec_events.extend(planned_specials);
+        child.cur_time = next;
+        child.site_number = site_number(&child.cur_time);
         child.plans.clear();
         document.educate = Some(child.encode_to_vec());
         Ok(())
@@ -251,7 +358,9 @@ pub fn map_site(ctx: &Ctx<'_>, commander: Commander, request: Cs27004) -> Option
         branch_id: 0,
     };
     let result = ctx.player_state?.write(Some(commander.0), |document| {
-        if request.siteid == 0 || request.optionid == 0 {
+        if !SITE_OPTIONS.iter().any(|(site_id, options)| {
+            *site_id == request.siteid && options.contains(&request.optionid)
+        }) {
             return Err(INVALID);
         }
         let Some((_, branch_id)) = OPTION_BRANCHES
@@ -373,7 +482,41 @@ fn apply_drop(child: &mut crate::proto::ChildInfo, drop: &ChildDrop) {
             RES_FAVOR => child.favor.exp = child.favor.exp.saturating_add_signed(drop.number),
             _ => {}
         },
+        3 if drop.number > 0 => {
+            if let Some(item) = child.items.iter_mut().find(|item| item.id == drop.id) {
+                item.num = item.num.saturating_add(drop.number as u32);
+            } else {
+                child.items.push(crate::proto::ChildItem {
+                    id: drop.id,
+                    num: drop.number as u32,
+                });
+            }
+        }
         _ => {}
+    }
+}
+
+fn plan_drops(row: &serde_json::Value) -> Option<Vec<ChildDrop>> {
+    row.get("result_display")?
+        .as_array()?
+        .iter()
+        .map(|entry| {
+            let values = entry.as_array()?;
+            Some(ChildDrop {
+                r#type: u32::try_from(values.first()?.as_u64()?).ok()?,
+                id: u32::try_from(values.get(1)?.as_u64()?).ok()?,
+                number: i32::try_from(values.get(2)?.as_i64()?).ok()?,
+            })
+        })
+        .collect()
+}
+
+fn site_number(time: &ChildTime) -> u32 {
+    match time.month {
+        0..=3 => 0,
+        4..=5 => 2,
+        6..=9 => 3,
+        _ => 4,
     }
 }
 
@@ -382,13 +525,13 @@ fn next_week(time: &ChildTime) -> ChildTime {
         ChildTime {
             month: time.month.saturating_add(1),
             week: 1,
-            day: 1,
+            day: time.day,
         }
     } else {
         ChildTime {
             month: time.month,
             week: time.week + 1,
-            day: 1,
+            day: time.day,
         }
     }
 }

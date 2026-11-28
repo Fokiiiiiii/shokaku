@@ -101,6 +101,10 @@ pub struct PlayerDocument {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub month_shop: Option<crate::shop::misc::MonthShopState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normal_shop: Option<crate::shop::normal::NormalShopState>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub shop_activity_points: BTreeMap<u32, u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity_boss_marks: Option<crate::activity::packets::BossMarks>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mini_game_shop: Option<crate::minigame::shop::MiniGameShopState>,
@@ -617,6 +621,8 @@ impl Default for PlayerDocument {
             city_rebuild: None,
             activity_shop_purchases: None,
             month_shop: None,
+            normal_shop: None,
+            shop_activity_points: BTreeMap::new(),
             activity_boss_marks: None,
             mini_game_shop: None,
             activity_extra: None,

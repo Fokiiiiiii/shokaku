@@ -5,6 +5,7 @@ pub mod new_final;
 pub mod new_flow;
 pub mod new_lifecycle;
 pub mod new_packets;
+mod new_rules;
 pub mod packets;
 pub mod queries;
 pub mod routes;

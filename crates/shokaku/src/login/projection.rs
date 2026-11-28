@@ -1056,6 +1056,22 @@ pub fn project_with_data(
                 data,
             )?;
         }
+        if original.packet_id == 11200 && !doc.shop_activity_points.is_empty() {
+            let mut activities = crate::proto::Sc11200::decode(payload.as_slice()).ok()?;
+            for activity in &mut activities.activity_list {
+                if let Some(points) = doc.shop_activity_points.get(&activity.id) {
+                    activity.data1 =
+                        Some(activity.data1.unwrap_or_default().saturating_add(*points));
+                }
+            }
+            payload = activities.encode_to_vec();
+        }
+        if matches!(original.packet_id, 11003 | 12201 | 14001 | 22001)
+            && let Some(shop) = &doc.normal_shop
+        {
+            payload =
+                crate::shop::normal::project(&payload, original.packet_id, shop, &doc.region, now)?;
+        }
         if !ship_list_changed
             && (grant.is_some() || !roster.owned_ids().is_empty())
             && let Some(tag) = ship_count_tag(original.packet_id)

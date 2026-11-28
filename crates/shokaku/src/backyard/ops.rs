@@ -140,7 +140,7 @@ pub(crate) fn read_snapshot_for_harvest(
     read_snapshot(ctx, doc)
 }
 
-fn save_snapshot(doc: &mut PlayerDocument, snapshot: &proto::Sc19001) {
+pub(crate) fn save_snapshot(doc: &mut PlayerDocument, snapshot: &proto::Sc19001) {
     doc.backyard = Some(BackyardState {
         snapshot: snapshot.encode_to_vec(),
         ship_intimacy: doc

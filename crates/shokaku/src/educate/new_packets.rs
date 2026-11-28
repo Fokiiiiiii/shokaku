@@ -1,5 +1,10 @@
-use crate::proto;
+use super::{
+    new_lifecycle::NewEducateCharacter,
+    new_rules::{Reward, triggered},
+};
+use crate::{player::gamedata::GameData, proto};
 use prost::Message;
+use serde_json::Value;
 
 const INVALID: u32 = 1;
 const SYSTEM_MAP: u32 = 4;
@@ -8,6 +13,7 @@ const SYSTEM_ASSESS: u32 = 6;
 const SYSTEM_TOPIC: u32 = 3;
 const SYSTEM_TALENT: u32 = 2;
 const SYSTEM_MIND: u32 = 9;
+const SYSTEM_CHOOSE: u32 = 10;
 const EMPTY_NODE: u32 = 0;
 const SHOP_REFRESH_PRICE: u32 = 150;
 const SHOP_REFRESH_TICKET_ID: u32 = 305;
@@ -44,6 +50,72 @@ struct NormalSite {
     reward: u32,
 }
 
+fn number(row: &Value, key: &str) -> Option<u32> {
+    row.get(key)?.as_u64()?.try_into().ok()
+}
+
+fn element(row: &Value, index: usize) -> Option<&Value> {
+    row.get(index).or_else(|| row.get((index + 1).to_string()))
+}
+
+fn read_drop(row: &Value) -> Option<proto::Tbdrop> {
+    Some(proto::Tbdrop {
+        r#type: element(row, 0)?.as_u64()?.try_into().ok()?,
+        id: element(row, 1)?.as_u64()?.try_into().ok()?,
+        number: element(row, 2)?.as_i64()?.try_into().ok()?,
+    })
+}
+
+fn configured_cost(row: &Value, key: &str) -> Option<(u32, u32)> {
+    let cost = row.get(key)?;
+    if element(cost, 0)?.as_u64()? != 2 {
+        return None;
+    }
+    Some((
+        element(cost, 1)?.as_u64()?.try_into().ok()?,
+        element(cost, 2)?.as_u64()?.try_into().ok()?,
+    ))
+}
+
+fn pay(resources: &mut [proto::Kvdata], id: u32, amount: u32) -> Result<(), ()> {
+    if amount == 0 {
+        return Ok(());
+    }
+    let stock = resources
+        .iter_mut()
+        .find(|entry| entry.key == id)
+        .ok_or(())?;
+    stock.value = stock.value.checked_sub(amount).ok_or(())?;
+    Ok(())
+}
+
+fn add_amount(entries: &mut Vec<proto::Kvdata>, id: u32, amount: i32, min: u32, max: u32) {
+    let current = entries
+        .iter()
+        .find(|entry| entry.key == id)
+        .map_or(0, |entry| entry.value);
+    let value = current.saturating_add_signed(amount).clamp(min, max);
+    if let Some(entry) = entries.iter_mut().find(|entry| entry.key == id) {
+        entry.value = value;
+    } else {
+        entries.push(proto::Kvdata { key: id, value });
+    }
+}
+
+fn add_resource(tb: &mut proto::Tbinfo, data: Option<&GameData>, id: u32, amount: i32) {
+    let limits = data.and_then(|data| data.child2_resource.get(&id));
+    let min = limits.and_then(|row| number(row, "min_value")).unwrap_or(0);
+    let max = limits
+        .and_then(|row| number(row, "max_value"))
+        .unwrap_or(match id {
+            2 | 302 => 100,
+            3 | 305 => 3,
+            303 => 99,
+            _ => u32::MAX,
+        });
+    add_amount(&mut tb.res.resource, id, amount, min, max.max(min));
+}
+
 fn normal_site(id: u32) -> Option<NormalSite> {
     if !(1..=12).contains(&id) {
         return None;
@@ -77,31 +149,21 @@ fn normal_site(id: u32) -> Option<NormalSite> {
     })
 }
 
-fn configured_normal_site(
-    data: Option<&crate::player::gamedata::GameData>,
-    id: u32,
-) -> Option<NormalSite> {
+fn configured_normal_site(data: Option<&GameData>, id: u32) -> Option<NormalSite> {
     let Some(row) = data.and_then(|data| data.child2_site_normal(id)) else {
         return normal_site(id);
     };
-    let number = |value: &serde_json::Value| value.as_u64().and_then(|n| u32::try_from(n).ok());
-    let element = |value: &serde_json::Value, index: usize| -> Option<serde_json::Value> {
-        value
-            .get(index)
-            .or_else(|| value.get((index + 1).to_string()))
-            .cloned()
-    };
-    let cost = row.get("cost")?;
+    let (cost_resource, cost) = configured_cost(row, "cost")?;
     let reward = element(row.get("drop_display")?, 0)?;
     Some(NormalSite {
         id,
-        character: number(row.get("character")?)?,
-        node: number(row.get("node_id")?)?,
-        cost_resource: number(&element(cost, 1)?)?,
-        cost: number(&element(cost, 2)?)?,
-        reward_type: number(&element(&reward, 0)?)?,
-        resource: number(&element(&reward, 1)?)?,
-        reward: number(&element(&reward, 2)?)?,
+        character: number(row, "character")?,
+        node: number(row, "node_id")?,
+        cost_resource,
+        cost,
+        reward_type: element(reward, 0)?.as_u64()?.try_into().ok()?,
+        resource: element(reward, 1)?.as_u64()?.try_into().ok()?,
+        reward: element(reward, 2)?.as_u64()?.try_into().ok()?,
     })
 }
 
@@ -218,17 +280,26 @@ pub fn enter_assess(
         {
             return Err(());
         }
+        let finished = !super::new_lifecycle::has_assessment(ctx.gamedata, &tb);
         tb.fsm.system_no = SYSTEM_ASSESS;
         tb.fsm.current_node = EMPTY_NODE;
         if let Some(cache) = tb.fsm.cache.first_mut() {
-            cache.cache_eval = vec![proto::Tbfsmcacheeval { is_finished: 0 }];
+            cache.cache_eval = vec![proto::Tbfsmcacheeval {
+                is_finished: u32::from(finished),
+            }];
         }
+        let bonus = if finished {
+            Vec::new()
+        } else {
+            triggered(ctx.gamedata, &tb, 16)
+        };
+        let drop = give_rewards(&mut tb, ctx.gamedata, Vec::new(), bonus);
         character.tb = tb.encode_to_vec();
-        Ok::<_, ()>(())
+        Ok::<_, ()>(drop)
     })?;
     Some(proto::Sc29051 {
         result: if result.is_ok() { 0 } else { INVALID },
-        drop: empty_drops(),
+        drop: result.unwrap_or_else(|_| empty_drops()),
     })
 }
 
@@ -247,6 +318,142 @@ fn map_events(character: u32, mut random_below: impl FnMut(u32) -> u32) -> Vec<u
     selected
 }
 
+fn displayed_sites(data: &GameData, character: u32, kind: u32) -> impl Iterator<Item = u32> + '_ {
+    data.child2_site_display.values().filter_map(move |row| {
+        (number(row, "character") == Some(character) && number(row, "type") == Some(kind))
+            .then(|| number(row, "param"))
+            .flatten()
+    })
+}
+
+pub(super) fn random_below(upper: u32) -> u32 {
+    let mut bytes = [0; 4];
+    if getrandom::fill(&mut bytes).is_err() {
+        return 0;
+    }
+    u32::from_le_bytes(bytes) % upper
+}
+
+fn unlocked(data: Option<&GameData>, id: u32, round: u32, name: &str, default: u32) -> bool {
+    let minimum = data
+        .and_then(|data| data.child2_data.get(&id))
+        .and_then(|row| row.get("unlock"))
+        .and_then(Value::as_array)
+        .and_then(|items| {
+            items.iter().find_map(|item| {
+                (element(item, 0)?.as_str()? == name).then_some(element(item, 1)?.as_u64()?)
+            })
+        })
+        .unwrap_or(u64::from(default));
+    u64::from(round) >= minimum
+}
+
+fn take_random(mut candidates: Vec<u32>, count: usize) -> Vec<u32> {
+    let mut selected = Vec::new();
+    while !candidates.is_empty() && selected.len() < count {
+        let index = random_below(candidates.len() as u32) as usize;
+        selected.push(candidates.swap_remove(index));
+    }
+    selected.sort_unstable();
+    selected
+}
+
+fn round_events(data: Option<&GameData>, tb: &proto::Tbinfo) -> Vec<u32> {
+    if let Some(data) = data.filter(|data| !data.child2_site_display.is_empty()) {
+        let mut candidates: Vec<_> = data
+            .child2_site_display
+            .values()
+            .filter_map(|row| {
+                let id = number(row, "param")?;
+                let event = data.child2_site_event_group.get(&id)?;
+                (number(row, "character") == Some(tb.id)
+                    && number(row, "type") == Some(5)
+                    && event
+                        .get("condition")
+                        .is_some_and(|condition| super::new_rules::matches(data, tb, condition)))
+                .then_some((
+                    id,
+                    row.get("position")?,
+                    number(event, "weight").unwrap_or(1).max(1),
+                ))
+            })
+            .collect();
+        let mut selected = Vec::new();
+        while !candidates.is_empty() && selected.len() < 3 {
+            let mut roll = random_below(candidates.iter().map(|(_, _, weight)| weight).sum());
+            let index = candidates
+                .iter()
+                .position(|(_, _, weight)| {
+                    if roll < *weight {
+                        true
+                    } else {
+                        roll -= weight;
+                        false
+                    }
+                })
+                .expect("positive event weights");
+            let (id, position, _) = candidates.swap_remove(index);
+            selected.push(id);
+            candidates.retain(|(other, at, _)| *other != id && *at != position);
+        }
+        selected.sort_unstable();
+        return selected;
+    }
+    map_events(tb.id, random_below)
+}
+
+fn roll_ship_visits(
+    data: Option<&GameData>,
+    character: u32,
+    round: u32,
+    levels: &std::collections::BTreeMap<u32, u32>,
+) -> Vec<u32> {
+    if !unlocked(
+        data,
+        character,
+        round,
+        "char_event",
+        if character == 1 { 10 } else { 6 },
+    ) {
+        return Vec::new();
+    }
+    let Some(data) = data.filter(|data| !data.child2_site_display.is_empty()) else {
+        return Vec::new();
+    };
+    let mut blue = Vec::new();
+    let mut red = Vec::new();
+    for display in data
+        .child2_site_display
+        .values()
+        .filter(|row| number(row, "character") == Some(character) && number(row, "type") == Some(1))
+    {
+        let Some(id) = number(display, "param") else {
+            continue;
+        };
+        let Some(row) = data.child2_site_character.get(&id) else {
+            continue;
+        };
+        let Some(group) = number(row, "group") else {
+            continue;
+        };
+        let current = levels
+            .get(&group)
+            .map_or_else(|| number(row, "level") == Some(0), |&level| id == level);
+        if !current || !number(row, "node_id").is_some_and(|node| node != 0) {
+            continue;
+        }
+        match display.get("bg").and_then(Value::as_str) {
+            Some("blue") => blue.push(id),
+            Some("red") => red.push(id),
+            _ => (),
+        }
+    }
+    [blue, red]
+        .into_iter()
+        .filter_map(|ids| (!ids.is_empty()).then(|| ids[random_below(ids.len() as u32) as usize]))
+        .collect()
+}
+
 pub fn get_map(
     ctx: &crate::network::router::Ctx<'_>,
     commander: crate::network::router::Commander,
@@ -261,35 +468,38 @@ pub fn get_map(
         let mut tb = decode_tb(character).ok_or(())?;
         if !matches!(
             tb.fsm.system_no,
-            0 | SYSTEM_TALENT | SYSTEM_TOPIC | SYSTEM_MAP | SYSTEM_MIND
+            0 | 1 | SYSTEM_TALENT | SYSTEM_TOPIC | SYSTEM_MAP | SYSTEM_MIND | SYSTEM_CHOOSE
         ) || tb.fsm.current_node != EMPTY_NODE
         {
             return Err(());
         }
-        let mut site = if character.map_round == tb.round.round {
+        repair_closed_map(&mut tb);
+        let existing = if character.map_round == tb.round.round {
             tb.fsm.cache[0].cache_site.first().cloned()
         } else {
             None
-        }
-        .unwrap_or_else(|| proto::Tbfsmcachesite {
-            events: if tb.round.round >= 3 && tb.round.in_temp == 0 {
-                map_events(request.id, |upper| {
-                    let mut bytes = [0; 4];
-                    let _ = getrandom::fill(&mut bytes);
-                    u32::from_le_bytes(bytes) % upper
-                })
+        };
+        let roll = existing.is_none();
+        let site = existing.unwrap_or_else(|| proto::Tbfsmcachesite {
+            events: if tb.round.in_temp == 0
+                && unlocked(ctx.gamedata, tb.id, tb.round.round, "rand_event", 3)
+            {
+                round_events(ctx.gamedata, &tb)
             } else {
                 Vec::new()
             },
-            shops: initial_shop_inventory(request.id),
+            shops: if ctx.gamedata.is_none()
+                || unlocked(ctx.gamedata, tb.id, tb.round.round, "shop", 8)
+            {
+                map_shop_inventory(ctx.gamedata, request.id, false)
+            } else {
+                Vec::new()
+            },
             buys: Vec::new(),
             state: proto::Kvdata { key: 0, value: 0 },
             character_this_round: Vec::new(),
             refresh_count: 0,
         });
-        if site.shops.is_empty() {
-            site.shops = initial_shop_inventory(request.id);
-        }
         tb.fsm.system_no = SYSTEM_MAP;
         let cache = tb.fsm.cache.first_mut().ok_or(())?;
         cache.cache_site = vec![site.clone()];
@@ -301,14 +511,38 @@ pub fn get_map(
                 _ => return Err(()),
             };
         }
+        if let Some(data) = ctx.gamedata {
+            for id in &tb.site.characters {
+                if let Some(group) = data
+                    .child2_site_character
+                    .get(id)
+                    .and_then(|row| number(row, "group"))
+                {
+                    character.map_ship_levels.entry(group).or_insert(*id);
+                }
+            }
+        }
+        if roll && ctx.gamedata.is_some() {
+            tb.site.characters = if tb.round.in_temp != 0 {
+                Vec::new()
+            } else {
+                roll_ship_visits(
+                    ctx.gamedata,
+                    request.id,
+                    tb.round.round,
+                    &character.map_ship_levels,
+                )
+            };
+        }
+        let characters = tb.site.characters.clone();
         character.tb = tb.encode_to_vec();
-        Ok::<_, ()>(site)
+        Ok::<_, ()>((site, characters))
     })?;
     match result {
-        Ok(fsm_site) => Some(proto::Sc29061 {
+        Ok((fsm_site, characters)) => Some(proto::Sc29061 {
             result: 0,
             fsm_site: Some(fsm_site),
-            characters: Vec::new(),
+            characters,
             drop: empty_drops(),
         }),
         Err(_) => Some(proto::Sc29061 {
@@ -327,6 +561,50 @@ pub fn get_map(
     }
 }
 
+pub(super) fn repair_closed_map(tb: &mut proto::Tbinfo) -> bool {
+    if tb.fsm.system_no == SYSTEM_MAP && tb.fsm.current_node != EMPTY_NODE {
+        return false;
+    }
+    let Some(site) = tb
+        .fsm
+        .cache
+        .first_mut()
+        .and_then(|cache| cache.cache_site.first_mut())
+    else {
+        return false;
+    };
+    if site.state == proto::Kvdata::default() {
+        return false;
+    }
+    site.state = proto::Kvdata::default();
+    true
+}
+
+fn resume_cached_map(tb: &mut proto::Tbinfo, map_round: u32) -> Result<(), ()> {
+    if tb.fsm.current_node != EMPTY_NODE
+        || tb.fsm.cache[0].cache_site.is_empty()
+        || !tb.fsm.priority_fsm.is_empty()
+        || !tb.fsm.tarot_selects.is_empty()
+    {
+        return Err(());
+    }
+    if map_round == tb.round.round
+        && (matches!(tb.fsm.system_no, SYSTEM_CHOOSE | SYSTEM_MIND)
+            || tb.fsm.system_no == SYSTEM_TOPIC
+                && tb.fsm.cache[0]
+                    .cache_chat
+                    .first()
+                    .is_some_and(|chat| chat.finished != 0))
+    {
+        tb.fsm.system_no = SYSTEM_MAP;
+    }
+    if tb.fsm.system_no != SYSTEM_MAP {
+        return Err(());
+    }
+    repair_closed_map(tb);
+    Ok(())
+}
+
 pub fn map_normal(
     ctx: &crate::network::router::Ctx<'_>,
     commander: crate::network::router::Commander,
@@ -341,41 +619,12 @@ pub fn map_normal(
             .and_then(|state| state.characters.get_mut(&request.id))
             .ok_or(())?;
         let mut tb = decode_tb(character).ok_or(())?;
-        if tb.id != site.character
-            || tb.fsm.system_no != SYSTEM_MAP
-            || tb.fsm.current_node != EMPTY_NODE
-            || tb.fsm.cache[0].cache_site.is_empty()
-            || !tb.site.works.contains(&site.id)
-        {
+        resume_cached_map(&mut tb, character.map_round)?;
+        if tb.id != site.character || !tb.site.works.contains(&site.id) {
             return Err(());
         }
+        pay(&mut tb.res.resource, site.cost_resource, site.cost)?;
         let map_site = tb.fsm.cache[0].cache_site.first_mut().ok_or(())?;
-        if map_site.state.key != 0 {
-            return Err(());
-        }
-        let resource = tb
-            .res
-            .resource
-            .iter_mut()
-            .find(|resource| resource.key == site.cost_resource)
-            .ok_or(())?;
-        if resource.value < site.cost {
-            return Err(());
-        }
-        resource.value -= site.cost;
-        if let Some(reward) = tb
-            .res
-            .resource
-            .iter_mut()
-            .find(|resource| resource.key == site.resource)
-        {
-            reward.value = reward.value.saturating_add(site.reward);
-        } else {
-            tb.res.resource.push(proto::Kvdata {
-                key: site.resource,
-                value: site.reward,
-            });
-        }
         let count = tb
             .site
             .work_counter
@@ -394,29 +643,17 @@ pub fn map_normal(
             value: site.id,
         };
         tb.fsm.current_node = site.node;
+        let drop = start_map_rewards(
+            &mut tb,
+            character,
+            ctx.gamedata,
+            vec![(site.reward_type, site.resource, site.reward as i32)],
+        );
         character.tb = tb.encode_to_vec();
-        Ok::<_, ()>(site.node)
+        Ok::<_, ()>((site.node, drop))
     })?;
     let (result, first_node, drop) = match result {
-        Ok(node) => (
-            0,
-            node,
-            proto::Tbdrops {
-                base_drop: vec![proto::Tbdrop {
-                    r#type: site
-                        .as_ref()
-                        .map(|site| site.reward_type)
-                        .unwrap_or_default(),
-                    id: site.as_ref().map(|site| site.resource).unwrap_or_default(),
-                    number: site
-                        .as_ref()
-                        .map(|site| site.reward as i32)
-                        .unwrap_or_default(),
-                }],
-                benefit_drop: Vec::new(),
-                display: proto::Tbdisplay::default(),
-            },
-        ),
+        Ok((node, drop)) => (0, node, drop),
         Err(_) => (INVALID, EMPTY_NODE, empty_drops()),
     };
     Some(proto::Sc29063 {
@@ -438,59 +675,51 @@ pub fn map_event(
             .and_then(|state| state.characters.get_mut(&request.id))
             .ok_or(())?;
         let mut tb = decode_tb(character).ok_or(())?;
+        resume_cached_map(&mut tb, character.map_round)?;
         let site = tb.fsm.cache[0].cache_site.first_mut().ok_or(())?;
-        if tb.fsm.system_no != SYSTEM_MAP
-            || tb.fsm.current_node != EMPTY_NODE
-            || !site.events.contains(&request.event)
-            || request.event == 0
-        {
+        if !site.events.contains(&request.event) || request.event == 0 {
             return Err(());
         }
-        if site.state.key != 0 {
-            return Err(());
-        }
-        let (event, node) = MAP_EVENTS
-            .get(request.id.saturating_sub(1) as usize)
-            .and_then(|events| events.iter().find(|(id, _)| *id == request.event))
-            .copied()
-            .ok_or(())?;
-        let action = if request.id == 1 { 3 } else { 303 };
-        let cost = tb
-            .res
-            .resource
-            .iter_mut()
-            .find(|v| v.key == action)
-            .ok_or(())?;
-        if cost.value == 0 {
-            return Err(());
-        }
-        cost.value -= 1;
+        let (node, action, amount) =
+            event_site(ctx.gamedata, request.id, request.event).ok_or(())?;
+        pay(&mut tb.res.resource, action, amount)?;
         site.events.retain(|id| *id != request.event);
         site.state = proto::Kvdata {
             key: 1,
             value: request.event,
         };
-        if let Some(count) = tb.site.event_counter.iter_mut().find(|v| v.key == event) {
-            count.value += 1;
-        } else {
-            tb.site.event_counter.push(proto::Kvdata {
-                key: event,
-                value: 1,
-            });
-        }
+        add_amount(&mut tb.site.event_counter, request.event, 1, 0, u32::MAX);
         tb.fsm.current_node = node;
+        let drop = start_map_rewards(&mut tb, character, ctx.gamedata, Vec::new());
         character.tb = tb.encode_to_vec();
-        Ok::<_, ()>(node)
+        Ok::<_, ()>((node, drop))
     })?;
-    let (result, first_node) = match result {
-        Ok(node) => (0, node),
-        Err(_) => (INVALID, 0),
+    let (result, first_node, drop) = match result {
+        Ok((node, drop)) => (0, node, drop),
+        Err(_) => (INVALID, 0, empty_drops()),
     };
     Some(proto::Sc29065 {
         result,
         first_node,
-        drop: empty_drops(),
+        drop,
     })
+}
+
+fn event_site(data: Option<&GameData>, character: u32, id: u32) -> Option<(u32, u32, u32)> {
+    if let Some(data) = data.filter(|data| !data.child2_site_display.is_empty()) {
+        if !displayed_sites(data, character, 5).any(|candidate| candidate == id) {
+            return None;
+        }
+        let row = data.child2_site_event_group.get(&id)?;
+        let (cost_id, cost) = configured_cost(row, "event_cost")?;
+        return Some((number(row, "node_id")?, cost_id, cost));
+    }
+    let node = MAP_EVENTS
+        .get(character.checked_sub(1)? as usize)?
+        .iter()
+        .find(|(event, _)| *event == id)?
+        .1;
+    Some((node, if character == 1 { 3 } else { 303 }, 1))
 }
 
 pub fn shopping(
@@ -505,89 +734,279 @@ pub fn shopping(
             .and_then(|state| state.characters.get_mut(&request.id))
             .ok_or(())?;
         let mut tb = decode_tb(character).ok_or(())?;
-        if tb.fsm.system_no != SYSTEM_MAP
-            || tb.fsm.current_node != EMPTY_NODE
-            || request.num == 0
-            || request.num > 99
-        {
+        resume_cached_map(&mut tb, character.map_round)?;
+        if request.num == 0 || request.num > 99 {
             return Err(());
         }
-        let site = tb.fsm.cache[0].cache_site.first_mut().ok_or(())?;
+        let data = ctx.gamedata;
+        let good = shop_good(data, request.id, request.shop).ok_or(())?;
+        let site = tb.fsm.cache[0].cache_site.first().ok_or(())?;
         if !site.shops.contains(&request.shop) {
             return Err(());
         }
-        let (money_id, cost, reward_type, reward_id, reward_number) =
-            shop_config(request.id, request.shop).ok_or(())?;
-        let total_cost = cost.checked_mul(request.num).ok_or(())?;
-        let resource = tb
-            .res
-            .resource
-            .iter_mut()
-            .find(|v| v.key == money_id)
-            .ok_or(())?;
-        if resource.value < total_cost {
+        let bought = site
+            .buys
+            .iter()
+            .find(|v| v.key == request.shop)
+            .map_or(0, |v| v.value);
+        if good.limit >= 0 && i64::from(bought) + i64::from(request.num) > good.limit {
             return Err(());
         }
-        resource.value -= total_cost;
-        let buy = site.buys.iter_mut().find(|v| v.key == request.shop);
-        if let Some(buy) = buy {
-            if buy.value.saturating_add(request.num) > 1 {
-                return Err(());
-            }
-            buy.value += request.num;
-        } else {
-            if request.num > 1 {
-                return Err(());
-            }
-            site.buys.push(proto::Kvdata {
-                key: request.shop,
-                value: request.num,
-            });
-        }
-        site.state = proto::Kvdata {
-            key: 4,
-            value: request.shop,
-        };
-        if reward_type == 1 {
-            for _ in 0..request.num {
-                tb.benefit.actives.push(proto::Tbbf {
-                    id: reward_id,
-                    round: tb.round.round,
-                    is_pending: 1,
+        let money_id = if request.id == 1 { 1 } else { 301 };
+        let cost = shop_price(&tb, data, money_id, good.price)
+            .checked_mul(request.num)
+            .ok_or(())?;
+        pay(&mut tb.res.resource, money_id, cost)?;
+        let site = tb.fsm.cache[0].cache_site.first_mut().ok_or(())?;
+        add_amount(
+            &mut site.buys,
+            request.shop,
+            request.num as i32,
+            0,
+            u32::MAX,
+        );
+        let mut drops = empty_drops();
+        let amount = good.amount.saturating_mul(request.num as i32);
+        match good.kind {
+            1 => {
+                let effects = grant_shop_buff(&mut tb, data, good.id);
+                drops.benefit_drop.extend(effects);
+                drops.base_drop.push(proto::Tbdrop {
+                    r#type: 4,
+                    id: good.id,
+                    number: amount,
                 });
             }
-        } else if let Some(attr) = tb.res.attrs.iter_mut().find(|v| v.key == reward_id) {
-            attr.value = attr
-                .value
-                .saturating_add(reward_number.saturating_mul(request.num));
-        } else {
-            tb.res.attrs.push(proto::Kvdata {
-                key: reward_id,
-                value: reward_number.saturating_mul(request.num),
-            });
+            2 | 3 => {
+                let kind = good.kind - 1;
+                grant_amount(&mut tb, data, kind, good.id, amount);
+                drops.base_drop.push(proto::Tbdrop {
+                    r#type: kind,
+                    id: good.id,
+                    number: amount,
+                });
+            }
+            4 => {
+                for pool in good.pools {
+                    for _ in 0..amount {
+                        tb.fsm.priority_fsm.insert(
+                            0,
+                            proto::Tbfsm {
+                                system_no: PRIORITY_CHOOSE,
+                                current_node: pool,
+                                cache: vec![proto::Tbfsmcache {
+                                    cache_nin1: vec![proto::Tbfsmcachenin1 {
+                                        is_from_shop: 1,
+                                        ..Default::default()
+                                    }],
+                                    ..Default::default()
+                                }],
+                                ..Default::default()
+                            },
+                        );
+                    }
+                    drops.base_drop.push(proto::Tbdrop {
+                        r#type: 5,
+                        id: pool,
+                        number: amount,
+                    });
+                }
+            }
+            5 => {
+                for _ in 0..amount {
+                    tb.fsm.priority_fsm.insert(
+                        0,
+                        proto::Tbfsm {
+                            system_no: 101,
+                            cache: vec![proto::Tbfsmcache {
+                                cache_affix_up: vec![proto::Tbfsmcacheaffixup {}],
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        },
+                    );
+                }
+                drops.base_drop.push(proto::Tbdrop {
+                    r#type: 6,
+                    id: good.id,
+                    number: amount,
+                });
+            }
+            _ => return Err(()),
         }
         character.tb = tb.encode_to_vec();
-        Ok::<_, ()>(())
+        Ok::<_, ()>(drops)
     })?;
-    let success = result.is_ok();
-    let drop = result
-        .map(|_| {
-            let (_, _, reward_type, reward_id, reward_number) =
-                shop_config(request.id, request.shop).unwrap_or_default();
-            proto::Tbdrops {
-                base_drop: vec![proto::Tbdrop {
-                    r#type: if reward_type == 1 { 4 } else { 1 },
-                    id: reward_id,
-                    number: reward_number.saturating_mul(request.num) as i32,
-                }],
-                ..empty_drops()
-            }
-        })
-        .unwrap_or_else(|_| empty_drops());
     Some(proto::Sc29067 {
-        result: if success { 0 } else { INVALID },
-        drop,
+        result: if result.is_ok() { 0 } else { INVALID },
+        drop: result.unwrap_or_else(|_| empty_drops()),
     })
+}
+
+struct ShopGood {
+    kind: u32,
+    id: u32,
+    amount: i32,
+    price: u32,
+    limit: i64,
+    pools: Vec<u32>,
+}
+
+fn shop_character(id: u32) -> u32 {
+    match id {
+        1..3000 => 1,
+        3000..4000 => 2,
+        _ => 0,
+    }
+}
+
+fn shop_good(data: Option<&GameData>, character: u32, shop: u32) -> Option<ShopGood> {
+    if shop_character(shop) != character {
+        return None;
+    }
+    if let Some(data) = data.filter(|data| !data.child2_shop.is_empty()) {
+        let row = data.child2_shop.get(&shop)?;
+        let kind = number(row, "goods_type")?;
+        return Some(ShopGood {
+            kind,
+            id: number(row, "goods_id")?,
+            amount: row.get("goods_num")?.as_i64()?.try_into().ok()?,
+            price: number(row, "resource_num")?,
+            limit: row.get("limit_num")?.as_i64()?,
+            pools: row
+                .get("goods_id_list")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|value| value.as_u64()?.try_into().ok())
+                .collect(),
+        });
+    }
+    let (_, price, kind, id, amount) = shop_config(character, shop)?;
+    Some(ShopGood {
+        kind,
+        id,
+        amount: amount as i32,
+        price,
+        limit: 1,
+        pools: Vec::new(),
+    })
+}
+
+fn grant_amount(tb: &mut proto::Tbinfo, data: Option<&GameData>, kind: u32, id: u32, amount: i32) {
+    match kind {
+        1 => {
+            let max = if matches!(id, 201 | 305) {
+                300
+            } else {
+                u32::MAX
+            };
+            add_amount(&mut tb.res.attrs, id, amount, 0, max);
+        }
+        2 => add_resource(tb, data, id, amount),
+        _ => (),
+    }
+}
+
+pub(super) fn buff_effects(data: &GameData, id: u32) -> impl Iterator<Item = &Value> {
+    data.child2_benefit_list
+        .get(&id)
+        .and_then(|row| row.get("content"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|value| {
+            data.child2_benefit
+                .get(&u32::try_from(value.as_u64()?).ok()?)
+        })
+}
+
+fn grant_shop_buff(tb: &mut proto::Tbinfo, data: Option<&GameData>, id: u32) -> Vec<proto::Tbdrop> {
+    let mut granted = Vec::new();
+    if let Some(data) = data {
+        for effect in buff_effects(data, id)
+            .filter(|row| number(row, "trigger") == Some(13))
+            .filter_map(|row| row.get("effect")?.as_array())
+            .flatten()
+        {
+            if element(effect, 0).and_then(Value::as_u64) != Some(2) {
+                continue;
+            }
+            if let Some(reward) = element(effect, 1).and_then(read_drop) {
+                grant_amount(tb, Some(data), reward.r#type, reward.id, reward.number);
+                granted.push(reward);
+            }
+        }
+    }
+    tb.benefit.actives.retain(|active| active.id != id);
+    tb.benefit.actives.push(proto::Tbbf {
+        id,
+        round: tb.round.round,
+        is_pending: u32::from(matches!(tb.fsm.system_no, 5..=7)),
+    });
+    granted
+}
+
+fn shop_price(tb: &proto::Tbinfo, data: Option<&GameData>, money: u32, price: u32) -> u32 {
+    let Some(data) = data else {
+        return price;
+    };
+    let personality = tb
+        .res
+        .attrs
+        .iter()
+        .find(|v| v.key == 305)
+        .map_or(0, |v| v.value);
+    let (mut value, mut ratio) = (0i64, 0i64);
+    for active in &tb.benefit.actives {
+        let duration = data
+            .child2_benefit_list
+            .get(&active.id)
+            .and_then(|row| row.get("during_time"))
+            .and_then(Value::as_i64)
+            .unwrap_or(-1);
+        if duration >= 0 && i64::from(tb.round.round) >= i64::from(active.round) + duration {
+            continue;
+        }
+        for row in buff_effects(data, active.id) {
+            let Some(conditions) = row.get("condition").and_then(Value::as_array) else {
+                continue;
+            };
+            if !conditions.is_empty()
+                && !(personality >= 155 && matches!(number(row, "id"), Some(38108811 | 38208811)))
+            {
+                continue;
+            }
+            for effect in row
+                .get("effect")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                if element(effect, 0).and_then(Value::as_u64) != Some(23) {
+                    continue;
+                }
+                let Some(params) = element(effect, 1) else {
+                    continue;
+                };
+                if element(params, 0).and_then(Value::as_u64) != Some(2)
+                    || element(params, 1).and_then(Value::as_u64) != Some(u64::from(money))
+                {
+                    continue;
+                }
+                let amount = element(params, 3).and_then(Value::as_i64).unwrap_or(0);
+                match element(params, 2).and_then(Value::as_u64) {
+                    Some(1) => value += amount,
+                    Some(2) => ratio += amount,
+                    _ => (),
+                }
+            }
+        }
+    }
+    (i64::from(price) * (10000 + ratio))
+        .div_euclid(10000)
+        .saturating_add(value)
+        .clamp(0, i64::from(u32::MAX)) as u32
 }
 
 fn shop_config(character: u32, id: u32) -> Option<(u32, u32, u32, u32, u32)> {
@@ -623,52 +1042,167 @@ pub fn map_ship(
             .and_then(|state| state.characters.get_mut(&request.id))
             .ok_or(())?;
         let mut tb = decode_tb(character).ok_or(())?;
-        if tb.fsm.system_no != SYSTEM_MAP || tb.fsm.current_node != EMPTY_NODE {
-            return Err(());
-        }
-        let ship = site_ship_config(request.character).ok_or(())?;
+        resume_cached_map(&mut tb, character.map_round)?;
+        let (node, next, cost_id, cost) =
+            ship_site(ctx.gamedata, request.id, request.character).ok_or(())?;
         let site = tb.fsm.cache[0].cache_site.first_mut().ok_or(())?;
         if !tb.site.characters.contains(&request.character)
             || site.character_this_round.contains(&request.character)
-            || site.state.key != 0
         {
             return Err(());
         }
-        let resource = tb.res.resource.iter_mut().find(|v| v.key == 3).ok_or(())?;
-        if resource.value < 1 {
-            return Err(());
-        }
-        resource.value -= 1;
-        site.character_this_round.push(request.character);
+        pay(&mut tb.res.resource, cost_id, cost)?;
         site.state = proto::Kvdata {
             key: 3,
             value: request.character,
         };
-        tb.fsm.current_node = ship.0;
-        if ship.1 != 0 {
-            if let Some(index) = tb
-                .site
-                .characters
-                .iter()
-                .position(|id| *id == request.character)
-            {
-                tb.site.characters[index] = ship.1;
-            }
-            site.character_this_round.push(ship.1);
+        tb.fsm.current_node = node;
+        let index = tb
+            .site
+            .characters
+            .iter()
+            .position(|id| *id == request.character)
+            .ok_or(())?;
+        tb.site.characters[index] = next;
+        site.character_this_round.push(next);
+        if let Some(group) = ctx
+            .gamedata
+            .and_then(|data| data.child2_site_character.get(&next))
+            .and_then(|row| number(row, "group"))
+        {
+            character.map_ship_levels.insert(group, next);
         }
-        let node = tb.fsm.current_node;
+        let drop = start_map_rewards(
+            &mut tb,
+            character,
+            ctx.gamedata,
+            ship_drops(ctx.gamedata, request.character),
+        );
         character.tb = tb.encode_to_vec();
-        Ok::<_, ()>(node)
+        Ok::<_, ()>((node, drop))
     })?;
-    let (result, first_node) = match result {
-        Ok(node) => (0, node),
-        Err(_) => (INVALID, 0),
+    let (result, first_node, drop) = match result {
+        Ok((node, drop)) => (0, node, drop),
+        Err(_) => (INVALID, 0, empty_drops()),
     };
     Some(proto::Sc29069 {
         result,
         first_node,
-        drop: empty_drops(),
+        drop,
     })
+}
+
+fn ship_drops(data: Option<&GameData>, id: u32) -> Vec<(u32, u32, i32)> {
+    data.and_then(|data| data.child2_site_character.get(&id))
+        .and_then(|row| row.get("drop_display"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(read_drop)
+        .filter(|drop| drop.number != 0)
+        .map(|drop| (drop.r#type, drop.id, drop.number))
+        .collect()
+}
+
+pub(super) fn give_map_rewards(
+    tb: &mut proto::Tbinfo,
+    data: Option<&GameData>,
+    rewards: Vec<Reward>,
+) -> proto::Tbdrops {
+    let mut drop = empty_drops();
+    for (kind, id, number) in rewards {
+        match kind {
+            1 | 2 => grant_amount(tb, data, kind, id, number),
+            4 if number > 0 => drop.benefit_drop.extend(grant_shop_buff(tb, data, id)),
+            4 => tb.benefit.actives.retain(|active| active.id != id),
+            7 => tb.round.temp_round = tb.round.temp_round.saturating_add_signed(number),
+            _ => continue,
+        }
+        drop.base_drop.push(proto::Tbdrop {
+            r#type: kind,
+            id,
+            number,
+        });
+    }
+    drop
+}
+
+fn start_map_rewards(
+    tb: &mut proto::Tbinfo,
+    character: &mut NewEducateCharacter,
+    data: Option<&GameData>,
+    rewards: Vec<Reward>,
+) -> proto::Tbdrops {
+    let bonus = triggered(data, tb, 6);
+    if data.is_some_and(|data| !data.child2_node.is_empty()) {
+        character.map_pending = rewards;
+        character.map_bonus_pending = bonus;
+        empty_drops()
+    } else {
+        character.map_pending.clear();
+        character.map_bonus_pending.clear();
+        give_rewards(tb, data, rewards, bonus)
+    }
+}
+
+pub(super) fn give_rewards(
+    tb: &mut proto::Tbinfo,
+    data: Option<&GameData>,
+    base: Vec<Reward>,
+    bonus: Vec<Reward>,
+) -> proto::Tbdrops {
+    let mut drop = give_map_rewards(tb, data, base);
+    let extra = give_map_rewards(tb, data, bonus);
+    drop.benefit_drop.extend(extra.base_drop);
+    drop.benefit_drop.extend(extra.benefit_drop);
+    drop
+}
+
+pub(super) fn take_map_rewards(
+    tb: &mut proto::Tbinfo,
+    character: &mut NewEducateCharacter,
+    data: Option<&GameData>,
+    next: u32,
+) -> proto::Tbdrops {
+    if tb.fsm.system_no == SYSTEM_MAP
+        && (next == 0
+            || data
+                .and_then(|data| data.child2_node.get(&tb.fsm.current_node))
+                .and_then(|row| number(row, "type"))
+                == Some(102))
+    {
+        give_rewards(
+            tb,
+            data,
+            std::mem::take(&mut character.map_pending),
+            std::mem::take(&mut character.map_bonus_pending),
+        )
+    } else {
+        empty_drops()
+    }
+}
+
+fn ship_site(data: Option<&GameData>, character: u32, id: u32) -> Option<(u32, u32, u32, u32)> {
+    if let Some(data) = data.filter(|data| !data.child2_site_display.is_empty()) {
+        if !displayed_sites(data, character, 1).any(|candidate| candidate == id) {
+            return None;
+        }
+        let row = data.child2_site_character.get(&id)?;
+        let (cost_id, cost) = configured_cost(row, "cost")?;
+        let group = number(row, "group")?;
+        let level = number(row, "level")?.checked_add(1)?;
+        let next = displayed_sites(data, character, 1).find(|candidate| {
+            data.child2_site_character
+                .get(candidate)
+                .is_some_and(|row| {
+                    number(row, "group") == Some(group) && number(row, "level") == Some(level)
+                })
+        })?;
+        let node = number(row, "node_id")?;
+        return (node != 0).then_some((node, next, cost_id, cost));
+    }
+    let (node, next) = site_ship_config(id).filter(|_| character == 1)?;
+    Some((node, next, 3, 1))
 }
 
 fn site_ship_config(id: u32) -> Option<(u32, u32)> {
@@ -700,7 +1234,11 @@ pub fn upgrade_normal(
             .and_then(|state| state.characters.get_mut(&request.id))
             .ok_or(())?;
         let mut tb = decode_tb(character).ok_or(())?;
-        if tb.fsm.system_no != SYSTEM_MAP || tb.fsm.current_node != EMPTY_NODE {
+        if !tb.fsm.priority_fsm.is_empty()
+            || !tb.fsm.tarot_selects.is_empty()
+            || character.map_round != tb.round.round
+            || tb.fsm.cache[0].cache_site.is_empty()
+        {
             return Err(());
         }
         let current = configured_normal_site(ctx.gamedata, request.work_id)
@@ -710,7 +1248,27 @@ pub fn upgrade_normal(
         if level == 2 {
             return Err(());
         }
-        let next = current.id + 1;
+        let next = if let Some((data, row)) = ctx
+            .gamedata
+            .and_then(|data| Some((data, data.child2_site_normal(current.id)?)))
+        {
+            let kind = number(row, "type").ok_or(())?;
+            let level = number(row, "site_lv").ok_or(())?;
+            if tb.round.round <= if level == 1 { 5 } else { 10 } {
+                return Err(());
+            }
+            data.child2_site_normal
+                .iter()
+                .find_map(|(&id, row)| {
+                    (number(row, "character") == Some(request.id)
+                        && number(row, "type") == Some(kind)
+                        && number(row, "site_lv") == level.checked_add(1))
+                    .then_some(id)
+                })
+                .ok_or(())?
+        } else {
+            current.id + 1
+        };
         let work = tb
             .site
             .works
@@ -728,6 +1286,27 @@ pub fn upgrade_normal(
 
 fn initial_shop_inventory(character: u32) -> Vec<u32> {
     shop_options(character).to_vec()
+}
+
+fn map_shop_inventory(data: Option<&GameData>, character: u32, refresh: bool) -> Vec<u32> {
+    if let Some(data) = data.filter(|data| !data.child2_shop.is_empty()) {
+        return take_random(
+            data.child2_shop
+                .iter()
+                .filter(|(id, row)| {
+                    shop_character(**id) == character
+                        && (!refresh || number(row, "is_refresh") == Some(1))
+                })
+                .map(|(&id, _)| id)
+                .collect(),
+            6,
+        );
+    }
+    if refresh {
+        refreshed_shop_inventory(character)
+    } else {
+        initial_shop_inventory(character)
+    }
 }
 
 fn shop_options(character: u32) -> &'static [u32] {
@@ -787,10 +1366,11 @@ pub fn refresh_shop(
             .and_then(|state| state.characters.get_mut(&request.id))
             .ok_or(())?;
         let mut tb = decode_tb(character).ok_or(())?;
-        if tb.fsm.system_no != SYSTEM_MAP || tb.fsm.current_node != EMPTY_NODE {
+        resume_cached_map(&mut tb, character.map_round)?;
+        let site = tb.fsm.cache[0].cache_site.first_mut().ok_or(())?;
+        if site.shops.is_empty() {
             return Err(());
         }
-        let site = tb.fsm.cache[0].cache_site.first_mut().ok_or(())?;
         let ticket_id = (request.id == 2).then_some(SHOP_REFRESH_TICKET_ID);
         let ticket = ticket_id.and_then(|id| {
             tb.res
@@ -801,22 +1381,23 @@ pub fn refresh_shop(
         if let Some(ticket) = ticket.filter(|ticket| ticket.value > 0) {
             ticket.value -= 1;
         } else {
-            let money_id = if request.id == 1 { 1 } else { 301 };
-            let money = tb
-                .res
-                .resource
-                .iter_mut()
-                .find(|resource| resource.key == money_id)
-                .ok_or(())?;
-            if money.value < SHOP_REFRESH_PRICE {
+            let price = ctx
+                .gamedata
+                .and_then(|data| data.gameset_number("child2_shop_refresh_price"))
+                .unwrap_or(SHOP_REFRESH_PRICE);
+            let limit = ctx
+                .gamedata
+                .and_then(|data| data.gameset_number("child2_shop_refresh_count"))
+                .unwrap_or(1);
+            if limit > 0 && site.refresh_count >= limit {
                 return Err(());
             }
-            money.value -= SHOP_REFRESH_PRICE;
+            let money_id = if request.id == 1 { 1 } else { 301 };
+            pay(&mut tb.res.resource, money_id, price)?;
+            site.refresh_count = site.refresh_count.saturating_add(1);
         }
-        site.refresh_count = site.refresh_count.saturating_add(1);
-        site.shops = refreshed_shop_inventory(request.id);
+        site.shops = map_shop_inventory(ctx.gamedata, request.id, true);
         site.buys.clear();
-        site.state = proto::Kvdata { key: 0, value: 0 };
         shops = site.shops.clone();
         character.tb = tb.encode_to_vec();
         Ok::<_, ()>(())
@@ -841,21 +1422,58 @@ pub fn select_mind(
         let mut tb = decode_tb(character).ok_or(())?;
         if !matches!(
             tb.fsm.system_no,
-            0 | SYSTEM_TALENT | SYSTEM_TOPIC | SYSTEM_MAP | SYSTEM_MIND
+            0 | SYSTEM_TALENT | SYSTEM_TOPIC | SYSTEM_MAP | SYSTEM_MIND | SYSTEM_CHOOSE
         ) || tb.fsm.current_node != EMPTY_NODE
+            || tb.round.in_temp != 0
+            || !tb.fsm.cache[0].cache_mind.is_empty()
+            || !tb.fsm.priority_fsm.is_empty()
+            || !tb.fsm.tarot_selects.is_empty()
         {
             return Err(());
         }
+        let node = if let Some(data) = ctx.gamedata.filter(|data| !data.child2_round.is_empty()) {
+            let row = data
+                .child2_round
+                .values()
+                .find(|row| {
+                    number(row, "character") == Some(tb.id)
+                        && number(row, "round") == Some(tb.round.round)
+                        && number(row, "is_hard_mode") == Some(tb.difficulty)
+                        && number(row, "round_type") == Some(1)
+                })
+                .ok_or(())?;
+            let personality_id = if tb.id == 1 { 201 } else { 305 };
+            let personality = tb
+                .res
+                .attrs
+                .iter()
+                .find(|v| v.key == personality_id)
+                .map_or(150, |v| v.value);
+            let tag = if personality < 150 { "tag1" } else { "tag2" };
+            row.get("main_event_chat_node_id")
+                .and_then(Value::as_array)
+                .and_then(|choices| {
+                    choices.iter().find_map(|choice| {
+                        (element(choice, 0)?.as_str()? == tag)
+                            .then_some(u32::try_from(element(choice, 1)?.as_u64()?).ok()?)
+                    })
+                })
+                .filter(|&node| node != 0)
+                .ok_or(())?
+        } else {
+            EMPTY_NODE
+        };
         tb.fsm.system_no = SYSTEM_MIND;
+        tb.fsm.current_node = node;
         if let Some(cache) = tb.fsm.cache.first_mut() {
             cache.cache_mind = vec![proto::Tbfsmcachemind {}];
         }
         character.tb = tb.encode_to_vec();
-        Ok::<_, ()>(())
+        Ok::<_, ()>(node)
     })?;
     Some(proto::Sc29091 {
         result: if result.is_ok() { 0 } else { INVALID },
-        first_node: EMPTY_NODE,
+        first_node: result.unwrap_or(EMPTY_NODE),
         drop: empty_drops(),
     })
 }
@@ -893,6 +1511,9 @@ pub fn refresh(
         fresh.finished_endings = character.finished_endings.clone();
         character.tb = fresh.tb.clone();
         character.map_round = 0;
+        character.map_ship_levels.clear();
+        character.map_pending.clear();
+        character.map_bonus_pending.clear();
         character.seen_chats.clear();
         character.extra_drop_round = 0;
         response_tb = proto::Tbinfo::decode(fresh.tb.as_slice()).map_err(|_| ())?;
@@ -924,22 +1545,44 @@ pub fn give_up_choice(
         {
             return Err(());
         }
-        tb.fsm.priority_fsm.remove(0);
+        let previous = tb.fsm.priority_fsm.remove(0);
         let mut drops = empty_drops();
-        if let Some((_, resource_id, amount)) = CHOICE_REFUNDS.iter().find(|r| r.0 == request.id) {
-            if let Some(resource) = tb.res.resource.iter_mut().find(|r| r.key == *resource_id) {
-                resource.value += *amount as u32;
+        let from_shop = previous
+            .cache
+            .first()
+            .and_then(|cache| cache.cache_nin1.first())
+            .is_some_and(|choice| choice.is_from_shop != 0);
+        let refund = if let Some(row) = ctx
+            .gamedata
+            .and_then(|data| data.child2_data.get(&request.id))
+        {
+            let key = if from_shop {
+                "shop_disclaim_refund"
             } else {
-                tb.res.resource.push(proto::Kvdata {
-                    key: *resource_id,
-                    value: *amount as u32,
-                });
-            }
-            drops.base_drop.push(proto::Tbdrop {
-                r#type: 2,
-                id: *resource_id,
-                number: *amount,
-            });
+                "event_disclaim_refund"
+            };
+            row.get(key)
+                .and_then(|refunds| element(refunds, 1))
+                .and_then(read_drop)
+        } else {
+            CHOICE_REFUNDS
+                .iter()
+                .find(|r| r.0 == request.id)
+                .map(|&(_, id, number)| proto::Tbdrop {
+                    r#type: 2,
+                    id,
+                    number,
+                })
+        };
+        if let Some(refund) = refund {
+            grant_amount(
+                &mut tb,
+                ctx.gamedata,
+                refund.r#type,
+                refund.id,
+                refund.number,
+            );
+            drops.base_drop.push(refund);
         }
         character.tb = tb.encode_to_vec();
         Ok::<_, ()>(drops)
@@ -948,6 +1591,59 @@ pub fn give_up_choice(
         result: if result.is_ok() { 0 } else { INVALID },
         drop: result.unwrap_or_else(|_| empty_drops()),
     })
+}
+
+#[cfg(test)]
+#[test]
+fn jp_map_catalog_resolves_all_displayed_destinations() {
+    let Some(path) = std::env::var_os("SHOKAKU_TEST_GAMEDATA") else {
+        return;
+    };
+    let data = GameData::load(path).unwrap();
+    for (character, events, normal_range) in [(1, 248, 1..=6), (2, 295, 7..=12)] {
+        let event_ids: Vec<_> = displayed_sites(&data, character, 5).collect();
+        assert_eq!(event_ids.len(), events);
+        for event in event_ids {
+            let (node, action, amount) = event_site(Some(&data), character, event).unwrap();
+            assert!(data.child2_node.contains_key(&node), "event {event}");
+            assert_eq!((action, amount), (if character == 1 { 3 } else { 303 }, 1));
+        }
+        let ship_ids: Vec<_> = displayed_sites(&data, character, 1).collect();
+        assert_eq!(ship_ids.len(), 24);
+        for ship in ship_ids {
+            let row = &data.child2_site_character[&ship];
+            let level = number(row, "level").unwrap();
+            let visit = ship_site(Some(&data), character, ship);
+            if level == 3 {
+                assert!(visit.is_none(), "ship {ship}");
+            } else {
+                let (node, next, action, amount) = visit.unwrap();
+                assert_eq!(Some(node), number(row, "node_id"));
+                assert!(data.child2_node.contains_key(&node), "ship {ship}");
+                assert_eq!(
+                    number(&data.child2_site_character[&next], "level"),
+                    Some(level + 1)
+                );
+                assert_eq!((action, amount), (if character == 1 { 3 } else { 303 }, 1));
+            }
+        }
+        for work in normal_range {
+            let site = configured_normal_site(Some(&data), work).unwrap();
+            assert_eq!(site.character, character);
+            assert_eq!(site.id, work);
+            assert!(data.child2_node.contains_key(&site.node), "work {work}");
+        }
+        assert_eq!(displayed_sites(&data, character, 2).count(), 1);
+        let goods: Vec<_> = data
+            .child2_shop
+            .keys()
+            .filter(|&&id| shop_character(id) == character)
+            .collect();
+        assert_eq!(goods.len(), if character == 1 { 63 } else { 84 });
+        for &id in goods {
+            assert!((1..=5).contains(&shop_good(Some(&data), character, id).unwrap().kind));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1008,7 +1704,6 @@ mod tests {
         let commander = Commander(77);
         for id in 1..=2 {
             crate::educate::new_lifecycle::request(&ctx, commander, proto::Cs29001 { id }).unwrap();
-            get_map(&ctx, commander, proto::Cs29060 { id }).unwrap();
             player
                 .write(Some(77), |doc| {
                     let character = doc
@@ -1033,6 +1728,12 @@ mod tests {
                 .unwrap()
                 .ok()
                 .unwrap();
+            assert_eq!(
+                get_map(&ctx, commander, proto::Cs29060 { id })
+                    .unwrap()
+                    .result,
+                0
+            );
             let first = if id == 1 { 1 } else { 7 };
             for work_id in first..first + 2 {
                 assert_eq!(

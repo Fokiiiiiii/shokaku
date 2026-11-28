@@ -45,11 +45,11 @@ fn imported_account_can_remould_open_tactics_feed_decorate_learn_and_compose() {
         ),
         (
             "item_data_statistics",
-            r#"{"50001":{"name":"Food","usage":"usage_food","usage_arg":[1000]}}"#,
+            r#"{"50001":{"name":"Food","usage":"usage_food","usage_arg":[1000]},"17003":{"name":"Material"}}"#,
         ),
         (
             "shop_template",
-            r#"{"50004":{"type":2,"effect_args":[50001],"num":1,"resource_type":2,"resource_num":10}}"#,
+            r#"{"50004":{"type":2,"effect_args":[50001],"num":1,"resource_type":2,"resource_num":10},"50005":{"type":2,"effect_args":[50001],"num":1,"resource_type":2,"resource_num":10,"time":[[[2000,1,1],[0,0,0]],[[2000,1,2],[0,0,0]]]},"50006":{"type":2,"effect_args":[17003],"num":1,"resource_type":2,"resource_num":10}}"#,
         ),
         ("dorm_data_template", r#"{"1":{"capacity":40000}}"#),
         (
@@ -244,6 +244,12 @@ fn imported_account_can_remould_open_tactics_feed_decorate_learn_and_compose() {
         },
     );
     assert_eq!(remould.result, 0);
+
+    for id in [50005, 50006] {
+        let rejected = request::<Sc16002>(&mut client, 16001, Cs16001 { id, number: 1 });
+        assert_eq!(rejected.result, 4400);
+        assert!(rejected.drop_list.is_empty());
+    }
 
     let food = request::<Sc16002>(
         &mut client,

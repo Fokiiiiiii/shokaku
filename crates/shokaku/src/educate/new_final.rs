@@ -158,6 +158,16 @@ pub fn get_choose(
         if !matches!(tb.fsm.system_no, SYSTEM_TALENT | SYSTEM_CHOOSE) || tb.fsm.current_node != 0 {
             return Err(());
         }
+        if tb.fsm.system_no == SYSTEM_TALENT
+            && tb.round.in_temp == 0
+            && ctx
+                .gamedata
+                .and_then(|data| super::new_rules::round(data, &tb))
+                .and_then(|row| row["tarot_select"].as_array())
+                .is_some_and(|pools| !pools.is_empty())
+        {
+            super::new_choices::initial_tarot_choice(&mut tb).ok_or(())?;
+        }
         tb.fsm.system_no = SYSTEM_CHOOSE;
         fsm = Some(tb.fsm.clone());
         set_tb(character, &tb);

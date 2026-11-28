@@ -770,7 +770,7 @@ pub(crate) fn server_day(region: &str, now: u32) -> i64 {
     (i64::from(now) - day_offset(region)).div_euclid(86_400)
 }
 
-fn day_offset(region: &str) -> i64 {
+pub(super) fn day_offset(region: &str) -> i64 {
     match crate::login::Region::parse(region) {
         Some(crate::login::Region::Jp | crate::login::Region::Kr) => 1_606_057_200i64,
         Some(crate::login::Region::Cn | crate::login::Region::Tw) => 1_606_060_800i64,

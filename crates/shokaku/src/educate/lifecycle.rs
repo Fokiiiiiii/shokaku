@@ -1,19 +1,37 @@
 use crate::{
-    network::router::{Commander, Ctx},
+    network::router::{Commander, Ctx, Reply},
     packet::Packet,
     player::store::StoreError,
     proto::{
-        ChildDrop, ChildItem, Cs27019, Cs27023, Cs27027, Cs27029, Sc27020, Sc27024, Sc27028,
-        Sc27030,
+        ChildDrop, ChildItem, ChildTask, Cs27019, Cs27023, Cs27027, Cs27029, Sc27020, Sc27024,
+        Sc27028, Sc27030,
     },
 };
 use prost::Message;
 
 const INVALID: u32 = 1;
-const TARGET_IDS: &[u32] = &[
-    1, 2, 3, 4, 11, 12, 13, 14, 21, 22, 23, 24, 31, 32, 33, 34, 35, 36, 41, 42, 43, 44, 45, 46, 51,
-    52, 53, 54, 55, 56,
-];
+fn target_tasks(id: u32) -> Option<std::ops::RangeInclusive<u32>> {
+    let (first, count) = match id {
+        1..=4 => (1001 + 10 * (id - 1), 7),
+        11 => (2001, 7),
+        12 => (2011, 7),
+        13 => (2031, 7),
+        14 => (2021, 7),
+        21..=24 => (3001 + 10 * (id - 21), 10),
+        31..=36 | 41..=46 | 51..=56 => (
+            4001 + 20 * (id % 10 - 1),
+            if id % 10 == 1 { 12 } else { 13 },
+        ),
+        _ => return None,
+    };
+    Some(first..=first + count - 1)
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct TargetTasks {
+    #[prost(message, repeated, tag = "1")]
+    tasks: Vec<ChildTask>,
+}
 
 pub struct SetTarget;
 impl Packet for SetTarget {
@@ -48,20 +66,40 @@ impl Packet for Reset {
 }
 
 pub fn set_target(ctx: &Ctx<'_>, commander: Commander, request: Cs27019) -> Option<Sc27020> {
+    set_target_with_pushes(ctx, commander, request).map(|reply| reply.response)
+}
+
+pub(crate) fn set_target_with_pushes(
+    ctx: &Ctx<'_>,
+    commander: Commander,
+    request: Cs27019,
+) -> Option<Reply<Sc27020>> {
+    let mut tasks = Vec::new();
     let result = ctx.player_state?.write(Some(commander.0), |document| {
-        if !TARGET_IDS.contains(&request.id) {
-            return Err(INVALID);
-        }
+        let ids = target_tasks(request.id).ok_or(INVALID)?;
         let mut child = child(document)?;
         if child.is_ending != 0 {
             return Err(INVALID);
         }
+        if child.target == request.id {
+            return Ok(());
+        }
+        if let Some(previous) = target_tasks(child.target) {
+            child.tasks.retain(|task| !previous.contains(&task.id));
+        }
         child.target = request.id;
+        child.had_target_stage_award = 0;
+        tasks = ids.map(|id| ChildTask { id, progress: 0 }).collect();
+        child.tasks.extend(tasks.iter().cloned());
         document.educate = Some(child.encode_to_vec());
         Ok(())
     })?;
-    Some(Sc27020 {
-        result: store_result(result),
+    let result = store_result(result);
+    let reply = Reply::from(Sc27020 { result });
+    Some(if result == 0 && !tasks.is_empty() {
+        reply.with_push(27021, &TargetTasks { tasks })
+    } else {
+        reply
     })
 }
 
@@ -71,7 +109,7 @@ pub fn submit_task(ctx: &Ctx<'_>, commander: Commander, request: Cs27023) -> Opt
         awards: Vec::new(),
     };
     let result = ctx.player_state?.write(Some(commander.0), |document| {
-        let Some((_, system, _, drop_type, drop_id, amount)) =
+        let Some((_, system, required, drop_type, drop_id, amount)) =
             crate::educate::task_rewards::TASK_REWARDS
                 .iter()
                 .find(|(id, _, _, _, _, _)| *id == request.id)
@@ -85,10 +123,15 @@ pub fn submit_task(ctx: &Ctx<'_>, commander: Commander, request: Cs27023) -> Opt
         if child.is_ending != 0 {
             return Err(INVALID);
         }
-        child.tasks.retain(|task| task.id != request.id);
-        if request.system == 2 {
-            child.had_target_stage_award = 1;
+        if request.system == 2
+            && !child
+                .tasks
+                .iter()
+                .any(|task| task.id == request.id && task.progress >= *required)
+        {
+            return Err(INVALID);
         }
+        child.tasks.retain(|task| task.id != request.id);
         let award = ChildDrop {
             r#type: *drop_type,
             id: *drop_id,
@@ -135,17 +178,33 @@ pub fn trigger_spec_event(
     request: Cs27027,
 ) -> Option<Sc27028> {
     let result = ctx.player_state?.write(Some(commander.0), |document| {
-        if request.spec_events_id == 0 {
+        let Some(event) = ctx
+            .gamedata
+            .and_then(|data| data.world_config("child_event_special", request.spec_events_id))
+        else {
+            return Err(INVALID);
+        };
+        let event_type = event
+            .get("type")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        if request.spec_events_id == 0 || event_type == 1 {
             return Err(INVALID);
         }
         let mut child = child(document)?;
-        if child.is_ending != 0 {
+        if child.is_ending != 0
+            || child.spec_events.contains(&request.spec_events_id)
+            || !special_event_time_open(event.get("date"), &child.cur_time)
+            || event
+                .get("child_attr2")
+                .and_then(serde_json::Value::as_u64)
+                .is_some_and(|expected| {
+                    expected != 0 && expected != u64::from(educate_personality(&child))
+                })
+        {
             return Err(INVALID);
         }
-        if !child.spec_events.contains(&request.spec_events_id) {
-            child.spec_events.push(request.spec_events_id);
-        }
-        child.home_events.retain(|id| *id != request.spec_events_id);
+        child.spec_events.push(request.spec_events_id);
         document.educate = Some(child.encode_to_vec());
         Ok(())
     })?;
@@ -153,6 +212,51 @@ pub fn trigger_spec_event(
         result: store_result(result),
         drops: Vec::new(),
     })
+}
+
+pub(super) fn educate_personality(child: &crate::proto::ChildInfo) -> u32 {
+    [201, 202, 203]
+        .into_iter()
+        .max_by_key(|id| {
+            child
+                .attrs
+                .iter()
+                .find(|attr| attr.id == *id)
+                .map_or(0, |attr| attr.val)
+        })
+        .unwrap_or_default()
+}
+
+pub(super) fn special_event_time_open(
+    date: Option<&serde_json::Value>,
+    time: &crate::proto::ChildTime,
+) -> bool {
+    let Some(bounds) = date.and_then(serde_json::Value::as_array) else {
+        return true;
+    };
+    if bounds.len() < 2 {
+        return true;
+    }
+    let point = |value: &serde_json::Value, end: bool| {
+        let values = value.as_array()?;
+        let month = u32::try_from(values.first()?.as_u64()?).ok()?;
+        let week = values
+            .get(1)
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|value| u32::try_from(value).ok())
+            .unwrap_or(if end { 4 } else { 1 });
+        let day = values
+            .get(2)
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|value| u32::try_from(value).ok())
+            .unwrap_or(if end { 7 } else { 1 });
+        Some((month, week, day))
+    };
+    let (Some(start), Some(end)) = (point(&bounds[0], false), point(&bounds[1], true)) else {
+        return true;
+    };
+    let current = (time.month, time.week, time.day);
+    start <= current && current <= end
 }
 
 pub fn reset(ctx: &Ctx<'_>, commander: Commander, request: Cs27029) -> Option<Sc27030> {

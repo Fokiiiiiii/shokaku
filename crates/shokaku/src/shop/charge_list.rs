@@ -62,6 +62,46 @@ pub fn route(
     let mut reply = response(req)?;
     if let Some(data) = ctx.gamedata {
         reply.normal_list = configured_packages(data.shop_templates());
+        if let Some((shop, region)) = ctx
+            .player_state
+            .and_then(|state| {
+                state.read(Some(commander.0), |doc| {
+                    (doc.normal_shop.clone(), doc.region.clone())
+                })
+            })
+            .and_then(|(shop, region)| Some((shop?, region)))
+        {
+            let now = ctx.clock.unix_seconds();
+            let period = |row: &serde_json::Value| {
+                super::normal::period(
+                    row["group_type"].as_u64().unwrap_or_default() as u32,
+                    &region,
+                    now,
+                )
+            };
+            for entry in &mut reply.normal_list {
+                if let Some(id) = entry.shop_id
+                    && let Some(row) = data.shop_template(id)
+                {
+                    entry.pay_count = Some(super::normal::count(&shop.purchases, id, period(row)));
+                }
+            }
+            let groups: std::collections::BTreeMap<_, _> = data
+                .shop_templates()
+                .filter_map(|(_, row)| {
+                    let id = row["group"].as_u64()? as u32;
+                    let count = super::normal::count(&shop.groups, id, period(row));
+                    (id != 0 && count != 0).then_some((id, count))
+                })
+                .collect();
+            reply.normal_group_list = groups
+                .into_iter()
+                .map(|(id, count)| ShopInfo {
+                    shop_id: Some(id),
+                    pay_count: Some(count),
+                })
+                .collect();
+        }
     }
     if crate::shop::charge::free_charge_enabled()
         && let Some((mut charge, day)) = ctx.player_state.and_then(|state| {
@@ -98,7 +138,13 @@ fn configured_packages<'a>(
         .filter_map(|(id, row)| {
             matches!(
                 row.get("genre").and_then(|value| value.as_str()),
-                Some("gift_package" | "new_server_shop")
+                Some(
+                    "gift_package"
+                        | "gift_package_act"
+                        | "new_server_shop"
+                        | "cruise_skin"
+                        | "cruise_gearskin"
+                )
             )
             .then_some(ShopInfo {
                 shop_id: Some(*id),

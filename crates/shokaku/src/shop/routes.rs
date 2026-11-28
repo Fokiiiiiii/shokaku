@@ -20,7 +20,7 @@ pub(crate) fn register(router: Router) -> Router {
         .authed::<crate::shop::misc::MedalShop, _>(crate::shop::protocols::medal_shop_response)
         .authed::<crate::shop::protocols::MedalPurchase, _>(crate::shop::protocols::medal_purchase)
         .authed::<crate::shop::arena_refresh::Refresh, _>(crate::shop::arena_refresh::route)
-        .authed::<crate::shop::misc::Purchase, _>(crate::shop::misc::purchase)
+        .authed_with_pushes::<crate::shop::misc::Purchase, _>(crate::shop::misc::purchase)
         .authed::<crate::shop::misc::ActivityPurchase, _>(crate::shop::misc::activity_purchase)
         .authed::<crate::shop::refund_info::RefundInfo, _>(crate::shop::refund_info::route)
 }

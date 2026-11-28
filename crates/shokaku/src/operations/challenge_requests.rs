@@ -216,10 +216,28 @@ pub fn educate_request(ctx: &Ctx<'_>, commander: Commander, _request: Cs27000) -
             .educate
             .get_or_insert_with(|| initial_child().encode_to_vec());
         let mut child = ChildInfo::decode(info.as_slice()).map_err(|_| INVALID)?;
-        if child.target == 99 {
+        let invalid_time = !(2..=14).contains(&child.cur_time.month)
+            || !(1..=4).contains(&child.cur_time.week)
+            || !(1..=7).contains(&child.cur_time.day);
+        let invalid_target = child.target != 0
+            && !matches!(child.target, 1..=4 | 11..=14 | 21..=24 | 31..=36 | 41..=46 | 51..=56);
+        if invalid_target {
             child.target = 0;
-            *info = child.encode_to_vec();
+            child.had_target_stage_award = 0;
         }
+        if invalid_time {
+            child.cur_time = if child.is_ending != 0 {
+                ChildTime {
+                    month: 14,
+                    week: 4,
+                    day: 7,
+                }
+            } else {
+                CHILD_START_TIME
+            };
+        }
+        child.site_number = child.site_number.min(4);
+        *info = child.encode_to_vec();
         Ok(child)
     })?;
     Some(match info {

@@ -401,6 +401,13 @@ impl<'a> Roster<'a> {
         if let Some(gm) = &self.doc.gm {
             owned.extend(gm.skins.iter().copied());
         }
+        if let Some(shop) = &self.doc.normal_shop {
+            owned.extend(
+                shop.rental_skins
+                    .iter()
+                    .filter_map(|(&id, &time)| (time > now).then_some(id)),
+            );
+        }
         Some(owned)
     }
 }

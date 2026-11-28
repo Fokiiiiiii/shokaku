@@ -7,7 +7,7 @@ use serde_json::Value;
 
 const SHOP_LEVEL: u32 = 1;
 const DAILY_RESET_SECONDS: u32 = 86_400;
-const UTC_ANCHOR_SECONDS: u32 = 0;
+
 const FULL_PRICE_PERCENT: u32 = 100;
 
 pub struct ShopStreet;
@@ -23,14 +23,32 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, req: proto::Cs22101) -> Option
     if req.r#type != 0 {
         return None;
     }
+    ctx.player_state?
+        .read(Some(commander.0), |doc| stock(ctx, doc, commander.0))?
+        .map(|street| proto::Sc22102 { street })
+}
+
+pub(crate) fn stock(
+    ctx: &Ctx<'_>,
+    doc: &crate::player::document::PlayerDocument,
+    commander: u32,
+) -> Option<proto::Shoppingstreet> {
     let data = ctx.gamedata?;
-    let settings = data.shopping_street(SHOP_LEVEL)?;
+    let shop = doc.normal_shop.as_ref();
+    let (next_level, finish) = shop
+        .and_then(|shop| shop.facilities.get(&0).copied())
+        .unwrap_or((SHOP_LEVEL, 0));
+    let pending = finish > ctx.clock.unix_seconds();
+    let level = next_level - u32::from(pending);
+    let settings = data.shopping_street(level)?;
     let goods_count = usize::try_from(settings.get("goods_num")?.as_u64()?).ok()?;
     if goods_count == 0 || goods_count > 100 {
         return None;
     }
     let now = ctx.clock.unix_seconds();
-    let day = now.saturating_sub(UTC_ANCHOR_SECONDS) / DAILY_RESET_SECONDS;
+
+    let period = super::normal::period(1, &doc.region, now);
+    let flash_count = shop.map_or(0, |shop| super::normal::count(&shop.purchases, 10, period));
     let mut candidates: Vec<_> = data
         .shop_templates()
         .filter_map(|(id, row)| {
@@ -46,31 +64,37 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, req: proto::Cs22101) -> Option
                 ))
         })
         .collect();
+    candidates.sort_unstable();
     if candidates.len() < goods_count {
         return None;
     }
-    let seed = ((commander.0 as u64) << 32) | day as u64;
+    let seed = ((u64::from(commander) << 32) | u64::from(period as u32))
+        .wrapping_add(u64::from(flash_count) << 24);
     shuffle(&mut candidates, seed);
-    let next_flash_time = day
-        .saturating_add(1)
-        .saturating_mul(DAILY_RESET_SECONDS)
-        .saturating_add(UTC_ANCHOR_SECONDS);
-    Some(proto::Sc22102 {
-        street: proto::Shoppingstreet {
-            lv: SHOP_LEVEL,
-            next_flash_time,
-            lv_up_time: 0,
-            goods_list: candidates
-                .into_iter()
-                .take(goods_count)
-                .map(|(goods_id, discount)| proto::Streetgoods {
-                    goods_id,
-                    discount,
-                    buy_count: 1,
-                })
-                .collect(),
-            flash_count: 0,
-        },
+    let next_flash_time = u32::try_from(
+        (period + 1) * i64::from(DAILY_RESET_SECONDS) + super::charge::day_offset(&doc.region),
+    )
+    .ok()?;
+    Some(proto::Shoppingstreet {
+        lv: level,
+        next_flash_time,
+        lv_up_time: if pending { finish } else { 0 },
+        goods_list: candidates
+            .into_iter()
+            .take(goods_count)
+            .map(|(goods_id, discount)| proto::Streetgoods {
+                goods_id,
+                discount,
+                buy_count: 1u32.saturating_sub(shop.map_or(0, |shop| {
+                    super::normal::count(
+                        &shop.purchases,
+                        goods_id,
+                        period * 32 + i64::from(flash_count),
+                    )
+                })),
+            })
+            .collect(),
+        flash_count,
     })
 }
 

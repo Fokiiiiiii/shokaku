@@ -4,14 +4,16 @@ mod common;
 use prost::Message;
 use shokaku::{
     educate::actions as educate_actions,
+    educate::lifecycle as educate_lifecycle,
     educate::queries as educate_queries,
     login::{Region, snapshot::Snapshot},
     network::router::{Commander, Ctx, FixedClock},
     operations::challenge_requests,
+    player::gamedata::GameData,
     player::state::PlayerState,
     proto::{
-        ChildInfo, ChildPlanCell, ChildPlanVal, ChildTime, Cs27000, Cs27002, Cs27004, Cs27006,
-        Cs27008, Cs27010, Cs27012, Cs27014, Cs27016,
+        ChildInfo, ChildPlanCell, ChildPlanVal, ChildTime, Cs27000, Cs27002, Cs27004, Cs27008,
+        Cs27010, Cs27012, Cs27014, Cs27016, Cs27027,
     },
 };
 
@@ -33,11 +35,16 @@ fn educate_actions_progress_and_persist_a_playthrough() {
     )
     .unwrap();
     let clock = FixedClock(3_000_000);
+    let gamedata = GameData::load(
+        std::env::var_os("SHOKAKU_TEST_GAMEDATA")
+            .expect("SHOKAKU_TEST_GAMEDATA is required for old educate config"),
+    )
+    .unwrap();
     let ctx = Ctx {
         grant: None,
         player_state: Some(&state),
         snapshot: Some(&snapshot),
-        gamedata: None,
+        gamedata: Some(&gamedata),
         clock: &clock,
     };
     let commander = Commander(190001);
@@ -48,59 +55,127 @@ fn educate_actions_progress_and_persist_a_playthrough() {
             .result,
         0
     );
+    let schedule = vec![ChildPlanCell {
+        day: 1,
+        index: 1,
+        value: vec![ChildPlanVal {
+            plan_id: Some(1101),
+            event_id: None,
+            spec_event_id: None,
+        }],
+    }];
+    assert_eq!(
+        educate_queries::submit_plans(&ctx, commander, Cs27012 { plans: schedule },)
+            .unwrap()
+            .result,
+        0
+    );
     let executed = educate_actions::execute_plans(&ctx, commander, Cs27002 { r#type: 1 }).unwrap();
     assert_eq!(executed.result, 0);
-    assert_eq!(executed.plan_results.len(), 6);
+    assert_eq!(executed.plan_results.len(), 18);
+    assert_eq!(executed.plan_results[0].plan_drops.len(), 2);
+    let after_plan = state
+        .read(Some(commander.0), |document| {
+            ChildInfo::decode(document.educate.as_deref().unwrap()).unwrap()
+        })
+        .unwrap();
+    assert_eq!(after_plan.plans.len(), 0);
+    assert_eq!(
+        after_plan
+            .attrs
+            .iter()
+            .find(|attr| attr.id == 101)
+            .unwrap()
+            .val,
+        3
+    );
 
+    while state
+        .read(Some(commander.0), |document| {
+            let child = ChildInfo::decode(document.educate.as_deref().unwrap()).unwrap();
+            (child.cur_time.month, child.cur_time.week) < (4, 3)
+        })
+        .unwrap()
+    {
+        assert_eq!(
+            educate_actions::execute_plans(&ctx, commander, Cs27002 { r#type: 1 })
+                .unwrap()
+                .result,
+            0
+        );
+    }
+
+    for _ in 0..2 {
+        assert_eq!(
+            educate_actions::map_site(
+                &ctx,
+                commander,
+                Cs27004 {
+                    siteid: 110,
+                    optionid: 1103,
+                },
+            )
+            .unwrap()
+            .result,
+            0
+        );
+    }
+    let before_invalid_map = state
+        .read(Some(commander.0), |document| {
+            ChildInfo::decode(document.educate.as_deref().unwrap()).unwrap()
+        })
+        .unwrap();
     assert_eq!(
         educate_actions::map_site(
             &ctx,
             commander,
             Cs27004 {
-                siteid: 1,
+                siteid: 120,
                 optionid: 1103,
             },
         )
         .unwrap()
         .result,
-        0
+        1
     );
-    for _ in 0..2 {
+    let after_invalid_map = state
+        .read(Some(commander.0), |document| {
+            ChildInfo::decode(document.educate.as_deref().unwrap()).unwrap()
+        })
+        .unwrap();
+    assert_eq!(
+        after_invalid_map.site_number,
+        before_invalid_map.site_number
+    );
+    assert_eq!(
+        after_invalid_map.option_records,
+        before_invalid_map.option_records
+    );
+    while state
+        .read(Some(commander.0), |document| {
+            let child = ChildInfo::decode(document.educate.as_deref().unwrap()).unwrap();
+            (
+                child.cur_time.month,
+                child.cur_time.week,
+                child.cur_time.day,
+            ) < (14, 4, 7)
+        })
+        .unwrap()
+    {
         assert_eq!(
-            educate_actions::execute_plans(&ctx, commander, Cs27002 { r#type: 1 },)
+            educate_actions::execute_plans(&ctx, commander, Cs27002 { r#type: 1 })
                 .unwrap()
                 .result,
             0
         );
     }
     assert_eq!(
-        educate_actions::upgrade_favor(&ctx, commander, Cs27006 { r#type: 0 },)
-            .unwrap()
-            .result,
-        0
-    );
-
-    assert!(
-        state
-            .write(Some(commander.0), |document| {
-                let mut child = ChildInfo::decode(document.educate.as_deref().unwrap()).unwrap();
-                child.cur_time = ChildTime {
-                    month: 14,
-                    week: 4,
-                    day: 7,
-                };
-                document.educate = Some(child.encode_to_vec());
-                Ok::<_, ()>(())
-            })
-            .is_some_and(|result| result.is_ok())
-    );
-    assert_eq!(
         educate_actions::trigger_end(
             &ctx,
             commander,
             Cs27008 {
-                ending_id: 1,
-                qualified_id: vec![1],
+                ending_id: 11,
+                qualified_id: vec![11],
             },
         )
         .unwrap()
@@ -108,6 +183,195 @@ fn educate_actions_progress_and_persist_a_playthrough() {
         0
     );
 
+    drop(state);
+    let state = PlayerState::load(
+        &state_path,
+        Region::Jp,
+        snapshot.authenticated_profile(190001).unwrap(),
+        snapshot.owned_ship_ids(),
+    )
+    .unwrap();
+    let reloaded_ctx = Ctx {
+        grant: None,
+        player_state: Some(&state),
+        snapshot: Some(&snapshot),
+        gamedata: Some(&gamedata),
+        clock: &clock,
+    };
+    let resumed =
+        challenge_requests::educate_request(&reloaded_ctx, commander, Cs27000 { r#type: 1 })
+            .unwrap();
+    assert_eq!(resumed.result, 0);
+    assert_eq!(
+        (
+            resumed.child.is_ending,
+            resumed.child.cur_time.month,
+            resumed.child.cur_time.week,
+            resumed.child.cur_time.day
+        ),
+        (1, 14, 4, 7)
+    );
+
+    std::fs::remove_file(state_path).unwrap();
+}
+
+#[test]
+fn educate_special_and_home_events_follow_reference_state_rules() {
+    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
+        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
+        return;
+    };
+    let path = std::path::PathBuf::from(path);
+    let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
+    let (server, state_path, _, _) = common::start(&path, &snapshot);
+    drop(server);
+    let state = PlayerState::load(
+        &state_path,
+        Region::Jp,
+        snapshot.authenticated_profile(190001).unwrap(),
+        snapshot.owned_ship_ids(),
+    )
+    .unwrap();
+    let clock = FixedClock(3_000_000);
+    let gamedata = GameData::load(
+        std::env::var_os("SHOKAKU_TEST_GAMEDATA")
+            .expect("SHOKAKU_TEST_GAMEDATA is required for old educate config"),
+    )
+    .unwrap();
+    let ctx = Ctx {
+        grant: None,
+        player_state: Some(&state),
+        snapshot: Some(&snapshot),
+        gamedata: Some(&gamedata),
+        clock: &clock,
+    };
+    let commander = Commander(190001);
+    assert_eq!(
+        challenge_requests::educate_request(&ctx, commander, Cs27000 { r#type: 1 })
+            .unwrap()
+            .result,
+        0
+    );
+    assert!(matches!(
+        state.write(Some(commander.0), |document| {
+            let mut child = ChildInfo::decode(document.educate.as_deref().unwrap()).unwrap();
+            child.cur_time = ChildTime {
+                month: 10,
+                week: 2,
+                day: 6,
+            };
+            child
+                .attrs
+                .iter_mut()
+                .find(|attr| attr.id == 201)
+                .unwrap()
+                .val = 10;
+            document.educate = Some(child.encode_to_vec());
+            Ok::<_, ()>(())
+        }),
+        Some(Ok(()))
+    ));
+    assert_eq!(
+        educate_lifecycle::trigger_spec_event(
+            &ctx,
+            commander,
+            Cs27027 {
+                spec_events_id: 135
+            },
+        )
+        .unwrap()
+        .result,
+        1
+    );
+    let plan = educate_queries::submit_plans(
+        &ctx,
+        commander,
+        Cs27012 {
+            plans: vec![ChildPlanCell {
+                day: 6,
+                index: 1,
+                value: vec![ChildPlanVal {
+                    plan_id: None,
+                    event_id: None,
+                    spec_event_id: Some(114),
+                }],
+            }],
+        },
+    )
+    .unwrap();
+    assert_eq!(plan.result, 0);
+    assert_ne!(
+        educate_actions::execute_plans(&ctx, commander, Cs27002 { r#type: 1 })
+            .unwrap()
+            .result,
+        0
+    );
+    assert!(matches!(
+        state.write(Some(commander.0), |document| {
+            let mut child = ChildInfo::decode(document.educate.as_deref().unwrap()).unwrap();
+            child.cur_time.day = 7;
+            document.educate = Some(child.encode_to_vec());
+            Ok::<_, ()>(())
+        }),
+        Some(Ok(()))
+    ));
+    assert_eq!(
+        educate_lifecycle::trigger_spec_event(
+            &ctx,
+            commander,
+            Cs27027 {
+                spec_events_id: 135
+            },
+        )
+        .unwrap()
+        .result,
+        0
+    );
+    assert_eq!(
+        educate_lifecycle::trigger_spec_event(
+            &ctx,
+            commander,
+            Cs27027 {
+                spec_events_id: 135
+            },
+        )
+        .unwrap()
+        .result,
+        1
+    );
+    assert!(matches!(
+        state.write(Some(commander.0), |document| {
+            let mut child = ChildInfo::decode(document.educate.as_deref().unwrap()).unwrap();
+            child.home_events = vec![114];
+            child.cur_time.week = 3;
+            child.cur_time.day = 7;
+            document.educate = Some(child.encode_to_vec());
+            Ok::<_, ()>(())
+        }),
+        Some(Ok(()))
+    ));
+    let home = educate_queries::trigger_event(&ctx, commander, Cs27016 { eventid: 114 }).unwrap();
+    assert_eq!((home.result, home.drops.len()), (0, 0));
+    assert_eq!(
+        educate_queries::trigger_event(&ctx, commander, Cs27016 { eventid: 114 })
+            .unwrap()
+            .result,
+        1
+    );
+    assert_eq!(
+        educate_actions::execute_plans(&ctx, commander, Cs27002 { r#type: 1 })
+            .unwrap()
+            .result,
+        0
+    );
+    assert!(matches!(
+        state.write(Some(commander.0), |document| {
+            let child = ChildInfo::decode(document.educate.as_deref().unwrap()).unwrap();
+            assert_eq!(child.spec_events, vec![135, 114]);
+            Ok::<_, ()>(())
+        }),
+        Some(Ok(()))
+    ));
     std::fs::remove_file(state_path).unwrap();
 }
 
@@ -151,6 +415,8 @@ fn educate_queries_save_schedule_and_consume_home_event() {
             let mut child = ChildInfo::decode(document.educate.as_deref().unwrap()).unwrap();
             child.target = 99;
             child.money = 42;
+            child.cur_time.month = 99;
+            child.site_number = 999;
             document.educate = Some(child.encode_to_vec());
             Ok::<_, ()>(())
         }),
@@ -159,6 +425,15 @@ fn educate_queries_save_schedule_and_consume_home_event() {
     let repaired =
         challenge_requests::educate_request(&ctx, commander, Cs27000 { r#type: 1 }).unwrap();
     assert_eq!((repaired.child.target, repaired.child.money), (0, 42));
+    assert_eq!(
+        (
+            repaired.child.cur_time.month,
+            repaired.child.cur_time.week,
+            repaired.child.cur_time.day,
+            repaired.child.site_number
+        ),
+        (2, 4, 7, 4)
+    );
     assert_eq!(
         challenge_requests::educate_request(&ctx, commander, Cs27000 { r#type: 1 })
             .unwrap()

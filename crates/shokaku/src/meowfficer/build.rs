@@ -264,7 +264,11 @@ pub fn claim_route(ctx: &Ctx<'_>, commander: Commander, request: Cs25004) -> Opt
         let result = claim(
             &mut state,
             request.boxid,
-            player.commander_bag_max as usize,
+            player.commander_bag_max.saturating_add(
+                doc.normal_shop
+                    .as_ref()
+                    .map_or(0, |shop| crate::shop::normal::capacity(shop, 30)),
+            ) as usize,
             &templates,
             ctx.clock.unix_seconds(),
             roll,

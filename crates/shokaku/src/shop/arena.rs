@@ -143,6 +143,19 @@ pub fn route(
     commander: Commander,
     req: MilitaryShopRequest,
 ) -> Option<MilitaryShopResponse> {
+    if req.r#type != Some(0) {
+        return None;
+    }
+    ctx.player_state?.read(Some(commander.0), |doc| {
+        stock_for_player(ctx, doc, commander)
+    })?
+}
+
+pub(crate) fn stock_for_player(
+    ctx: &Ctx<'_>,
+    doc: &crate::player::document::PlayerDocument,
+    commander: Commander,
+) -> Option<MilitaryShopResponse> {
     let now = ctx.clock.unix_seconds();
     let anchor = ctx
         .snapshot
@@ -151,20 +164,28 @@ pub fn route(
         .and_then(|wire| wire.last_varint(2))
         .and_then(|value| u32::try_from(value).ok())
         .unwrap_or(0);
-    let refreshes = ctx.player_state?.read(Some(commander.0), |doc| {
-        doc.arena_shop
-            .as_ref()
-            .filter(|state| state.reset_at == next_reset(now, anchor))
-            .map_or(0, |state| state.refreshes)
-    })?;
-    response(
-        req,
+    let refreshes = doc
+        .arena_shop
+        .as_ref()
+        .filter(|state| state.reset_at == next_reset(now, anchor))
+        .map_or(0, |state| state.refreshes);
+    let mut result = response(
+        MilitaryShopRequest { r#type: Some(0) },
         commander,
         now,
         anchor,
         refreshes,
         ctx.gamedata?.arena_shop(1)?,
-    )
+    )?;
+    if let Some(shop) = &doc.normal_shop {
+        let day = super::normal::period(1, &doc.region, now);
+        for entry in &mut result.arena_shop_list {
+            if let Some(id) = entry.shop_id {
+                entry.count = Some(super::normal::count(&shop.purchases, id, day));
+            }
+        }
+    }
+    Some(result)
 }
 
 #[cfg(test)]

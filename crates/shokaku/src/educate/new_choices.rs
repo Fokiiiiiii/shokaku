@@ -3,6 +3,7 @@ use prost::Message;
 
 const INVALID: u32 = 1;
 const TALENT_SYSTEM: u32 = 2;
+const BUFF_DROP: u32 = 4;
 const TOPIC_SYSTEM: u32 = 3;
 const CHOOSE_SYSTEM: u32 = 100;
 const TALENT_COUNT: usize = 4;
@@ -136,6 +137,36 @@ fn cache_talent(tb: &proto::Tbinfo) -> Option<&proto::Tbfsmcachetalent> {
     tb.fsm.cache.first()?.cache_talent.first()
 }
 
+pub(super) fn repair_talent_offer(tb: &mut proto::Tbinfo) -> bool {
+    let Some(cache) = tb.fsm.cache[0]
+        .cache_talent
+        .first_mut()
+        .filter(|cache| cache.finished == 0)
+    else {
+        return false;
+    };
+    let count = cache.talents.len();
+    cache.talents.retain(|id| !tb.talent.talents.contains(id));
+    if cache.talents.len() == count {
+        return false;
+    }
+    let candidates: Vec<_> = pool(tb.id, tb.difficulty, tb.round.round)
+        .unwrap_or(&[])
+        .iter()
+        .copied()
+        .filter(|(id, _)| {
+            !tb.talent.talents.contains(id)
+                && !cache.talents.contains(id)
+                && !cache.retalents.contains(id)
+        })
+        .collect();
+    if let Some(replacements) = random_talents(&candidates, count - cache.talents.len()) {
+        cache.talents.extend(replacements);
+    }
+    cache.finished = u32::from(cache.talents.is_empty());
+    true
+}
+
 pub(crate) fn topic_node(chat_id: u32) -> Option<u32> {
     CHAT_NODES
         .iter()
@@ -210,14 +241,21 @@ pub fn get_talents(
             .and_then(|state| state.characters.get_mut(&request.id))
             .ok_or(())?;
         let mut tb = decode_tb(character).ok_or(())?;
+        repair_talent_offer(&mut tb);
         if let Some(current) = cache_talent(&tb)
             && current.finished == 0
         {
             talents = current.talents.clone();
             tb.fsm.system_no = TALENT_SYSTEM;
+            set_tb(character, &tb);
             return Ok::<_, ()>(());
         }
-        let entries = pool(request.id, tb.difficulty, tb.round.round).unwrap_or(&[]);
+        let entries: Vec<_> = pool(request.id, tb.difficulty, tb.round.round)
+            .unwrap_or(&[])
+            .iter()
+            .copied()
+            .filter(|(id, _)| tb.round.in_temp == 0 && !tb.talent.talents.contains(id))
+            .collect();
         if entries.is_empty() {
             tb.fsm.cache[0].cache_talent = vec![proto::Tbfsmcachetalent {
                 finished: 1,
@@ -225,7 +263,7 @@ pub fn get_talents(
                 retalents: Vec::new(),
             }];
         } else {
-            talents = random_talents(entries, TALENT_COUNT).ok_or(())?;
+            talents = random_talents(&entries, TALENT_COUNT).ok_or(())?;
             tb.fsm.cache[0].cache_talent = vec![proto::Tbfsmcachetalent {
                 finished: 0,
                 talents: talents.clone(),
@@ -265,6 +303,7 @@ pub fn refresh_talent(
         }
         let mut excluded = cache.talents.clone();
         excluded.extend_from_slice(&cache.retalents);
+        excluded.extend_from_slice(&tb.talent.talents);
         let candidates: Vec<_> = entries
             .iter()
             .copied()
@@ -320,7 +359,7 @@ pub fn select_talent(
         });
         set_tb(character, &tb);
         drop.benefit_drop.push(proto::Tbdrop {
-            r#type: 1,
+            r#type: BUFF_DROP,
             id: request.talent,
             number: 1,
         });
@@ -342,6 +381,25 @@ mod tests {
         let mut rolls = [0, 0, 0].into_iter();
         let selected = pick_talents(&entries, 3, |_| rolls.next().unwrap());
         assert_eq!(selected, [10, 20, 30]);
+    }
+
+    #[test]
+    fn saved_talent_offer_replaces_only_an_already_owned_candidate() {
+        let character = super::super::new_lifecycle::initial_character(1, 0, 0);
+        let mut tb = decode_tb(&character).unwrap();
+        let entries = pool(1, 0, 1).unwrap();
+        tb.talent.talents.push(entries[0].0);
+        tb.fsm.cache[0].cache_talent.push(proto::Tbfsmcachetalent {
+            finished: 0,
+            talents: vec![entries[0].0, entries[1].0, entries[2].0],
+            retalents: vec![entries[3].0],
+        });
+        assert!(repair_talent_offer(&mut tb));
+        let fixed = cache_talent(&tb).unwrap();
+        assert_eq!(fixed.talents.len(), 3);
+        assert_eq!(fixed.talents[..2], [entries[1].0, entries[2].0]);
+        assert!(![entries[0].0, entries[3].0].contains(&fixed.talents[2]));
+        assert!(!repair_talent_offer(&mut tb));
     }
 }
 
@@ -390,6 +448,33 @@ fn tarot_ids(character: u32) -> &'static [u32] {
         2 => VISIBLE_TAROTS_2,
         _ => &[],
     }
+}
+
+pub(super) fn initial_tarot_choice(tb: &mut proto::Tbinfo) -> Option<()> {
+    let held: Vec<_> = tb.benefit.actives.iter().map(|active| active.id).collect();
+    let selects = random_entries(tarot_ids(tb.id), &held, 3)?
+        .into_iter()
+        .map(|id| proto::Tbdrop {
+            r#type: TAROT_DROP_TYPE,
+            id,
+            number: 1,
+        })
+        .collect();
+    let mut cache = proto::Tbfsmcache::default();
+    cache.cache_nin1.push(proto::Tbfsmcachenin1 {
+        selects,
+        reroll_count: vec![0; 3],
+        is_from_shop: 0,
+    });
+    tb.fsm.priority_fsm.insert(
+        0,
+        proto::Tbfsm {
+            system_no: CHOOSE_SYSTEM,
+            cache: vec![cache],
+            ..proto::Tbfsm::default()
+        },
+    );
+    Some(())
 }
 
 fn pool_for_choice(character: u32, drop_type: u32) -> Option<&'static [u32]> {
@@ -819,6 +904,25 @@ mod choice_packet_tests {
             clock: &clock,
         };
         let commander = Commander(77);
+        assert_eq!(
+            crate::educate::new_lifecycle::request(&ctx, commander, proto::Cs29001 { id: 1 })
+                .unwrap()
+                .result,
+            0
+        );
+        let talents = get_talents(&ctx, commander, proto::Cs29019 { id: 1 }).unwrap();
+        let talent = talents.talents[0];
+        let selected = select_talent(&ctx, commander, proto::Cs29023 { id: 1, talent }).unwrap();
+        assert_eq!(selected.result, 0);
+        assert!(selected.drop.base_drop.is_empty());
+        assert_eq!(
+            selected.drop.benefit_drop,
+            [proto::Tbdrop {
+                r#type: 4,
+                id: talent,
+                number: 1
+            }]
+        );
         assert_eq!(
             crate::educate::new_lifecycle::request(&ctx, commander, proto::Cs29001 { id: 2 })
                 .unwrap()

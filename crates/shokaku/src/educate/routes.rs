@@ -28,7 +28,9 @@ pub(crate) fn register(router: Router) -> Router {
         .authed::<crate::educate::queries::SubmitPlans, _>(crate::educate::queries::submit_plans)
         .authed::<crate::educate::queries::GetEvents, _>(crate::educate::queries::get_events)
         .authed::<crate::educate::queries::TriggerEvent, _>(crate::educate::queries::trigger_event)
-        .authed::<crate::educate::lifecycle::SetTarget, _>(crate::educate::lifecycle::set_target)
+        .authed_with_pushes::<crate::educate::lifecycle::SetTarget, _>(
+            crate::educate::lifecycle::set_target_with_pushes,
+        )
         .authed::<crate::educate::lifecycle::SubmitTask, _>(crate::educate::lifecycle::submit_task)
         .authed::<crate::educate::lifecycle::TriggerSpecEvent, _>(
             crate::educate::lifecycle::trigger_spec_event,

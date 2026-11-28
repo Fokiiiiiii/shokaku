@@ -1,4 +1,4 @@
-use crate::{packet::Packet, proto};
+use crate::{packet::Packet, player::gamedata::GameData, proto};
 use prost::Message;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -394,6 +394,12 @@ pub struct NewEducateCharacter {
     pub extra_drop_round: u32,
     #[serde(default)]
     pub map_round: u32,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub map_ship_levels: BTreeMap<u32, u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub map_pending: Vec<(u32, u32, i32)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub map_bonus_pending: Vec<(u32, u32, i32)>,
     #[serde(default)]
     pub seen_chats: Vec<u32>,
     #[serde(default)]
@@ -585,6 +591,80 @@ fn assessed_rank(tb: &proto::Tbinfo, config: &AssessmentConfig) -> u32 {
         .map_or(1, |index| index as u32 + 1)
 }
 
+fn assessment(data: Option<&GameData>, tb: &proto::Tbinfo) -> Option<(u32, u32, bool)> {
+    if tb.round.in_temp != 0 {
+        return None;
+    }
+    let Some(data) = data.filter(|data| !data.child2_target.is_empty()) else {
+        let config = assess_config(tb)?;
+        let rank = assessed_rank(tb, config);
+        return Some((rank, config.nodes[rank as usize - 1], false));
+    };
+    let row = super::new_rules::round(data, tb)?;
+    let target = data
+        .child2_target
+        .get(&super::new_rules::field(row, "target_id")?)?;
+    let total = super::new_rules::attr_sum(tb) as f64;
+    let endless = tb.round.round > super::new_rules::last_round(Some(data), tb);
+    let factor = if endless {
+        let key = if tb.difficulty == 0 {
+            "child2_endless_loop_extra_factor"
+        } else {
+            "child2_endless_loop_extra_factor_hard"
+        };
+        let factors = data
+            .gameset(key)
+            .and_then(|entry| entry.description.as_ref())
+            .and_then(serde_json::Value::as_array);
+        let multiplier = factors
+            .and_then(|factors| {
+                let round = u64::from(tb.round.round);
+                factors
+                    .iter()
+                    .find(|v| {
+                        v[0].as_u64().is_some_and(|min| min <= round)
+                            && v[1].as_u64().is_some_and(|max| round <= max)
+                    })
+                    .or_else(|| factors.last())
+            })
+            .and_then(|v| v[2].as_f64())
+            .unwrap_or(1.0);
+        multiplier
+            * row["endless_factor"]
+                .as_str()
+                .and_then(|s| s.parse::<f64>().ok())
+                .unwrap_or(1.0)
+    } else {
+        1.0
+    };
+    let thresholds = target["attr_sum_level"].as_array()?;
+    let rank = thresholds
+        .iter()
+        .rposition(|v| {
+            v.as_f64()
+                .is_some_and(|threshold| total >= threshold * factor)
+        })
+        .map_or(thresholds.len(), |i| i + 1);
+    let node = super::new_rules::u32_value(target["result_node"].get(rank.checked_sub(1)?)?)?;
+    let failed = endless
+        && target["attr_sum"]
+            .as_f64()
+            .is_some_and(|goal| total < goal * factor);
+    Some((rank as u32, node, failed))
+}
+
+pub(super) fn has_assessment(data: Option<&GameData>, tb: &proto::Tbinfo) -> bool {
+    assessment(data, tb).is_some()
+}
+
+pub(super) fn assessment_finished(data: Option<&GameData>, tb: &proto::Tbinfo) -> bool {
+    !has_assessment(data, tb)
+        || tb.fsm.cache[0]
+            .cache_eval
+            .first()
+            .is_some_and(|state| state.is_finished != 0)
+}
+
 pub fn set_call(
     ctx: &crate::network::router::Ctx<'_>,
     commander: crate::network::router::Commander,
@@ -635,7 +715,27 @@ pub fn main_event(
             .and_then(|state| state.characters.get_mut(&request.id))
             .ok_or(())?;
         let mut tb = decode_tb(&character.tb).ok_or(())?;
-        let first_node = main_event_node(&tb);
+        let first_node = ctx
+            .gamedata
+            .and_then(|data| super::new_rules::round(data, &tb))
+            .map_or_else(
+                || main_event_node(&tb),
+                |round| {
+                    let attr = if tb.id == 1 { 201 } else { 305 };
+                    let tag = if super::new_rules::own(&tb, 1, attr) >= 150 {
+                        "tag2"
+                    } else {
+                        "tag1"
+                    };
+                    round["main_event_node_id"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .find(|pair| pair[0].as_str() == Some(tag))
+                        .and_then(|pair| super::new_rules::u32_value(&pair[1]))
+                        .unwrap_or(0)
+                },
+            );
         tb.fsm.system_no = EVENT_SYSTEM;
         tb.fsm.current_node = first_node;
         character.tb = tb.encode_to_vec();
@@ -666,12 +766,17 @@ pub fn assess(
             .and_then(|state| state.characters.get_mut(&request.id))
             .ok_or(())?;
         let mut tb = decode_tb(&character.tb).ok_or(())?;
-        let config = assess_config(&tb).ok_or(())?;
-        if tb.fsm.system_no != ASSESS_SYSTEM || assessed_rank(&tb, config) != request.rank {
+        let (rank, node, failed) = assessment(ctx.gamedata, &tb).ok_or(())?;
+        if tb.fsm.system_no != ASSESS_SYSTEM
+            || rank != request.rank
+            || (ctx.gamedata.is_some()
+                && (tb.fsm.current_node != 0 || assessment_finished(ctx.gamedata, &tb)))
+        {
             return Err(());
         }
         tb.fsm.system_no = ASSESS_SYSTEM;
-        tb.fsm.current_node = config.nodes[request.rank as usize - 1];
+        tb.fsm.current_node = node;
+        tb.eval_fail = u32::from(failed);
         if let Some(cache) = tb.fsm.cache.first_mut() {
             cache.cache_eval = vec![proto::Tbfsmcacheeval { is_finished: 1 }];
         } else {
@@ -690,14 +795,19 @@ pub fn assess(
             });
         }
         let first_node = tb.fsm.current_node;
+        let bonus = super::new_rules::triggered(ctx.gamedata, &tb, 17);
+        let drop = super::new_packets::give_rewards(&mut tb, ctx.gamedata, Vec::new(), bonus);
         character.tb = tb.encode_to_vec();
-        Ok::<_, ()>(first_node)
+        Ok::<_, ()>((first_node, drop))
     })?;
-    let first_node = result.as_ref().copied().unwrap_or(EMPTY_NODE);
+    let (status, first_node, drop) = match result {
+        Ok((first_node, drop)) => (0, first_node, drop),
+        Err(_) => (INVALID, EMPTY_NODE, empty_drops()),
+    };
     Some(proto::Sc29014 {
-        result: if result.is_ok() { 0 } else { INVALID },
+        result: status,
         first_node,
-        drop: empty_drops(),
+        drop,
     })
 }
 
@@ -881,6 +991,9 @@ pub(crate) fn initial_character(
         .encode_to_vec(),
         extra_drop_round: 0,
         map_round: 0,
+        map_ship_levels: BTreeMap::new(),
+        map_pending: Vec::new(),
+        map_bonus_pending: Vec::new(),
         seen_chats: Vec::new(),
         endings: Vec::new(),
         finished_endings: Vec::new(),
@@ -908,9 +1021,30 @@ pub fn request(
             .characters
             .entry(request.id)
             .or_insert_with(|| initial_character(request.id, 0, 1));
-        let character = state.characters.get(&request.id).ok_or(())?;
-        let tb = decode_tb(&character.tb).ok_or(())?;
+        let character = state.characters.get_mut(&request.id).ok_or(())?;
+        let mut tb = decode_tb(&character.tb).ok_or(())?;
         let permanent = decode_permanent(&character.permanent).ok_or(())?;
+        let mut repaired = super::new_packets::repair_closed_map(&mut tb);
+        if repaired {
+            character.map_pending.clear();
+            character.map_bonus_pending.clear();
+        }
+        repaired |= super::new_choices::repair_talent_offer(&mut tb);
+        if character.map_round == 0 && !tb.fsm.cache[0].cache_site.is_empty() {
+            character.map_round = tb.round.round;
+            repaired = true;
+        }
+        if tb.fsm.system_no == ASSESS_SYSTEM && tb.fsm.cache[0].cache_eval.is_empty() {
+            let finished = !has_assessment(ctx.gamedata, &tb)
+                || tb.evaluations.iter().any(|rank| rank.key == tb.round.round);
+            tb.fsm.cache[0].cache_eval.push(proto::Tbfsmcacheeval {
+                is_finished: u32::from(finished),
+            });
+            repaired = true;
+        }
+        if repaired {
+            character.tb = tb.encode_to_vec();
+        }
         Ok((tb, permanent))
     })?;
     match result {
@@ -945,7 +1079,9 @@ pub fn get_endings(
             .and_then(|state| state.characters.get_mut(&request.id))
             .ok_or(())?;
         let tb = decode_tb(&character.tb).ok_or(())?;
-        if tb.round.round < normal_round_count(request.id) {
+        if tb.round.round != super::new_rules::last_round(ctx.gamedata, &tb)
+            || tb.round.temp_round != 0
+        {
             return Err(());
         }
         if tb.fsm.system_no == 8
@@ -958,7 +1094,26 @@ pub fn get_endings(
         {
             return Ok(state.ends.clone());
         }
-        let endings = vec![ending_ids(request.id)[0]];
+        if ctx.gamedata.is_some()
+            && (tb.fsm.system_no != ASSESS_SYSTEM
+                || tb.fsm.current_node != 0
+                || !assessment_finished(ctx.gamedata, &tb))
+        {
+            return Err(());
+        }
+        let mut endings = ctx.gamedata.map_or_else(Vec::new, |data| {
+            data.child2_ending
+                .iter()
+                .filter_map(|(&id, row)| {
+                    (super::new_rules::field(row, "character") == Some(tb.id)
+                        && super::new_rules::matches(data, &tb, &row["condition"]))
+                    .then_some(id)
+                })
+                .collect()
+        });
+        if endings.is_empty() {
+            endings.push(ending_ids(request.id)[0]);
+        }
         character.endings = endings.clone();
         let mut permanent = decode_permanent(&character.permanent).ok_or(())?;
         for id in &endings {
@@ -1061,6 +1216,10 @@ pub fn reset(
         let next_count = permanent.ng_plus_count.saturating_add(1).max(1);
         let new = initial_character(request.id, request.difficulty, next_count);
         character.tb = new.tb.clone();
+        character.map_round = 0;
+        character.map_ship_levels.clear();
+        character.map_pending.clear();
+        character.map_bonus_pending.clear();
         character.permanent = proto::Tbpermanent {
             ng_plus_count: next_count,
             polaroids: permanent.polaroids,
@@ -1085,14 +1244,6 @@ fn ending_ids(id: u32) -> &'static [u32] {
         1 => &OCEANA_ENDINGS,
         2 => &EXPLORER_ENDINGS,
         _ => &[],
-    }
-}
-
-fn normal_round_count(id: u32) -> u32 {
-    match id {
-        1 => 20,
-        2 => 20,
-        _ => 0,
     }
 }
 

@@ -93,3 +93,112 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, req: Cs25012) -> Option<Sc2501
 pub fn empty_state() -> MeowfficerState {
     MeowfficerState::default()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        login::{Region, snapshot::Snapshot},
+        network::router::FixedClock,
+        player::{
+            commander_lookup::AuthenticatedProfile, document::PlayerDocument, gamedata::GameData,
+            state::PlayerState,
+        },
+    };
+
+    #[test]
+    fn talent_offers_and_learning_against_state_copy() {
+        let (Some(state_path), Some(snapshot_path), Some(data_path)) = (
+            std::env::var_os("SHOKAKU_TEST_SHOP_STATE"),
+            std::env::var_os("SHOKAKU_TEST_SHOP_SNAPSHOT"),
+            std::env::var_os("SHOKAKU_TEST_GAMEDATA"),
+        ) else {
+            return;
+        };
+        let raw = std::fs::read(&state_path).unwrap();
+        let baseline: PlayerDocument = serde_json::from_slice(&raw).unwrap();
+        let snapshot = Snapshot::load(snapshot_path, Region::Jp, baseline.account_id).unwrap();
+        let data = GameData::load(data_path).unwrap();
+        let player = proto_player(&snapshot);
+        let path = std::path::PathBuf::from(state_path)
+            .with_file_name(format!("verify-meowfficer-{}.json", std::process::id()));
+        struct Remove(std::path::PathBuf);
+        impl Drop for Remove {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let _remove = Remove(path.clone());
+        std::fs::write(&path, raw).unwrap();
+        let profile = AuthenticatedProfile {
+            account_id: baseline.account_id,
+            commander_id: baseline.commander_id,
+            level: player.level,
+        };
+        let state =
+            PlayerState::load(&path, Region::Jp, profile, snapshot.owned_ship_ids()).unwrap();
+        let ctx = Ctx {
+            player_state: Some(&state),
+            grant: None,
+            snapshot: Some(&snapshot),
+            gamedata: Some(&data),
+            clock: &FixedClock(1_795_854_300),
+        };
+        let commander = Commander(baseline.account_id);
+        let mut success = 0;
+        let mut no_points = 0;
+        for (id, cat) in baseline.meowfficer.unwrap().commanders {
+            let choices = crate::meowfficer::upgrade::talent_route(
+                &ctx,
+                commander,
+                crate::proto::Cs25010 { commanderid: id },
+            )
+            .unwrap();
+            if cat.used_pt >= cat.level / 5 {
+                assert_ne!(choices.result, 0);
+                no_points += 1;
+                continue;
+            }
+            assert_eq!(choices.result, 0);
+            assert!(!choices.abilityid.is_empty());
+            assert!(
+                choices
+                    .abilityid
+                    .iter()
+                    .all(|id| data.commander_ability(*id).is_some())
+            );
+            let targetid = choices.abilityid[0];
+            let target = data.commander_ability(targetid).unwrap();
+            let upgrades = cat.ability.iter().any(|old| {
+                data.commander_ability(*old)
+                    .is_some_and(|old| old.group_id == target.group_id)
+            });
+            let replaceid = if !upgrades && cat.ability.len() >= TALENT_LIMIT {
+                cat.ability[0]
+            } else {
+                0
+            };
+            assert_eq!(
+                route(
+                    &ctx,
+                    commander,
+                    Cs25012 {
+                        commanderid: id,
+                        targetid,
+                        replaceid
+                    }
+                )
+                .unwrap()
+                .result,
+                0
+            );
+            success += 1;
+        }
+        assert!(success > 0);
+        eprintln!("meowfficer talent checks: {success} learned, {no_points} lacked points");
+    }
+
+    fn proto_player(snapshot: &Snapshot) -> Sc11003 {
+        Sc11003::decode(snapshot.payload(11003).unwrap()).unwrap()
+    }
+}

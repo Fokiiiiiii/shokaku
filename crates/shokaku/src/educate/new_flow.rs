@@ -1,4 +1,4 @@
-use crate::{packet::Packet, proto};
+use crate::{packet::Packet, player::gamedata::GameData, proto};
 use prost::Message;
 
 const INVALID: u32 = 1;
@@ -120,8 +120,20 @@ fn plan_config(id: u32) -> Option<&'static PlanConfig> {
     PLAN_CONFIGS.iter().find(|plan| plan.id == id)
 }
 
-fn available_plan_ids(tb: &proto::Tbinfo) -> Vec<u32> {
-    let groups = round_plan_groups(tb.id, tb.difficulty, tb.round.round);
+fn available_plan_ids(tb: &proto::Tbinfo, data: Option<&GameData>) -> Vec<u32> {
+    let configured;
+    let groups = if let Some(groups) = data
+        .and_then(|data| super::new_rules::round(data, tb))
+        .and_then(|row| row["plan_group"].as_array())
+    {
+        configured = groups
+            .iter()
+            .filter_map(super::new_rules::u32_value)
+            .collect::<Vec<_>>();
+        &configured[..]
+    } else {
+        round_plan_groups(tb.id, tb.difficulty, tb.round.round)
+    };
     groups
         .iter()
         .filter_map(|group| {
@@ -282,9 +294,13 @@ pub fn schedule(
             .and_then(|state| state.characters.get_mut(&request.id))
             .ok_or(())?;
         let mut tb = decode_tb(character).ok_or(())?;
-        let allowed_system = matches!(tb.fsm.system_no, 1 | 2 | 3 | 4 | 9);
-        let available = available_plan_ids(&tb);
-        let max_slot = PLAN_SLOTS;
+        let allowed_system = matches!(tb.fsm.system_no, 1 | 2 | 3 | 4 | 9 | 10);
+        let available = available_plan_ids(&tb, ctx.gamedata);
+        let max_slot = ctx
+            .gamedata
+            .and_then(|data| super::new_rules::round(data, &tb))
+            .and_then(|row| super::new_rules::field(row, "plan_num"))
+            .unwrap_or(PLAN_SLOTS);
         if tb.id != request.id
             || !allowed_system
             || tb.fsm.current_node != 0
@@ -386,7 +402,7 @@ pub fn upgrade_plan(
             .and_then(|state| state.characters.get_mut(&request.id))
             .ok_or(())?;
         let mut tb = decode_tb(character).ok_or(())?;
-        let available = available_plan_ids(&tb);
+        let available = available_plan_ids(&tb, ctx.gamedata);
         let candidates = if request.plan_ids.is_empty() {
             available.clone()
         } else {
@@ -395,7 +411,7 @@ pub fn upgrade_plan(
         let mut seen = std::collections::BTreeSet::new();
         if tb.id != request.id
             || tb.fsm.current_node != 0
-            || !matches!(tb.fsm.system_no, 1 | 2 | 3 | 4 | 9)
+            || !matches!(tb.fsm.system_no, 1 | 2 | 3 | 4 | 9 | 10)
             || candidates
                 .iter()
                 .any(|id| !seen.insert(*id) || !available.contains(id))
@@ -540,8 +556,27 @@ pub fn change_phase(
             .and_then(|state| state.characters.get_mut(&request.id))
             .ok_or(())?;
         let mut tb = decode_tb(character).ok_or(())?;
-        let max_round = 20;
-        if tb.id != request.id || tb.fsm.system_no != SYSTEM_ASSESS || tb.round.round >= max_round {
+        let last = super::new_rules::last_round(ctx.gamedata, &tb);
+        let has_endless = super::new_rules::has_endless(ctx.gamedata, &tb);
+        let can_advance = match tb.fsm.system_no {
+            SYSTEM_ASSESS => {
+                (tb.round.round < last
+                    || tb.round.temp_round > 0
+                    || (tb.round.round > last && has_endless))
+                    && (ctx.gamedata.is_none()
+                        || super::new_lifecycle::assessment_finished(ctx.gamedata, &tb))
+            }
+            8 => {
+                tb.round.round == last
+                    && has_endless
+                    && tb.fsm.cache[0]
+                        .cache_end
+                        .first()
+                        .is_some_and(|state| state.select != 0)
+            }
+            _ => false,
+        };
+        if tb.id != request.id || tb.fsm.current_node != 0 || tb.eval_fail != 0 || !can_advance {
             return Err(());
         }
         if tb.round.temp_round > 0 {
@@ -552,11 +587,22 @@ pub fn change_phase(
             tb.round.in_temp = 0;
         }
         tb.fsm.system_no = SYSTEM_PHASE;
-        tb.fsm.current_node = 0;
+        let row = ctx
+            .gamedata
+            .and_then(|data| super::new_rules::round(data, &tb));
+        let rule = |key, fallback| {
+            row.and_then(|row| super::new_rules::field(row, key))
+                .unwrap_or(fallback)
+        };
+        tb.fsm.current_node = rule("stage_change_event_node_id", 0);
         tb.fsm.cache[0] = proto::Tbfsmcache::default();
         tb.fsm.priority_fsm.clear();
         tb.fsm.tarot_selects.clear();
         tb.site.characters.clear();
+        character.map_round = 0;
+        character.extra_drop_round = 0;
+        character.map_pending.clear();
+        character.map_bonus_pending.clear();
         let (action_id, refresh_id) = if tb.id == 1 {
             (3, None)
         } else {
@@ -564,23 +610,42 @@ pub fn change_phase(
         };
         for resource in &mut tb.res.resource {
             if resource.key == action_id {
-                resource.value = ROUND_MOBILITY;
+                resource.value = rule("map_mobility", ROUND_MOBILITY);
             } else if Some(resource.key) == refresh_id {
-                resource.value = ROUND_SHOP_REFRESH;
+                resource.value = rule("refresh_refill", ROUND_SHOP_REFRESH);
             }
         }
         let mut permanent =
             proto::Tbpermanent::decode(character.permanent.as_slice()).map_err(|_| ())?;
         permanent.max_round = permanent.max_round.max(tb.round.round);
+        if let Some(data) = ctx.gamedata {
+            tb.benefit.actives.retain_mut(|active| {
+                if active.is_pending != 0 {
+                    active.is_pending = 0;
+                    active.round = tb.round.round;
+                }
+                let duration = data
+                    .child2_benefit_list
+                    .get(&active.id)
+                    .and_then(|row| row["during_time"].as_i64())
+                    .unwrap_or(-1);
+                duration < 0 || i64::from(tb.round.round) < i64::from(active.round) + duration
+            });
+        }
         character.permanent = permanent.encode_to_vec();
+        let bonus = super::new_rules::triggered(ctx.gamedata, &tb, 5);
+        let drop = super::new_packets::give_rewards(&mut tb, ctx.gamedata, Vec::new(), bonus);
         character.tb = tb.encode_to_vec();
-        Ok::<_, ()>(0)
+        Ok::<_, ()>((tb.fsm.current_node, drop))
     })?;
-    let ok = result.is_ok();
+    let (status, first_node, drop) = match result {
+        Ok((first_node, drop)) => (0, first_node, drop),
+        Err(_) => (INVALID, 0, empty_drops()),
+    };
     Some(proto::Sc29026 {
-        result: if ok { 0 } else { INVALID },
-        first_node: result.unwrap_or(0),
-        drop: empty_drops(),
+        result: status,
+        first_node,
+        drop,
     })
 }
 
@@ -681,6 +746,74 @@ fn select_node(id: u32, branch: u32, random_below: impl FnOnce(u32) -> u32) -> O
     }
 }
 
+fn configured_node(
+    data: &GameData,
+    tb: &proto::Tbinfo,
+    branch: u32,
+) -> Option<(u32, Vec<NodeCost>)> {
+    use super::new_rules::{field, matches, u32_value};
+    let node = data.child2_node.get(&tb.fsm.current_node)?;
+    let next = &node["next"];
+    let target = match field(node, "next_type")? {
+        1 => u32_value(next).unwrap_or(0),
+        2 => {
+            if !next
+                .as_array()?
+                .iter()
+                .any(|v| u32_value(v) == Some(branch))
+            {
+                return None;
+            }
+            let option = data.child2_node.get(&branch)?;
+            if !matches(data, tb, &option["option_condition"]) {
+                return None;
+            }
+            let costs = option["option_cost"]
+                .as_array()?
+                .iter()
+                .map(|cost| {
+                    Some((
+                        u32_value(&cost[0])?,
+                        u32_value(&cost[1])?,
+                        u32_value(&cost[2])?,
+                    ))
+                })
+                .collect::<Option<Vec<_>>>()?;
+            return Some((branch, costs));
+        }
+        3 => {
+            let choices = next.as_array()?;
+            let total = choices
+                .iter()
+                .filter_map(|pair| u32_value(&pair[1]))
+                .sum::<u32>();
+            if total == 0 {
+                return Some((0, Vec::new()));
+            }
+            let mut roll = super::new_packets::random_below(total);
+            choices.iter().find_map(|pair| {
+                let weight = u32_value(&pair[1])?;
+                if roll < weight {
+                    u32_value(&pair[0])
+                } else {
+                    roll -= weight;
+                    None
+                }
+            })?
+        }
+        4 => {
+            let choices = next.as_array()?;
+            let pair = choices
+                .iter()
+                .find(|pair| u32_value(&pair[0]) == Some(branch))
+                .or_else(|| choices.first())?;
+            u32_value(&pair[1])?
+        }
+        _ => return None,
+    };
+    Some((target, Vec::new()))
+}
+
 pub fn trigger_node(
     ctx: &crate::network::router::Ctx<'_>,
     commander: crate::network::router::Commander,
@@ -693,26 +826,40 @@ pub fn trigger_node(
             .and_then(|state| state.characters.get_mut(&request.id))
             .ok_or(())?;
         let mut tb = decode_tb(character).ok_or(())?;
-        let (selected, is_option) =
-            select_node(tb.fsm.current_node, request.branch.unwrap_or(0), |limit| {
-                let mut bytes = [0; 4];
-                if getrandom::fill(&mut bytes).is_err() {
-                    return 0;
-                }
-                u32::from_le_bytes(bytes) % limit
-            })
+        let branch = request.branch.unwrap_or(0);
+        let selected = if let Some(data) = ctx
+            .gamedata
+            .filter(|data| data.child2_node.contains_key(&tb.fsm.current_node))
+        {
+            let (next, costs) = configured_node(data, &tb, branch).ok_or(())?;
+            spend_node_costs(&mut tb, &costs)?;
+            next
+        } else {
+            let (next, is_option) = select_node(
+                tb.fsm.current_node,
+                branch,
+                super::new_packets::random_below,
+            )
             .ok_or(())?;
-        if is_option {
-            spend_node_costs(&mut tb, node_costs(selected))?;
-        }
+            if is_option {
+                spend_node_costs(&mut tb, node_costs(next))?;
+            }
+            next
+        };
+        let drop = super::new_packets::take_map_rewards(&mut tb, character, ctx.gamedata, selected);
         tb.fsm.current_node = selected;
+        super::new_packets::repair_closed_map(&mut tb);
         character.tb = tb.encode_to_vec();
-        Ok::<_, ()>(selected)
+        Ok::<_, ()>((selected, drop))
     })?;
+    let (status, next_node, drop) = match result {
+        Ok((node, drop)) => (0, node, drop),
+        Err(_) => (INVALID, 0, empty_drops()),
+    };
     Some(proto::Sc29031 {
-        result: if result.is_ok() { 0 } else { INVALID },
-        next_node: result.unwrap_or(0),
-        drop: empty_drops(),
+        result: status,
+        next_node,
+        drop,
     })
 }
 
@@ -732,7 +879,9 @@ pub fn clear_node_chain(
             return Err(());
         }
         tb.fsm.current_node = 0;
-        tb.fsm.cache[0].cache_eval.clear();
+        character.map_pending.clear();
+        character.map_bonus_pending.clear();
+        super::new_packets::repair_closed_map(&mut tb);
         character.tb = tb.encode_to_vec();
         Ok::<_, ()>(tb.fsm)
     })?;
@@ -1085,7 +1234,7 @@ mod tests {
             })
             .unwrap();
         assert!(upgraded.plan.plan_upgrade.contains(&1109));
-        assert!(available_plan_ids(&upgraded).contains(&1109));
+        assert!(available_plan_ids(&upgraded, None).contains(&1109));
 
         let scheduled = schedule(
             &ctx,
