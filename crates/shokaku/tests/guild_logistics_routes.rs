@@ -38,6 +38,27 @@ fn guild_donation_supply_purchase_award_and_capital_logs_follow_lua_flow() {
     assert_eq!(donation.result, 0);
     assert_eq!(donation.donate_tasks.len(), 3);
 
+    let push = read_frame(&mut auth).unwrap().unwrap();
+    assert_eq!(push.packet_id, 62019);
+    assert_eq!(
+        shokaku::wire::WireMessage::parse(&push.payload)
+            .unwrap()
+            .varint(4),
+        Some(1)
+    );
+    for (index, expected) in [(81, 0), (82, 1)] {
+        let mut cancel = shokaku::wire::WireMessage::default();
+        cancel.set_varint(1, 1000);
+        common::send(&mut auth, 62026, index, &cancel.encode());
+        let reply = read_frame(&mut auth).unwrap().unwrap();
+        assert_eq!((reply.packet_id, reply.packet_index), (62027, index));
+        assert_eq!(
+            shokaku::wire::WireMessage::parse(&reply.payload)
+                .unwrap()
+                .varint(1),
+            Some(expected),
+        );
+    }
     common::send(&mut auth, 62007, 72, &Cs62007 { r#type: 0 }.encode_to_vec());
     let purchase =
         Sc62008::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice()).unwrap();
@@ -67,6 +88,15 @@ fn guild_donation_supply_purchase_award_and_capital_logs_follow_lua_flow() {
         serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
     assert_eq!(stored["guild_logistics"]["donate_count"], 1);
     assert_eq!(stored["guild_logistics"]["capital"], 17_001);
+    assert_eq!(
+        stored["guild_weekly_technology"]["research_progress"]["1000"],
+        2
+    );
+    assert_eq!(stored["guild_weekly_technology"]["research_stopped"], true);
+    assert_eq!(
+        stored["guild_weekly_technology"]["technology_changes_today"],
+        1
+    );
     assert_eq!(stored["guild_logistics"]["supply_claim_count"], 1);
     assert_eq!(stored["inventory"]["deltas"].as_array().unwrap().len(), 2);
     std::fs::remove_file(state_path).unwrap();

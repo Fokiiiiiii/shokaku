@@ -32,15 +32,19 @@ fn guild_weekly_technology_packets_follow_lua_flow() {
     let Some(path) = common::rewrite_fixture_custom(100, 0, false, |player| {
         player
             .resource_list
-            .retain(|resource| !matches!(resource.r#type, 4 | 8 | 14));
+            .retain(|resource| !matches!(resource.r#type, 4 | 8 | 14 | 1));
         player.resource_list.extend([
+            Resource {
+                r#type: 1,
+                num: 150,
+            },
             Resource {
                 r#type: 14,
                 num: 300,
             },
             Resource {
                 r#type: 8,
-                num: 100,
+                num: 125,
             },
         ]);
     }) else {
@@ -84,6 +88,22 @@ fn guild_weekly_technology_packets_follow_lua_flow() {
     let upgrade =
         Sc62016::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice()).unwrap();
     assert_eq!(upgrade.result, 0);
+    let stored: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    let inventory: shokaku::inventory::ledger::Ledger =
+        serde_json::from_value(stored["inventory"].clone()).unwrap();
+    for (id, amount) in [(1, -150), (8, -75)] {
+        assert_eq!(
+            inventory
+                .deltas
+                .iter()
+                .filter(|delta| delta.id == id
+                    && delta.kind == shokaku::inventory::ledger::DropKind::Resource)
+                .map(|delta| delta.amount)
+                .sum::<i64>(),
+            amount
+        );
+    }
 
     common::send(&mut auth, 62020, 73, &Cs62020 { id: 2000 }.encode_to_vec());
     let started =
@@ -140,7 +160,16 @@ fn guild_weekly_technology_packets_follow_lua_flow() {
     let saved = Sc60000::decode(frame.payload.as_slice()).unwrap().guild;
     assert_eq!(saved.base.id, created.id);
     assert_eq!(saved.base.name, "Test Fleet");
-    assert_eq!(saved.guild_ex.technologys[0].id, 2000);
+    assert_eq!(
+        saved
+            .guild_ex
+            .technologys
+            .iter()
+            .find(|tech| tech.state == 1)
+            .unwrap()
+            .id,
+        2000
+    );
     assert_eq!(saved.guild_ex.tech_cancel_cnt, 1);
     let task_after_login = shokaku::player::guild::Sc60000::decode(frame.payload.as_slice())
         .unwrap()

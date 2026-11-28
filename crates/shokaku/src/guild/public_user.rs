@@ -25,11 +25,7 @@ pub fn route(
         .player_state
         .and_then(|state| state.read(Some(commander.0), |doc| doc.guild_weekly_technology.clone()))
         .flatten();
-    let mut info = logistics
-        .as_ref()
-        .map_or_else(proto::UserGuildInfo::default, |state| {
-            user_info(Some(state), ctx.clock.unix_seconds())
-        });
+    let mut info = user_info(logistics.as_ref(), ctx.clock.unix_seconds());
     if let Some(technologies) = technologies {
         info.tech_id = technologies.technology_levels.values().copied().collect();
     }
@@ -66,7 +62,7 @@ mod tests {
     };
 
     #[test]
-    fn public_guild_user_info_starts_with_empty_user_state() {
+    fn public_guild_user_info_starts_with_daily_donation_candidates() {
         let clock = FixedClock(0);
         let ctx = Ctx {
             player_state: None,
@@ -77,7 +73,7 @@ mod tests {
         };
         let response = route(&ctx, Commander(1), proto::Cs60102 { r#type: 0 }).unwrap();
         assert_eq!(response.user_info.donate_count, 0);
-        assert!(response.user_info.donate_tasks.is_empty());
+        assert_eq!(response.user_info.donate_tasks, [1, 2, 3]);
         assert_eq!(response.user_info.benefit_time, 0);
         assert!(response.user_info.tech_id.is_empty());
         assert_eq!(response.user_info.weekly_task_flag, 0);

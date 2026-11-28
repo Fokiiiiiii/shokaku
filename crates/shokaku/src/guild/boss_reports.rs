@@ -17,6 +17,154 @@ const BOSS_FLEET_IDS: [u32; 2] = [1, 11];
 const MAX_FLEET_SHIPS: usize = 6;
 const REPORT_UNLOCKED: u32 = 1;
 const REPORT_SUBMITTED: u32 = 2;
+pub(crate) const SYSTEM_GUILD: u32 = 5;
+const BOSS_STAGE: u32 = 70_001;
+const BOSS_OIL: u64 = 10;
+
+pub(crate) fn begin(
+    ctx: &Ctx<'_>,
+    commander: Commander,
+    request: crate::proto::Cs40001,
+) -> crate::proto::Sc40002 {
+    let now = ctx.clock.unix_seconds();
+    let accepted = ctx
+        .player_state
+        .and_then(|store| {
+            store.write(Some(commander.0), |doc| {
+                if !matches!(doc.guild_membership, Membership::Joined) || request.data != BOSS_STAGE
+                {
+                    return Err(());
+                }
+                let state = doc.guild_requests.as_mut().ok_or(())?;
+                let started_at = state.active_operation(now).ok_or(())?.started_at;
+                let own_ships = state
+                    .boss_fleets
+                    .values()
+                    .flat_map(|fleet| &fleet.ships)
+                    .filter(|ship| ship.user_id == commander.0)
+                    .map(|ship| ship.ship_id)
+                    .collect::<BTreeSet<_>>();
+                if state.joined_operation_at != Some(started_at)
+                    && state.mission.is_none()
+                    && !state
+                        .mission_fleets
+                        .contains_key(&crate::guild::requests::MISSION_EVENT_ID)
+                    || state.boss_day == Some(crate::guild::logistics::server_day(now))
+                    || state.boss_damage(started_at) == crate::guild::requests::BOSS_TOTAL_HP
+                    || request.ship_id_list.is_empty()
+                    || !request.ship_id_list.iter().all(|id| own_ships.contains(id))
+                {
+                    return Err(());
+                }
+                let snapshot = ctx.snapshot.ok_or(())?;
+                let inventory = Inventory::from_login(
+                    snapshot.payload(11003).ok_or(())?,
+                    snapshot.payload(15001).ok_or(())?,
+                )
+                .ok_or(())?;
+                if inventory
+                    .effective(&doc.inventory.clone().unwrap_or_default())
+                    .balance(DropKind::Resource, 2)
+                    < BOSS_OIL
+                {
+                    return Err(());
+                }
+                state.boss_attempt = Some(started_at);
+                Ok(())
+            })
+        })
+        .is_some_and(|result| result.is_ok());
+    crate::proto::Sc40002 {
+        result: u32::from(!accepted),
+        key: accepted.then_some(now % 10_000),
+        drop_performance: Vec::new(),
+    }
+}
+
+pub(crate) fn finish(
+    ctx: &Ctx<'_>,
+    commander: Commander,
+    request: crate::proto::Cs40003,
+) -> crate::proto::Sc40004 {
+    let now = ctx.clock.unix_seconds();
+    let accepted = ctx
+        .player_state
+        .and_then(|store| {
+            store.write(Some(commander.0), |doc| {
+                if !matches!(doc.guild_membership, Membership::Joined) || request.data != BOSS_STAGE
+                {
+                    return Err(());
+                }
+                let state = doc.guild_requests.as_mut().ok_or(())?;
+                let started_at = state.active_operation(now).ok_or(())?.started_at;
+                let day = crate::guild::logistics::server_day(now);
+                if state.boss_attempt != Some(started_at) || state.boss_day == Some(day) {
+                    return Err(());
+                }
+                let snapshot = ctx.snapshot.ok_or(())?;
+                let inventory = Inventory::from_login(
+                    snapshot.payload(11003).ok_or(())?,
+                    snapshot.payload(15001).ok_or(())?,
+                )
+                .ok_or(())?;
+                doc.inventory = Some(
+                    inventory
+                        .spend(
+                            &doc.inventory.clone().unwrap_or_default(),
+                            &[crate::inventory::ledger::Cost {
+                                kind: DropKind::Resource,
+                                id: 2,
+                                count: BOSS_OIL,
+                            }],
+                        )
+                        .map_err(|_| ())?,
+                );
+                let damage = request
+                    .enemy_info
+                    .iter()
+                    .map(|enemy| enemy.damage_taken.min(enemy.total_hp))
+                    .max()
+                    .unwrap_or_else(|| {
+                        request
+                            .statistics
+                            .iter()
+                            .chain(&request.otherstatistics)
+                            .map(|ship| ship.damage_cause)
+                            .fold(0, u32::saturating_add)
+                    })
+                    .min(
+                        crate::guild::requests::BOSS_TOTAL_HP
+                            .saturating_sub(state.boss_damage(started_at)),
+                    );
+                if !state.operation_boss_damage.contains_key(&started_at)
+                    && state.operation_boss_damage.len() >= 100
+                {
+                    state.operation_boss_damage.pop_first();
+                }
+                let saved = state
+                    .operation_boss_damage
+                    .entry(started_at)
+                    .or_default()
+                    .entry(commander.0)
+                    .or_default();
+                *saved = saved.saturating_add(damage);
+                state.boss_attempt = None;
+                state.boss_day = Some(day);
+                state.add_event_report(
+                    started_at,
+                    crate::guild::requests::BOSS_EVENT_ID,
+                    2,
+                    state.boss_damage(started_at) == crate::guild::requests::BOSS_TOTAL_HP,
+                );
+                Ok(())
+            })
+        })
+        .is_some_and(|result| result.is_ok());
+    crate::proto::Sc40004 {
+        result: u32::from(!accepted),
+        ..Default::default()
+    }
+}
 
 pub struct BossFleets;
 impl Packet for BossFleets {
@@ -83,10 +231,12 @@ pub fn boss_fleets(ctx: &Ctx<'_>, commander: Commander, request: Cs61013) -> Opt
         matches!(doc.guild_membership, Membership::Joined)
     })?;
     let profile = crate::proto::Sc11003::decode(ctx.snapshot?.payload(11003)?).ok()?;
-    let owned_ids =
-        crate::login::roster::Roster::new(ctx.snapshot?, ctx.grant, &Default::default())
+    let snapshot = ctx.snapshot?;
+    let owned_ids = ctx.player_state?.read(Some(commander.0), |doc| {
+        crate::login::roster::Roster::new(snapshot, ctx.grant, doc)
             .owned_ids()
-            .clone();
+            .clone()
+    })?;
     let fleets = request
         .fleet
         .into_iter()
@@ -181,7 +331,43 @@ pub fn operation_state(
 }
 
 pub fn reports(ctx: &Ctx<'_>, commander: Commander, request: Cs61017) -> Option<Sc61018> {
-    let reports = ctx.player_state?.read(Some(commander.0), |doc| {
+    let now = ctx.clock.unix_seconds();
+    let player = ctx.player_state?;
+    let completed = player.read(Some(commander.0), |doc| {
+        if !matches!(doc.guild_membership, Membership::Joined) {
+            return None;
+        }
+        let state = doc.guild_requests.as_ref()?;
+        let operation = state.operations.as_ref()?;
+        let id = crate::guild::requests::MISSION_EVENT_ID;
+        (state.mission_info(operation, now).1.is_some()
+            && !state.event_reports.iter().any(|report| {
+                report.operation_started_at == operation.started_at && report.event_id == id
+            }))
+        .then_some(operation.started_at)
+    })?;
+    if let Some(operation) = completed {
+        player
+            .write(Some(commander.0), |doc| {
+                if matches!(doc.guild_membership, Membership::Joined)
+                    && let Some(state) = doc.guild_requests.as_mut()
+                    && state
+                        .operations
+                        .as_ref()
+                        .is_some_and(|op| op.started_at == operation)
+                {
+                    state.add_event_report(
+                        operation,
+                        crate::guild::requests::MISSION_EVENT_ID,
+                        1,
+                        true,
+                    );
+                }
+                Ok::<_, ()>(())
+            })?
+            .ok()?;
+    }
+    let reports = player.read(Some(commander.0), |doc| {
         doc.guild_requests
             .as_ref()
             .filter(|_| matches!(doc.guild_membership, Membership::Joined))

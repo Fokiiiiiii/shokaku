@@ -92,6 +92,9 @@ pub fn battle_begin(
     commander: crate::network::router::Commander,
     request: Cs40001,
 ) -> Option<Sc40002> {
+    if request.system == crate::guild::boss_reports::SYSTEM_GUILD {
+        return Some(crate::guild::boss_reports::begin(ctx, commander, request));
+    }
     if request.system == crate::operations::exercise_npc::SYSTEM_DUEL && ctx.gamedata.is_some() {
         return crate::operations::exercise_npc::begin(ctx, commander, request);
     }
@@ -215,6 +218,9 @@ pub(crate) fn battle_finish_with_tasks(
     commander: crate::network::router::Commander,
     request: Cs40003,
 ) -> Option<crate::network::router::Reply<Sc40004>> {
+    if request.system == crate::guild::boss_reports::SYSTEM_GUILD {
+        return Some(crate::guild::boss_reports::finish(ctx, commander, request).into());
+    }
     if request.system == crate::operations::exercise_npc::SYSTEM_DUEL && ctx.gamedata.is_some() {
         return crate::operations::exercise_npc::finish(ctx, commander, request);
     }
@@ -390,6 +396,16 @@ pub(crate) fn battle_finish_with_tasks(
             } else {
                 None
             };
+            if request.system == 1 || daily {
+                crate::guild::weekly_technology::record_weekly(
+                    doc,
+                    ctx.clock.unix_seconds(),
+                    crate::guild::weekly_technology::WeeklyAction::Battle {
+                        kills: request.kill_id_list.len() as u32,
+                        won,
+                    },
+                );
+            }
             Ok::<_, ()>(task)
         });
         if request.system == 1 || settles_daily {

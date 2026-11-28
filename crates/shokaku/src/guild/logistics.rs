@@ -4,6 +4,7 @@ use crate::{
     packet::Packet,
     player::document::Membership,
 };
+use prost::Message;
 use serde::{Deserialize, Serialize};
 use shokaku_core::proto::{
     CapitalLog as ProtoCapitalLog, Cs62002, Cs62007, Cs62009, Cs62011, Dropinfo, Sc62003, Sc62005,
@@ -18,8 +19,18 @@ const SUPPLY_DURATION: u32 = 1_209_600;
 const SUPPLY_MAX_CLAIMS: u32 = 3;
 const SUPPLY_REWARD_RESOURCE: u32 = 8;
 const SUPPLY_REWARD_COUNT: u32 = 30;
-const INITIAL_CAPITAL: u32 = 20_000;
+const INITIAL_CAPITAL: u32 = crate::guild::packets::BASE_CAPITAL;
 const LOG_LIMIT: usize = 64;
+const DAY: u32 = 86_400;
+const JP_OFFSET: u32 = 9 * 3_600;
+
+pub(crate) fn server_day(now: u32) -> u32 {
+    ((u64::from(now) + u64::from(JP_OFFSET)) / u64::from(DAY)) as u32
+}
+
+pub(crate) fn midnight(now: u32) -> u32 {
+    (u64::from(server_day(now)) * u64::from(DAY)).saturating_sub(u64::from(JP_OFFSET)) as u32
+}
 
 const CONTRIBUTIONS: [(u32, u32, u32, u32); 20] = [
     (1, 1, 600, 1),
@@ -109,8 +120,67 @@ impl GuildLogisticsState {
             && self.supply_claim_count <= SUPPLY_MAX_CLAIMS
     }
 
+    pub(crate) fn capital(&self) -> u32 {
+        if self.capital_initialized {
+            self.capital
+        } else {
+            INITIAL_CAPITAL
+        }
+    }
+
+    pub(crate) fn clear_guild(&mut self) {
+        let Self {
+            donate_day,
+            donate_count,
+            donate_tasks,
+            ..
+        } = std::mem::take(self);
+        self.donate_day = donate_day;
+        self.donate_count = donate_count;
+        self.donate_tasks = donate_tasks;
+    }
+
+    fn available_supply(&self, joined_at: u32, now: u32) -> (u32, u32) {
+        if self.benefit_finish_time == 0 {
+            return (0, 0);
+        }
+        let end = self.benefit_finish_time.min(now);
+        let joined = midnight(joined_at);
+        let start = self
+            .benefit_finish_time
+            .saturating_sub(SUPPLY_DURATION)
+            .max(joined);
+        let claimed = self.supply_claim_time;
+        let current = if claimed != 0 && claimed >= midnight(start) {
+            end.saturating_sub(claimed) / DAY
+        } else {
+            end.saturating_sub(start)
+                .saturating_add(u32::from(end >= start))
+                .div_ceil(DAY)
+        };
+        let previous = if claimed < self.last_benefit_finish_time {
+            self.last_benefit_finish_time
+                .saturating_sub(if claimed == 0 {
+                    joined
+                } else {
+                    claimed.max(joined)
+                })
+                .div_ceil(DAY)
+        } else {
+            0
+        };
+        (
+            (current + previous).min(SUPPLY_MAX_CLAIMS),
+            if now >= self.benefit_finish_time {
+                end
+            } else {
+                midnight(now)
+            },
+        )
+    }
+
     fn initialize_day(&mut self, day: u32) {
-        if self.donate_day != day {
+        if self.donate_day != day || self.donate_tasks.is_empty() {
             self.donate_day = day;
             self.donate_count = 0;
             let start = day.wrapping_mul(7) % 20;
@@ -119,10 +189,6 @@ impl GuildLogisticsState {
         if !self.capital_initialized {
             self.capital = INITIAL_CAPITAL;
             self.capital_initialized = true;
-        }
-        if self.supply_claim_day != day {
-            self.supply_claim_day = day;
-            self.supply_claim_count = 0;
         }
     }
 
@@ -150,20 +216,35 @@ pub struct CapitalLogEntry {
     pub time: u32,
 }
 
-pub fn donate(ctx: &Ctx<'_>, commander: Commander, req: Cs62002) -> Option<Sc62003> {
+#[derive(Clone, PartialEq, Message)]
+struct DonationPush {
+    #[prost(uint32, required, tag = "1")]
+    id: u32,
+    #[prost(uint32, required, tag = "2")]
+    user_id: u32,
+    #[prost(uint32, required, tag = "3")]
+    has_capital: u32,
+    #[prost(uint32, required, tag = "4")]
+    has_tech_point: u32,
+}
+
+pub fn donate(ctx: &Ctx<'_>, commander: Commander, req: Cs62002) -> Option<Reply<Sc62003>> {
     let state = ctx.player_state?;
     let now = ctx.clock.unix_seconds();
-    let day = now / 86_400;
+    let day = now / DAY;
     let Some(task) = req
         .id
         .checked_sub(1)
         .and_then(|index| CONTRIBUTIONS.get(index as usize))
         .copied()
     else {
-        return Some(Sc62003 {
-            result: INVALID,
-            donate_tasks: daily_tasks(day),
-        });
+        return Some(
+            Sc62003 {
+                result: INVALID,
+                donate_tasks: daily_tasks(day),
+            }
+            .into(),
+        );
     };
     let (kind, item_id, cost, _) = task;
     let snapshot = ctx.snapshot?;
@@ -211,12 +292,45 @@ pub fn donate(ctx: &Ctx<'_>, commander: Commander, req: Cs62002) -> Option<Sc620
             guild.capital = guild.capital.saturating_add(1);
             guild.add_log(commander.0, 1, Some(req.id), now);
         }
-        Ok(guild.donate_tasks.clone())
+        let tasks = guild.donate_tasks.clone();
+        let joined = matches!(membership, Membership::Joined);
+        let research = joined
+            && doc
+                .guild_weekly_technology
+                .get_or_insert_with(Default::default)
+                .record_donation(ctx);
+        crate::guild::weekly_technology::record_weekly(
+            doc,
+            now,
+            crate::guild::weekly_technology::WeeklyAction::Donation,
+        );
+        Ok((tasks, joined, research))
     })?;
-    let tasks = result.ok();
-    Some(Sc62003 {
-        result: if tasks.is_some() { 0 } else { INVALID },
-        donate_tasks: tasks.unwrap_or_else(|| daily_tasks(day)),
+    Some(match result {
+        Ok((tasks, joined, research)) => {
+            let reply = Reply::from(Sc62003 {
+                result: 0,
+                donate_tasks: tasks,
+            });
+            if joined {
+                reply.with_push(
+                    62019,
+                    &DonationPush {
+                        id: req.id,
+                        user_id: commander.0,
+                        has_capital: 1,
+                        has_tech_point: u32::from(research),
+                    },
+                )
+            } else {
+                reply
+            }
+        }
+        Err(_) => Sc62003 {
+            result: INVALID,
+            donate_tasks: daily_tasks(day),
+        }
+        .into(),
     })
 }
 
@@ -230,7 +344,7 @@ pub fn buy_supply(ctx: &Ctx<'_>, commander: Commander, req: Cs62007) -> Option<R
         let guild = doc
             .guild_logistics
             .get_or_insert_with(GuildLogisticsState::default);
-        guild.initialize_day(now / 86_400);
+        guild.initialize_day(now / DAY);
         if guild.benefit_finish_time > now || guild.capital < SUPPLY_COST {
             return Err(());
         }
@@ -259,7 +373,7 @@ pub fn buy_supply(ctx: &Ctx<'_>, commander: Commander, req: Cs62007) -> Option<R
 pub fn get_supply_award(ctx: &Ctx<'_>, commander: Commander, req: Cs62009) -> Option<Sc62010> {
     let state = ctx.player_state?;
     let now = ctx.clock.unix_seconds();
-    let day = now / 86_400;
+    let day = server_day(now);
     let snapshot = ctx.snapshot?;
     let base = Inventory::from_login(
         &snapshot.frame(11003)?.payload,
@@ -273,21 +387,24 @@ pub fn get_supply_award(ctx: &Ctx<'_>, commander: Commander, req: Cs62009) -> Op
         let guild = doc
             .guild_logistics
             .get_or_insert_with(GuildLogisticsState::default);
-        guild.initialize_day(day);
-        if guild.benefit_finish_time == 0
-            || guild.supply_claim_count >= 1
-            || (guild.benefit_finish_time <= now && guild.supply_claim_count == 0)
-        {
+        guild.initialize_day(now / DAY);
+        if guild.supply_claim_day != day {
+            guild.supply_claim_day = day;
+            guild.supply_claim_count = 0;
+        }
+        let joined_at = doc.guild.as_ref().map_or(0, |guild| guild.created_at);
+        let (claims, claim_time) = guild.available_supply(joined_at, now);
+        if claims == 0 || (guild.supply_claim_count != 0 && guild.supply_claim_time == claim_time) {
             return Err(());
         }
         let drops = [Drop {
             kind: DropKind::Resource,
             id: SUPPLY_REWARD_RESOURCE,
-            count: u64::from(SUPPLY_REWARD_COUNT),
+            count: u64::from(SUPPLY_REWARD_COUNT * claims),
         }];
         *inventory = base.grant(inventory, &drops).map_err(|_| ())?;
         guild.supply_claim_count += 1;
-        guild.supply_claim_time = day * 86_400;
+        guild.supply_claim_time = claim_time;
         Ok(drops)
     })?;
     let drops = result.ok();
@@ -353,6 +470,21 @@ pub(crate) fn daily_tasks(day: u32) -> Vec<u32> {
 #[cfg(test)]
 mod tests {
     use super::{CapitalLogEntry, GuildLogisticsState, daily_tasks};
+
+    #[test]
+    fn supply_backlog_is_capped_and_claimable_after_expiration() {
+        let mut state = GuildLogisticsState {
+            benefit_finish_time: 2_000_000,
+            ..Default::default()
+        };
+        let (count, cursor) = state.available_supply(100_000, 2_000_010);
+        assert_eq!(count, 3);
+        assert_eq!(cursor, 2_000_000);
+        state.supply_claim_time = cursor;
+        assert_eq!(state.available_supply(100_000, 2_000_011).0, 0);
+        assert_eq!(super::midnight(53_999), 0);
+        assert_eq!(super::midnight(54_000), 54_000);
+    }
 
     #[test]
     fn daily_task_set_is_three_valid_rotating_entries() {

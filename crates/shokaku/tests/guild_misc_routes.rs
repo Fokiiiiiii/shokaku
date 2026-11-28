@@ -4,7 +4,7 @@ mod common;
 use prost::Message;
 use shokaku::{
     login::{Region, snapshot::Snapshot},
-    proto::{Cs60010, Cs62024, Sc60011, Sc62025},
+    proto::{Cs60010, Cs62024, Sc60000, Sc60011, Sc62025},
     protocol::read_frame,
 };
 
@@ -29,6 +29,20 @@ fn guild_capital_reads_and_dissolve_persists_membership_cooldown() {
                 "flash_target_count": 3, "vanguard_ship_id_list": [], "main_ship_id_list": [], "target_list": []
             },
             "guild_membership": "joined",
+            "guild_requests": {
+                "operations": {"chapter_id": 1, "capital": 19_000, "active_event_count": 1, "started_at": 1}
+            },
+            "guild_logistics": {
+                "donate_day": 3, "donate_count": 2, "donate_tasks": [1, 2, 3],
+                "capital": 20_000, "capital_initialized": true,
+                "benefit_finish_time": 900, "last_benefit_finish_time": 30,
+                "supply_claim_day": 0, "supply_claim_count": 0, "capital_logs": []
+            },
+            "guild_weekly_technology": {
+                "weekly_task_id": 1, "weekly_task_progress": 10, "weekly_task_monday_0clock": 0,
+                "active_technology_id": 1000, "technology_levels": {"2": 2001},
+                "technology_change_day": 0, "technology_changes_today": 0
+            },
             "guild": {
                 "id": 190001,
                 "faction": 1,
@@ -54,6 +68,21 @@ fn guild_capital_reads_and_dissolve_persists_membership_cooldown() {
     assert_eq!((response.packet_id, response.packet_index), (62025, 77));
     let capital = Sc62025::decode(response.payload.as_slice()).unwrap();
     assert_eq!((capital.result, capital.capital), (0, 20_000));
+
+    common::send(&mut auth, 60037, 76, &[8, 0]);
+    let response = read_frame(&mut auth).unwrap().unwrap();
+    let expansion = Sc60000::decode(response.payload.as_slice())
+        .unwrap()
+        .guild
+        .guild_ex;
+    assert_eq!(expansion.capital, 20_000);
+    assert_eq!(
+        (
+            expansion.benefit_finish_time,
+            expansion.last_benefit_finish_time
+        ),
+        (900, 30)
+    );
 
     common::send(
         &mut auth,
@@ -85,6 +114,14 @@ fn guild_capital_reads_and_dissolve_persists_membership_cooldown() {
         serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
     assert!(saved["guild"].is_null());
     assert_eq!(saved["guild_membership"], "not_joined");
+    assert!(saved["guild_requests"]["operations"].is_null());
+    assert_eq!(saved["guild_logistics"]["benefit_finish_time"], 0);
+    assert_eq!(saved["guild_logistics"]["donate_count"], 2);
+    assert_eq!(saved["guild_weekly_technology"]["weekly_task_id"], 0);
+    assert_eq!(
+        saved["guild_weekly_technology"]["technology_levels"]["2"],
+        2001
+    );
     assert!(saved["guild_wait_until"].as_u64().unwrap() > 0);
     std::fs::remove_file(state_path).unwrap();
 }

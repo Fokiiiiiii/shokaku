@@ -100,6 +100,7 @@ pub fn handle_created(
     frame: &crate::protocol::Frame,
     state: &crate::player::document::GuildState,
     weekly: Option<&crate::guild::weekly_technology::GuildWeeklyTechnologyState>,
+    logistics: Option<&crate::guild::logistics::GuildLogisticsState>,
     now: u32,
 ) -> Option<crate::protocol::Frame> {
     if frame.marker != 0 || frame.packet_id != 60037 {
@@ -110,11 +111,14 @@ pub fn handle_created(
     }
     let mut response = crate::guild::packets::created_guild_info(state);
     let expansion = &mut response.guild.guild_ex;
+    if let Some(logistics) = logistics {
+        expansion.capital = logistics.capital();
+        expansion.benefit_finish_time = logistics.benefit_finish_time;
+        expansion.last_benefit_finish_time = logistics.last_benefit_finish_time;
+    }
     if let Some(weekly) = weekly {
-        if weekly.active_technology_id != 0 {
-            expansion.technologys[0].id = weekly.active_technology_id;
-        }
-        if weekly.technology_change_day == now / 86_400 {
+        expansion.technologys = weekly.technologies();
+        if weekly.technology_change_day == crate::guild::logistics::server_day(now) {
             expansion.tech_cancel_cnt = weekly.technology_changes_today;
         }
     }
@@ -138,6 +142,63 @@ pub fn handle_created(
         packet_index: frame.packet_index,
         payload: wire.encode(),
     })
+}
+
+pub(crate) fn project_saved_guild(
+    mut response: crate::protocol::Frame,
+    logistics: Option<&crate::guild::logistics::GuildLogisticsState>,
+    weekly: Option<&crate::guild::weekly_technology::GuildWeeklyTechnologyState>,
+    now: u32,
+) -> Option<crate::protocol::Frame> {
+    if logistics.is_none() && weekly.is_none() {
+        return Some(response);
+    }
+    let mut wire = crate::wire::WireMessage::parse(&response.payload)?;
+    let mut guild = crate::wire::WireMessage::parse(wire.length_delimited(1)?)?;
+    if guild
+        .length_delimited(1)
+        .and_then(crate::wire::WireMessage::parse)
+        .and_then(|base| base.last_varint(1))
+        .unwrap_or(0)
+        == 0
+    {
+        return Some(response);
+    }
+    let mut expansion = crate::wire::WireMessage::parse(guild.length_delimited(4)?)?;
+    if let Some(logistics) = logistics {
+        expansion.set_varint(1, u64::from(logistics.capital()));
+        expansion.set_varint(3, u64::from(logistics.benefit_finish_time));
+        expansion.set_varint(7, u64::from(logistics.last_benefit_finish_time));
+    }
+    if let Some(weekly) = weekly {
+        let task = if weekly.active_task(now) {
+            WeeklyTask {
+                id: weekly.weekly_task_id,
+                progress: weekly.weekly_task_progress,
+                monday_0clock: weekly.weekly_task_monday_0clock,
+            }
+        } else {
+            WeeklyTask::default()
+        };
+        expansion.set_length_delimited(2, task.encode_to_vec());
+        expansion.remove(4);
+        for tech in weekly.technologies() {
+            expansion.fields.push(crate::wire::WireField {
+                tag: 4,
+                value: crate::wire::WireValue::LengthDelimited(tech.encode_to_vec()),
+            });
+        }
+        let changes = if weekly.technology_change_day == crate::guild::logistics::server_day(now) {
+            weekly.technology_changes_today
+        } else {
+            0
+        };
+        expansion.set_varint(6, u64::from(changes));
+    }
+    guild.set_length_delimited(4, expansion.encode());
+    wire.set_length_delimited(1, guild.encode());
+    response.payload = wire.encode();
+    Some(response)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -234,7 +295,7 @@ mod tests {
             commander_adv: String::new(),
             chat: Vec::new(),
         };
-        assert!(handle_created(&frame, &guild, None, 0).is_none());
+        assert!(handle_created(&frame, &guild, None, None, 0).is_none());
     }
 
     #[test]

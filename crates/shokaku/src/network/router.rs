@@ -320,22 +320,12 @@ impl Router {
             .next()
             .unwrap_or("");
         let source = include_str!("../../../shokaku-core/src/proto/mod.rs");
-        let declaration = format!("pub struct {name} {{\n");
-        let has_result = source
-            .split_once(&declaration)
-            .and_then(|(_, rest)| rest.split_once("\n}"))
-            .is_some_and(|(body, _)| {
-                body.lines().collect::<Vec<_>>().windows(2).any(|lines| {
-                    lines[0].contains("tag = \"1\"")
-                        && lines[1].trim_start().starts_with("pub result:")
-                })
-            });
         self.handlers.insert(
             P::REQUEST,
             Handler {
                 run,
                 response: P::RESPONSE,
-                has_result,
+                has_result: response_has_result(source, name),
                 failure_payload: P::failure_response().map(|message| message.encode_to_vec()),
             },
         );
@@ -386,6 +376,21 @@ impl Router {
     }
 }
 
+fn response_has_result(source: &str, name: &str) -> bool {
+    let declaration = format!("pub struct {name} {{");
+    let Some((_, body)) = source.split_once(&declaration) else {
+        return false;
+    };
+    let lines = body.lines();
+    lines
+        .clone()
+        .zip(lines.skip(1))
+        .take_while(|(_, field)| *field != "}")
+        .any(|(attribute, field)| {
+            attribute.contains("tag = \"1\"") && field.trim_start().starts_with("pub result:")
+        })
+}
+
 fn frames<R: Message>(request: &Frame, id: u16, result: Reply<R>) -> Option<Vec<Frame>> {
     let mut frames = vec![reply(request, id, &result.response)?];
     for push in result.pushes {
@@ -404,6 +409,27 @@ fn frames<R: Message>(request: &Frame, id: u16, result: Reply<R>) -> Option<Vec<
 mod tests {
     use super::*;
     use crate::network::testkit::payload_frame;
+
+    #[test]
+    fn response_result_detection_accepts_lf_and_crlf() {
+        for newline in ["\n", "\r\n"] {
+            let source = [
+                "pub struct NoResult {",
+                "    #[prost(uint32, required, tag = \"1\")]",
+                "    pub value: u32,",
+                "    #[prost(uint32, required, tag = \"2\")]",
+                "    pub result: u32,",
+                "}",
+                "pub struct WithResult {",
+                "    #[prost(uint32, required, tag = \"1\")]",
+                "    pub result: u32,",
+                "}",
+            ]
+            .join(newline);
+            assert!(response_has_result(&source, "WithResult"));
+            assert!(!response_has_result(&source, "NoResult"));
+        }
+    }
 
     struct TestPacket;
 

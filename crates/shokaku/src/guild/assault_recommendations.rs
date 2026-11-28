@@ -65,24 +65,13 @@ fn joined(ctx: &Ctx<'_>, commander: Commander) -> Option<bool> {
 }
 
 pub fn join_event(ctx: &Ctx<'_>, commander: Commander, request: Cs61031) -> Option<Sc61032> {
-    let eligible = request.r#type == 0
-        && joined(ctx, commander)?
-        && ctx.player_state?.read(Some(commander.0), |doc| {
-            doc.guild_requests
-                .as_ref()
-                .and_then(|state| state.operations.as_ref())
-                .is_some_and(|operation| operation.chapter_id != 0)
-        })?;
-    if !eligible {
-        return Some(Sc61032 {
-            result: RESULT_INVALID,
-        });
-    }
+    let now = ctx.clock.unix_seconds();
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
-        let state = doc.guild_requests.get_or_insert_with(Default::default);
-        let Some(operation) = state.operations.as_ref() else {
+        if request.r#type != 0 || !matches!(doc.guild_membership, Membership::Joined) {
             return Err(());
-        };
+        }
+        let state = doc.guild_requests.as_mut().ok_or(())?;
+        let operation = state.active_operation(now).ok_or(())?;
         if state.joined_operation_at == Some(operation.started_at) {
             return Err(());
         }

@@ -76,7 +76,7 @@ pub(crate) fn register(router: Router) -> Router {
         .authed::<crate::guild::assault_recommendations::ReportRank, _>(
             crate::guild::assault_recommendations::report_rank,
         )
-        .authed::<crate::guild::logistics::Donate, _>(crate::guild::logistics::donate)
+        .authed_with_pushes::<crate::guild::logistics::Donate, _>(crate::guild::logistics::donate)
         .authed_with_pushes::<crate::guild::logistics::BuySupply, _>(
             crate::guild::logistics::buy_supply,
         )
@@ -93,6 +93,9 @@ pub(crate) fn register(router: Router) -> Router {
         )
         .authed_with_pushes::<crate::guild::weekly_technology::StartTechnologyGroup, _>(
             crate::guild::weekly_technology::start_technology_group,
+        )
+        .authed::<crate::guild::weekly_technology::CancelTechnology, _>(
+            crate::guild::weekly_technology::cancel_technology,
         )
         .authed::<crate::guild::weekly_technology::WeeklyTaskProgress, _>(
             crate::guild::weekly_technology::weekly_task_progress,

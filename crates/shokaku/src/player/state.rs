@@ -960,31 +960,43 @@ impl PlayerState {
                     .is_ok()
             }),
             60_037 => {
-                let (created, weekly, membership, info) = self.store.read(|p| {
+                let (created, weekly, logistics, membership, info) = self.store.read(|p| {
                     (
                         p.guild.clone(),
                         p.guild_weekly_technology.clone(),
+                        p.guild_logistics.clone(),
                         p.guild_membership,
                         p.guild_info.clone(),
                     )
                 });
+                let now = crate::network::router::Clock::unix_seconds(
+                    &crate::network::router::SystemClock,
+                );
                 if let Some(guild) = created {
-                    let now = crate::network::router::Clock::unix_seconds(
-                        &crate::network::router::SystemClock,
+                    return guild::handle_created(
+                        frame,
+                        &guild,
+                        weekly.as_ref(),
+                        logistics.as_ref(),
+                        now,
                     );
-                    return guild::handle_created(frame, &guild, weekly.as_ref(), now);
                 }
                 let membership = match membership {
                     Membership::NotJoined => guild::GuildMembership::NotJoined,
                     Membership::Joined => guild::GuildMembership::Joined,
                     Membership::Unknown => guild::GuildMembership::Unknown,
                 };
-                guild::handle(
+                let response = guild::handle(
                     frame,
                     guild::CommanderAuthentication::Authenticated,
                     membership,
                     info.as_deref(),
-                )
+                )?;
+                if membership == guild::GuildMembership::Joined {
+                    guild::project_saved_guild(response, logistics.as_ref(), weekly.as_ref(), now)
+                } else {
+                    Some(response)
+                }
             }
             _ => None,
         }

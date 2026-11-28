@@ -26,7 +26,7 @@ fn public_guild_user_info_login_route() {
     assert_eq!((frame.packet_id, frame.packet_index), (60103, 43));
     let response = Sc60103::decode(frame.payload.as_slice()).unwrap();
     assert_eq!(response.user_info.donate_count, 0);
-    assert!(response.user_info.donate_tasks.is_empty());
+    assert_eq!(response.user_info.donate_tasks.len(), 3);
     assert_eq!(response.user_info.benefit_time, 0);
     assert!(response.user_info.tech_id.is_empty());
     assert_eq!(response.user_info.weekly_task_flag, 0);

@@ -660,6 +660,7 @@ impl GameData {
             "ship_meta_repair_effect",
             "world_target_data",
             "expedition_daily_template",
+            "guild_technology_template",
             "item_virtual_data_statistics",
             "equip_data_statistics",
             "equip_data_by_quality",

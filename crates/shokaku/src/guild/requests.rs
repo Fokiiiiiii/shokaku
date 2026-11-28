@@ -4,10 +4,11 @@ use crate::{
     packet::Packet,
     player::document::Membership,
     proto::{
-        Cs50111, Cs50113, Cs61001, Cs61003, Cs61005, Cs61007, Cs61009, Cs61011, CurrentOperation,
-        EventBase, EventBoss, EventPerformance, FriendInfo, Keyvalue, PersonShipInPage, PlayerInfo,
-        Sc11003, Sc50000, Sc50112, Sc50114, Sc61002, Sc61004, Sc61006, Sc61008, Sc61010, Sc61012,
-        ShipidPosInfo, Shipinfo, TeamCell, TeamChunk,
+        Bosseventfleet, Commandersinfo, Cs50111, Cs50113, Cs61001, Cs61003, Cs61005, Cs61007,
+        Cs61009, Cs61011, CurrentOperation, EventBase, EventBaseCompleted, EventBoss,
+        EventPerformance, FriendInfo, Keyvalue, PersonShipInPage, PlayerInfo, Sc11003, Sc50000,
+        Sc50112, Sc50114, Sc61002, Sc61004, Sc61006, Sc61008, Sc61010, Sc61012, ShipidPosInfo,
+        Shipinfo, TeamCell, TeamChunk,
     },
 };
 use prost::Message;
@@ -28,6 +29,9 @@ pub(crate) const MISSION_EVENT_ID: u32 = 1_001;
 pub(crate) const BOSS_EVENT_ID: u32 = 90_001;
 pub(crate) const BOSS_TOTAL_HP: u32 = 100_000;
 const MAX_MISSION_SHIPS: usize = 6;
+const MAX_MISSION_FLEETS: usize = 4;
+const MISSION_DURATION: u32 = 3_600;
+const OPERATION_DURATION: u32 = 5_184_000;
 const OPERATION_CONFIG: &[(u32, u32, u32)] =
     &[(1, 1, 1_000), (2, 3, 2_000), (3, 5, 3_000), (4, 7, 5_000)];
 
@@ -131,6 +135,12 @@ pub struct GuildRequestState {
     pub recommended_assault_ships: Vec<RecommendedAssaultShip>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub joined_operation_at: Option<u32>,
+    #[serde(default)]
+    pub mission: Option<MissionDispatch>,
+    #[serde(default)]
+    pub boss_attempt: Option<u32>,
+    #[serde(default)]
+    pub boss_day: Option<u32>,
 }
 
 impl GuildRequestState {
@@ -145,7 +155,6 @@ impl GuildRequestState {
                 OPERATION_CONFIG
                     .iter()
                     .any(|entry| entry.0 == operation.chapter_id)
-                    && operation.capital <= INITIAL_GUILD_CAPITAL
                     && operation.active_event_count > 0
             })
             && self.assault_fleet.len() <= MAX_ASSAULT_FLEET_POSITIONS as usize
@@ -211,6 +220,150 @@ impl GuildRequestState {
 }
 
 const MAX_EVENT_REPORTS: usize = 100;
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MissionDispatch {
+    started_at: u32,
+    complete_at: u32,
+    formation_at: u32,
+    fleets: Vec<Vec<u32>>,
+}
+
+impl GuildRequestState {
+    pub(crate) fn active_operation(&self, now: u32) -> Option<&GuildOperationState> {
+        self.operations.as_ref().filter(|op| {
+            op.chapter_id != 0 && now < op.started_at.saturating_add(OPERATION_DURATION)
+        })
+    }
+
+    fn dispatch(&self, operation: &GuildOperationState) -> Option<MissionDispatch> {
+        self.mission.clone().or_else(|| {
+            let ships = self.mission_fleets.get(&MISSION_EVENT_ID)?;
+            Some(MissionDispatch {
+                started_at: operation.started_at,
+                complete_at: operation.started_at.saturating_add(MISSION_DURATION),
+                formation_at: operation.started_at,
+                fleets: vec![ships.clone()],
+            })
+        })
+    }
+
+    pub(crate) fn mission_info(
+        &self,
+        operation: &GuildOperationState,
+        now: u32,
+    ) -> (Option<EventBase>, Option<EventBaseCompleted>) {
+        let dispatch = self.dispatch(operation);
+        if dispatch
+            .as_ref()
+            .is_some_and(|mission| now >= mission.complete_at)
+        {
+            return (
+                None,
+                Some(EventBaseCompleted {
+                    event_id: MISSION_EVENT_ID,
+                    position: 1,
+                }),
+            );
+        }
+        (
+            Some(EventBase {
+                event_id: MISSION_EVENT_ID,
+                position: 1,
+                start_time: dispatch.as_ref().map_or(0, |mission| mission.started_at),
+                complete_time: dispatch.as_ref().map_or(0, |mission| mission.complete_at),
+                personship: dispatch
+                    .into_iter()
+                    .flat_map(|mission| mission.fleets)
+                    .enumerate()
+                    .map(|(index, ship_ids)| PersonShipInPage {
+                        page_id: index as u32 + 1,
+                        ship_ids,
+                    })
+                    .collect(),
+                ..Default::default()
+            }),
+            None,
+        )
+    }
+
+    pub(crate) fn boss_damage(&self, operation: u32) -> u32 {
+        self.operation_boss_damage
+            .get(&operation)
+            .into_iter()
+            .flat_map(|members| members.values())
+            .copied()
+            .fold(0, u32::saturating_add)
+            .min(BOSS_TOTAL_HP)
+    }
+
+    pub(crate) fn add_event_report(
+        &mut self,
+        operation: u32,
+        event_id: u32,
+        event_type: u32,
+        defeated: bool,
+    ) {
+        if let Some(report) = self.event_reports.iter_mut().find(|report| {
+            report.operation_started_at == operation
+                && report.event_id == event_id
+                && report.event_type == event_type
+        }) {
+            if defeated {
+                report.score = 1;
+                if report.status == 0 {
+                    report.status = 1;
+                    report.drops = event_report_drops(event_type);
+                }
+            }
+            return;
+        }
+        let Some(id) = self
+            .event_reports
+            .iter()
+            .map(|report| report.id)
+            .max()
+            .unwrap_or(0)
+            .checked_add(1)
+        else {
+            return;
+        };
+        if self.event_reports.len() == MAX_EVENT_REPORTS {
+            self.event_reports.remove(0);
+        }
+        self.event_reports.push(GuildEventReportState {
+            id,
+            event_id,
+            event_type,
+            operation_started_at: operation,
+            score: if defeated { 1 } else { 3 },
+            status: u32::from(defeated),
+            nodes: Vec::new(),
+            drops: if defeated {
+                event_report_drops(event_type)
+            } else {
+                Vec::new()
+            },
+        });
+    }
+}
+
+fn event_report_drops(event_type: u32) -> Vec<GuildEventReportDropState> {
+    let mut drops = vec![GuildEventReportDropState {
+        kind: 1,
+        id: 8,
+        count: if event_type == 2 { 258 } else { 33 },
+    }];
+    if event_type == 2 {
+        drops.push(GuildEventReportDropState {
+            kind: 2,
+            id: 54018,
+            count: 6,
+        });
+    }
+    drops
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -430,20 +583,40 @@ pub fn activate_operation(
     let now = ctx.clock.unix_seconds();
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let state = doc.guild_requests.get_or_insert_with(Default::default);
+        if state.active_operation(now).is_some() {
+            return Err(());
+        }
+        if let Some(previous) = state.operations.as_ref() {
+            let started_at = previous.started_at;
+            if state.mission_info(previous, now).1.is_some() {
+                state.add_event_report(started_at, MISSION_EVENT_ID, 1, true);
+            }
+        }
+        state.mission = None;
+        state.mission_fleets.clear();
+        state.mission_perfs.clear();
+        state.joined_operation_at = None;
+        state.boss_attempt = None;
+        state.boss_day = None;
         let operation = state.operations.get_or_insert(GuildOperationState {
             chapter_id: 0,
             capital: INITIAL_GUILD_CAPITAL,
             active_event_count: 0,
             started_at: 0,
         });
-        if operation.chapter_id != 0
-            || SIMULATED_GUILD_LEVEL < *required_level
-            || operation.capital < *cost
-        {
+        let logistics = doc.guild_logistics.get_or_insert_with(Default::default);
+        let capital = if logistics.capital_initialized {
+            logistics.capital
+        } else {
+            operation.capital
+        };
+        if SIMULATED_GUILD_LEVEL < *required_level || capital < *cost {
             return Err(());
         }
         operation.chapter_id = request.chapter_id;
-        operation.capital -= *cost;
+        operation.capital = capital - *cost;
+        logistics.capital = operation.capital;
+        logistics.capital_initialized = true;
         operation.active_event_count = operation.active_event_count.saturating_add(1);
         operation.started_at = now;
         Ok(())
@@ -458,19 +631,17 @@ pub fn activate_operation(
 }
 
 pub fn assault_fleet(ctx: &Ctx<'_>, commander: Commander, request: Cs61003) -> Option<Sc61004> {
-    let membership = ctx.player_state?.read(Some(commander.0), |doc| {
-        matches!(doc.guild_membership, Membership::Joined)
-    })?;
-    let owned_ids = Roster::new(ctx.snapshot?, ctx.grant, &Default::default())
-        .owned_ids()
-        .clone();
-    if !membership || !valid_fleet(&request.ship_ids, &owned_ids) {
-        return Some(Sc61004 {
-            result: RESULT_INVALID,
-        });
-    }
     let now = ctx.clock.unix_seconds();
+    let snapshot = ctx.snapshot?;
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
+        if !matches!(doc.guild_membership, Membership::Joined)
+            || !valid_fleet(
+                &request.ship_ids,
+                Roster::new(snapshot, ctx.grant, doc).owned_ids(),
+            )
+        {
+            return Err(());
+        }
         let state = doc.guild_requests.get_or_insert_with(Default::default);
         if !can_update_fleet(state, &request.ship_ids, now) {
             return Err(());
@@ -496,63 +667,67 @@ pub fn assault_fleet(ctx: &Ctx<'_>, commander: Commander, request: Cs61003) -> O
 }
 
 pub fn activation_event(ctx: &Ctx<'_>, commander: Commander, _request: Cs61005) -> Option<Sc61006> {
+    let now = ctx.clock.unix_seconds();
     let operation = ctx.player_state?.read(Some(commander.0), |doc| {
         if !matches!(doc.guild_membership, Membership::Joined) {
             return None;
         }
         let state = doc.guild_requests.as_ref()?;
-        let operation = state.operations.as_ref()?;
-        if operation.chapter_id == 0 {
-            return None;
-        }
-        let ships = state
-            .mission_fleets
-            .get(&MISSION_EVENT_ID)
-            .cloned()
-            .unwrap_or_default();
-        let perfs = state
-            .mission_perfs
-            .iter()
-            .map(|(event_id, index)| EventPerformance {
-                event_id: *event_id,
-                index: *index,
-            })
-            .collect();
-        let is_participant = !ships.is_empty();
+        let operation = state.active_operation(now)?;
+        let (base, completed) = state.mission_info(operation, now);
+        let participant = state.joined_operation_at == Some(operation.started_at)
+            || state.dispatch(operation).is_some();
         Some(CurrentOperation {
             operation_id: operation.chapter_id,
             start_time: operation.started_at,
-            base_events: vec![EventBase {
-                event_id: MISSION_EVENT_ID,
-                position: 1,
-                start_time: 0,
-                complete_time: 0,
-                shipinevent: Vec::new(),
-                attr_acc_list: Vec::new(),
-                attr_count_list: Vec::new(),
-                eventnodes: Vec::new(),
-                efficiency: 0,
-                personship: if ships.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![PersonShipInPage {
-                        page_id: 1,
-                        ship_ids: ships,
-                    }]
-                },
-            }],
+            base_events: base.into_iter().collect(),
             boss_event: Some(EventBoss {
                 boss_id: BOSS_EVENT_ID,
-                damage: 0,
+                damage: state.boss_damage(operation.started_at),
                 hp: BOSS_TOTAL_HP,
             }),
-            perfs,
-            formation_time: Vec::<Keyvalue>::new(),
-            completed_events: Vec::new(),
-            daily_count: 0,
-            fleets: Vec::new(),
-            join_times: 0,
-            is_participant: u32::from(is_participant),
+            perfs: state
+                .mission_perfs
+                .iter()
+                .map(|(&event_id, &index)| EventPerformance { event_id, index })
+                .collect(),
+            formation_time: state
+                .dispatch(operation)
+                .map(|mission| Keyvalue {
+                    key: MISSION_EVENT_ID,
+                    value: mission.formation_at,
+                })
+                .into_iter()
+                .collect(),
+            completed_events: completed.into_iter().collect(),
+            daily_count: u32::from(
+                state.boss_day == Some(crate::guild::logistics::server_day(now)),
+            ),
+            fleets: state
+                .boss_fleets
+                .values()
+                .map(|fleet| Bosseventfleet {
+                    fleet_id: fleet.fleet_id,
+                    ships: fleet
+                        .ships
+                        .iter()
+                        .map(|ship| TeamCell {
+                            user_id: ship.user_id,
+                            ship_id: ship.ship_id,
+                        })
+                        .collect(),
+                    commanders: fleet
+                        .commanders
+                        .iter()
+                        .map(|cat| Commandersinfo {
+                            pos: cat.pos,
+                            id: cat.id,
+                        })
+                        .collect(),
+                })
+                .collect(),
+            join_times: u32::from(participant),
+            is_participant: u32::from(participant),
         })
     })?;
     Some(Sc61006 {
@@ -566,42 +741,58 @@ pub fn activation_event(ctx: &Ctx<'_>, commander: Commander, _request: Cs61005) 
 }
 
 pub fn join_mission(ctx: &Ctx<'_>, commander: Commander, request: Cs61007) -> Option<Sc61008> {
-    let membership = ctx.player_state?.read(Some(commander.0), |doc| {
-        matches!(doc.guild_membership, Membership::Joined)
-    })?;
-    let owned = Roster::new(ctx.snapshot?, ctx.grant, &Default::default())
-        .owned_ids()
-        .clone();
-    let ships_valid = !request.ship_ids.is_empty()
-        && request.ship_ids.len() <= MAX_MISSION_SHIPS
-        && request
-            .ship_ids
-            .iter()
-            .all(|id| *id != 0 && owned.contains(id))
-        && request
-            .ship_ids
-            .iter()
-            .copied()
-            .collect::<BTreeSet<_>>()
-            .len()
-            == request.ship_ids.len();
-    let active = ctx.player_state?.read(Some(commander.0), |doc| {
-        doc.guild_requests
-            .as_ref()
-            .and_then(|state| state.operations.as_ref())
-            .is_some_and(|operation| operation.chapter_id != 0)
-    })?;
-    if !membership || !active || request.event_tid != MISSION_EVENT_ID || !ships_valid {
-        return Some(Sc61008 {
-            result: RESULT_INVALID,
-        });
-    }
+    let snapshot = ctx.snapshot?;
+    let now = ctx.clock.unix_seconds();
     let write = ctx.player_state?.write(Some(commander.0), |doc| {
-        let state = doc.guild_requests.get_or_insert_with(Default::default);
-        state
-            .mission_fleets
-            .insert(request.event_tid, request.ship_ids);
-        Ok::<_, ()>(())
+        let roster = Roster::new(snapshot, ctx.grant, doc);
+        if !matches!(doc.guild_membership, Membership::Joined)
+            || request.event_tid != MISSION_EVENT_ID
+            || request.ship_ids.is_empty()
+            || request.ship_ids.len() > MAX_MISSION_SHIPS
+            || request
+                .ship_ids
+                .iter()
+                .copied()
+                .collect::<BTreeSet<_>>()
+                .len()
+                != request.ship_ids.len()
+            || !request
+                .ship_ids
+                .iter()
+                .all(|id| roster.owned_ids().contains(id))
+        {
+            return Err(());
+        }
+        let state = doc.guild_requests.as_mut().ok_or(())?;
+        let operation = state.active_operation(now).ok_or(())?;
+        let mut mission = state
+            .dispatch(operation)
+            .unwrap_or_else(|| MissionDispatch {
+                started_at: now,
+                complete_at: now.saturating_add(MISSION_DURATION),
+                formation_at: now,
+                fleets: Vec::new(),
+            });
+        if now >= mission.complete_at
+            || mission.fleets.len() >= MAX_MISSION_FLEETS
+            || mission
+                .fleets
+                .iter()
+                .flatten()
+                .any(|id| request.ship_ids.contains(id))
+        {
+            return Err(());
+        }
+        mission.fleets.push(request.ship_ids);
+        mission.formation_at = now;
+        state.mission = Some(mission);
+        state.mission_fleets.clear();
+        crate::guild::weekly_technology::record_weekly(
+            doc,
+            now,
+            crate::guild::weekly_technology::WeeklyAction::Dispatch,
+        );
+        Ok(())
     });
     Some(Sc61008 {
         result: if write.is_some_and(|result| result.is_ok()) {
@@ -782,6 +973,43 @@ fn can_update_fleet(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dispatch_timer_survives_round_trip_and_completion_at_deadline() {
+        let mut state = GuildRequestState {
+            operations: Some(GuildOperationState {
+                chapter_id: 1,
+                capital: 19_000,
+                active_event_count: 1,
+                started_at: 100,
+            }),
+            joined_operation_at: Some(100),
+            mission: Some(MissionDispatch {
+                started_at: 110,
+                formation_at: 130,
+                complete_at: 3_710,
+                fleets: vec![vec![11], vec![22, 33]],
+            }),
+            ..Default::default()
+        };
+        state = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+        let operation = state.active_operation(3_709).unwrap();
+        let (active, completed) = state.mission_info(operation, 3_709);
+        let active = active.unwrap();
+        assert!(completed.is_none());
+        assert_eq!((active.start_time, active.complete_time), (110, 3_710));
+        assert_eq!(active.personship[1].page_id, 2);
+        assert_eq!(active.personship[1].ship_ids, [22, 33]);
+        let (active, completed) = state.mission_info(operation, 3_710);
+        assert!(active.is_none());
+        assert_eq!(completed.unwrap().event_id, MISSION_EVENT_ID);
+        assert!(
+            state
+                .active_operation(100 + OPERATION_DURATION - 1)
+                .is_some()
+        );
+        assert!(state.active_operation(100 + OPERATION_DURATION).is_none());
+    }
 
     #[test]
     fn operation_catalog_matches_lua_unlock_and_cost_values() {

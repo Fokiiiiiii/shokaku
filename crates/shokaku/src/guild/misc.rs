@@ -39,6 +39,23 @@ pub fn dissolve(ctx: &Ctx<'_>, commander: Commander, request: Cs60010) -> Option
             return Err(());
         }
         document.guild = None;
+        if let Some(requests) = document.guild_requests.as_mut() {
+            let reports = std::mem::take(&mut requests.reports);
+            *requests = crate::guild::requests::GuildRequestState {
+                reports,
+                ..Default::default()
+            };
+        }
+        if let Some(logistics) = document.guild_logistics.as_mut() {
+            logistics.clear_guild();
+        }
+        if let Some(weekly) = document.guild_weekly_technology.as_mut() {
+            let levels = std::mem::take(&mut weekly.technology_levels);
+            *weekly = crate::guild::weekly_technology::GuildWeeklyTechnologyState {
+                technology_levels: levels,
+                ..Default::default()
+            };
+        }
         document.guild_membership = Membership::NotJoined;
         let wait_until = ctx.clock.unix_seconds().saturating_add(GUILD_WAIT_SECONDS);
         document.guild_wait_until = Some(

@@ -45,7 +45,7 @@ fn supply_claim_time_is_restored_in_user_info_after_relogin() {
     let stored: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
     assert!(info.benefit_time > 0);
-    assert_eq!(info.benefit_time % 86_400, 0);
+    assert_eq!((info.benefit_time + 32_400) % 86_400, 0);
     assert_eq!(
         u64::from(info.benefit_time),
         stored["guild_logistics"]["supply_claim_time"]

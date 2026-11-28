@@ -4,14 +4,13 @@ use crate::{
     packet::Packet,
     player::document::Membership,
     proto::{
-        Cs61023, Cs61025, Cs61027, Cs61029, EventBase, EventBoss, PersonShipInPage, RankInfoP61,
-        Sc61024, Sc61026, Sc61028, Sc61030,
+        Cs61023, Cs61025, Cs61027, Cs61029, EventBoss, RankInfoP61, Sc61024, Sc61026, Sc61028,
+        Sc61030,
     },
 };
 
 const RESULT_OK: u32 = 0;
 const RESULT_INVALID: u32 = 1;
-const MISSION_DURATION_SECONDS: u32 = 3_600;
 
 pub struct RefreshMission;
 impl Packet for RefreshMission {
@@ -64,49 +63,31 @@ fn active_member(ctx: &Ctx<'_>, commander: Commander) -> Option<bool> {
             && doc
                 .guild_requests
                 .as_ref()
-                .and_then(|state| state.operations.as_ref())
-                .is_some_and(|operation| operation.chapter_id != 0)
+                .and_then(|state| state.active_operation(ctx.clock.unix_seconds()))
+                .is_some()
     })
 }
 
 pub fn refresh_mission(ctx: &Ctx<'_>, commander: Commander, request: Cs61023) -> Option<Sc61024> {
-    if request.event_tid != MISSION_EVENT_ID || !active_member(ctx, commander)? {
-        return Some(Sc61024 {
-            result: RESULT_INVALID,
-            event_info: None,
-            completed_info: None,
-        });
-    }
     let now = ctx.clock.unix_seconds();
-    let ships = ctx.player_state?.read(Some(commander.0), |doc| {
-        doc.guild_requests
-            .as_ref()
-            .and_then(|state| state.mission_fleets.get(&MISSION_EVENT_ID))
-            .cloned()
-            .unwrap_or_default()
+    let mission = ctx.player_state?.read(Some(commander.0), |doc| {
+        if request.event_tid != MISSION_EVENT_ID
+            || !matches!(doc.guild_membership, Membership::Joined)
+        {
+            return None;
+        }
+        let state = doc.guild_requests.as_ref()?;
+        Some(state.mission_info(state.active_operation(now)?, now))
     })?;
+    let (event_info, completed_info) = mission.unwrap_or_default();
     Some(Sc61024 {
-        result: RESULT_OK,
-        event_info: Some(EventBase {
-            event_id: MISSION_EVENT_ID,
-            position: 1,
-            start_time: now,
-            complete_time: now.saturating_add(MISSION_DURATION_SECONDS),
-            shipinevent: Vec::new(),
-            attr_acc_list: Vec::new(),
-            attr_count_list: Vec::new(),
-            eventnodes: Vec::new(),
-            efficiency: 0,
-            personship: if ships.is_empty() {
-                Vec::new()
-            } else {
-                vec![PersonShipInPage {
-                    page_id: 1,
-                    ship_ids: ships,
-                }]
-            },
-        }),
-        completed_info: None,
+        result: if event_info.is_some() || completed_info.is_some() {
+            RESULT_OK
+        } else {
+            RESULT_INVALID
+        },
+        event_info,
+        completed_info,
     })
 }
 
@@ -144,13 +125,19 @@ pub fn update_node_animation(
 }
 
 pub fn boss_info(ctx: &Ctx<'_>, commander: Commander, request: Cs61027) -> Option<Sc61028> {
-    let active = active_member(ctx, commander)?;
-    let available = active && request.r#type == 0;
+    let damage = ctx.player_state?.read(Some(commander.0), |doc| {
+        if request.r#type != 0 || !matches!(doc.guild_membership, Membership::Joined) {
+            return None;
+        }
+        let state = doc.guild_requests.as_ref()?;
+        Some(state.boss_damage(state.active_operation(ctx.clock.unix_seconds())?.started_at))
+    })?;
+    let available = damage.is_some();
     Some(Sc61028 {
         result: if available { RESULT_OK } else { RESULT_INVALID },
         boss_event: EventBoss {
             boss_id: if available { BOSS_EVENT_ID } else { 0 },
-            damage: 0,
+            damage: damage.unwrap_or_default(),
             hp: if available { BOSS_TOTAL_HP } else { 0 },
         },
     })
@@ -181,8 +168,7 @@ pub fn boss_rank(ctx: &Ctx<'_>, commander: Commander, _request: Cs61029) -> Opti
             .as_ref()
             .and_then(|state| {
                 state
-                    .operations
-                    .as_ref()
+                    .active_operation(ctx.clock.unix_seconds())
                     .map(|operation| damage_rank(state, operation.started_at))
             })
             .unwrap_or_default()

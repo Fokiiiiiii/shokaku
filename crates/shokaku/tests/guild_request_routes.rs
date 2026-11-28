@@ -204,10 +204,7 @@ fn guild_event_and_assault_fleet_reads_return_client_shapes() {
     drop((server, auth));
     let stored: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
-    assert_eq!(
-        stored["guild_requests"]["mission_fleets"]["1001"][0],
-        ship_id
-    );
+    assert_eq!(stored["guild_requests"]["mission"]["fleets"][0][0], ship_id);
     std::fs::remove_file(state_path).unwrap();
     std::fs::remove_file(path).unwrap();
 }
