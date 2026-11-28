@@ -92,7 +92,7 @@ fn number(row: &serde_json::Value, field: &str) -> u32 {
         .unwrap_or(0)
 }
 
-pub(super) fn sequence(value: &serde_json::Value) -> Vec<&serde_json::Value> {
+pub(crate) fn sequence(value: &serde_json::Value) -> Vec<&serde_json::Value> {
     match value {
         serde_json::Value::Array(values) => values.iter().collect(),
         serde_json::Value::Object(values) => values.values().collect(),
@@ -245,7 +245,7 @@ pub fn activity_purchase(
 
 pub fn project_month_shop(
     payload: &[u8],
-    state: &MonthShopState,
+    state: Option<&MonthShopState>,
     now: u32,
     region: &str,
 ) -> Option<Vec<u8>> {
@@ -262,7 +262,7 @@ pub fn project_month_shop(
         ((month + 1) * 10 + 2, &mut message.blue_shop_list),
         (3, &mut message.normal_shop_list),
     ] {
-        if let Some(rows) = state.counts.get(&key) {
+        if let Some(rows) = state.and_then(|state| state.counts.get(&key)) {
             for (&id, &count) in rows {
                 if let Some(row) = list.iter_mut().find(|row| row.shop_id == id) {
                     row.pay_count += count;
@@ -282,6 +282,17 @@ pub fn project_month_shop(
 mod tests {
     use super::*;
     use crate::inventory::ledger::Drop;
+
+    #[test]
+    fn new_month_shop_without_purchase_history_lists_current_month() {
+        use prost::Message;
+        let frame = proto::Sc16200::default().encode_to_vec();
+        let projected = project_month_shop(&frame, None, 1_708_354_800, "JP").unwrap();
+        let shop = proto::Sc16200::decode(projected.as_slice()).unwrap();
+        assert_eq!(shop.month, 2);
+        assert!(shop.core_shop_list.is_empty());
+        assert!(shop.blue_shop_list.is_empty());
+    }
 
     static CLOCK: crate::network::router::FixedClock = crate::network::router::FixedClock(0);
 
@@ -444,8 +455,7 @@ mod tests {
             base.balance(DropKind::Item, 50004) + 6
         );
         let payload = proto::Sc16200::default().encode_to_vec();
-        let projected =
-            project_month_shop(&payload, saved.month_shop.as_ref().unwrap(), 0, "JP").unwrap();
+        let projected = project_month_shop(&payload, saved.month_shop.as_ref(), 0, "JP").unwrap();
         assert_eq!(
             proto::Sc16200::decode(projected.as_slice())
                 .unwrap()

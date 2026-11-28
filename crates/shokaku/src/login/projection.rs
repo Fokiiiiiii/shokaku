@@ -240,10 +240,13 @@ pub fn project_with_data(
         {
             payload = super::snapshot::normalize_snapshot_ship_list(payload)?;
         }
-        if original.packet_id == 16200
-            && let Some(state) = &doc.month_shop
-        {
-            payload = crate::shop::misc::project_month_shop(&payload, state, now, &doc.region)?;
+        if original.packet_id == 16200 {
+            payload = crate::shop::misc::project_month_shop(
+                &payload,
+                doc.month_shop.as_ref(),
+                now,
+                &doc.region,
+            )?;
         }
         if original.packet_id == 33114 {
             let level = doc
@@ -256,6 +259,13 @@ pub fn project_with_data(
                         .map(|profile| profile.level)
                 })?;
             payload = crate::world::state::login_state(level, doc.world.as_ref()).encode_to_vec();
+        }
+        if original.packet_id == 11200
+            && let Some(data) = data
+        {
+            let mut activities = crate::proto::Sc11200::decode(payload.as_slice()).ok()?;
+            crate::activity::operations::add_meta_activity(&mut activities, data);
+            payload = activities.encode_to_vec();
         }
         if original.packet_id == 11200
             && let Some(state) = &doc.activity_permanent
