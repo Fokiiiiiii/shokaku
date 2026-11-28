@@ -1,3 +1,4 @@
+use super::config::IslandConfig;
 use crate::network::router::{Commander, Ctx};
 use crate::proto::*;
 use prost::Message;
@@ -177,16 +178,7 @@ pub fn season_or_order_sync(
             if private.season.id >= current || !ended {
                 return None;
             }
-            let review = PbIslandSeasonReview {
-                id: private.season.id,
-                count_list: private.season.count_list.clone(),
-            };
-            private.season_review_list.push(review.clone());
-            private.season = PbIslandSeason {
-                id: current,
-                pt: 0,
-                ..Default::default()
-            };
+            let review = reset_season(private, config, current);
             return Some((Some(review), None));
         }
         Some((None, Some(private.order_system.clone())))
@@ -206,6 +198,39 @@ pub fn season_or_order_sync(
         },
     })
 }
+
+fn reset_season(
+    private: &mut PbIslandPrivate,
+    config: &IslandConfig,
+    current: u32,
+) -> PbIslandSeasonReview {
+    private.item_list.retain(|item| {
+        config
+            .items
+            .get(&item.id)
+            .is_none_or(|row| row.convert != 1)
+    });
+    private.item_list_cache.clear();
+    let mut review = PbIslandSeasonReview {
+        id: private.season.id,
+        count_list: private.season.count_list.clone(),
+    };
+    review
+        .count_list
+        .retain(|row| row.key != SEASON_REVIEW_POINTS);
+    review.count_list.push(Kvdata {
+        key: SEASON_REVIEW_POINTS,
+        value: private.season.pt,
+    });
+    private.season_review_list.push(review.clone());
+    private.season = PbIslandSeason {
+        id: current,
+        ..Default::default()
+    };
+    review
+}
+
+pub(crate) const SEASON_REVIEW_POINTS: u32 = 4;
 
 pub fn use_item(_ctx: &Ctx<'_>, _commander: Commander, _request: Cs21026) -> Option<Sc21027> {
     Some(Sc21027 {
@@ -329,6 +354,49 @@ pub fn refresh_tasks(ctx: &Ctx<'_>, commander: Commander, _: Cs21030) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn season_reset_preserves_only_nonconvertible_warehouse_items_and_archives_points() {
+        let path =
+            std::env::temp_dir().join(format!("shokaku-season-reset-{}", std::process::id()));
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(
+            path.join("island_item_data_template.json"),
+            r#"{"9":{"type":1,"group_max":0,"rarity":1,"convert":1}}"#,
+        )
+        .unwrap();
+        let config = IslandConfig::load(&path).unwrap();
+        let mut snapshot = super::super::snapshot::initial(3, None);
+        let private = snapshot.island.private_data.as_mut().unwrap();
+        private.season.id = 4;
+        private.season.pt = 240;
+        private.item_list = vec![
+            PbIslandItem { id: 9, num: 2 },
+            PbIslandItem { id: 1, num: 7 },
+        ];
+        private.item_list_cache = vec![
+            PbIslandItem { id: 1, num: 1 },
+            PbIslandItem { id: 9, num: 3 },
+        ];
+        let review = reset_season(private, &config, 5);
+        assert_eq!(
+            review.count_list,
+            vec![Kvdata {
+                key: SEASON_REVIEW_POINTS,
+                value: 240
+            }]
+        );
+        let saved = Sc21201::decode(snapshot.encode_to_vec().as_slice())
+            .unwrap()
+            .island
+            .private_data
+            .unwrap();
+        assert_eq!(saved.item_list, vec![PbIslandItem { id: 1, num: 7 }]);
+        assert!(saved.item_list_cache.is_empty());
+        assert_eq!((saved.season.id, saved.season.pt), (5, 0));
+        assert_eq!(saved.season_review_list, vec![review]);
+        std::fs::remove_dir_all(path).unwrap();
+    }
 
     #[test]
     fn offer_selection_is_reproducible_and_limited() {

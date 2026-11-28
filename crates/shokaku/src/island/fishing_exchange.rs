@@ -123,21 +123,42 @@ pub fn exchange(ctx: &Ctx<'_>, commander: Commander, req: Cs21066) -> Option<Sc2
 }
 
 pub fn enter(ctx: &Ctx<'_>, commander: Commander, req: Cs21202) -> Option<Sc21203> {
-    let own = req.island_id == commander.0
-        && req
-            .code
-            .as_deref()
-            .is_none_or(|code| code.is_empty() || code == "0");
+    let code = req
+        .code
+        .as_deref()
+        .filter(|code| !code.is_empty() && *code != "0");
+    let saved_code = code.and_then(|_| {
+        ctx.player_state?.read(Some(commander.0), |doc| {
+            let island = Sc21201::decode(doc.island.as_ref()?.snapshot.as_slice())
+                .ok()?
+                .island;
+            Some(island.private_data?.invite_code)
+        })?
+    });
+    let target = resolve_entry(commander.0, req.island_id, code, saved_code.as_deref());
     Some(Sc21203 {
-        result: u32::from(!own),
-        player_list: own
-            .then(|| entering_player(ctx, commander))
+        result: u32::from(target.is_none()),
+        player_list: target
+            .map(|_| entering_player(ctx, commander))
             .into_iter()
             .collect(),
-        island_id: req.island_id,
+        island_id: target.unwrap_or(req.island_id),
         pos: 0,
         cd: 0,
     })
+}
+
+fn resolve_entry(
+    owner: u32,
+    requested: u32,
+    code: Option<&str>,
+    saved: Option<&str>,
+) -> Option<u32> {
+    match code {
+        None if requested == owner => Some(owner),
+        Some(code) if requested == 0 && !code.is_empty() && saved == Some(code) => Some(owner),
+        _ => None,
+    }
 }
 
 fn entering_player(ctx: &Ctx<'_>, commander: Commander) -> PbPlayer {

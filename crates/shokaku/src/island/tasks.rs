@@ -60,6 +60,7 @@ pub(crate) fn transaction_document<T>(
             doc,
         )
         .ok_or(())?;
+        super::buildings::refresh(&mut snapshot.island.public_data, config);
         let saved = crate::island::snapshot::IslandState {
             snapshot: snapshot.encode_to_vec(),
         };
@@ -365,56 +366,7 @@ pub(crate) fn submit_task(
                     });
                 }
             }
-            50 => {
-                let ticket = config.task_tickets.get(&id)?;
-                let stamp_id = *config
-                    .task_drop_times
-                    .iter()
-                    .find(|(_, v)| v.drop_type == 50 && v.link_id == id)?
-                    .0;
-                let day_start = crate::island::config::next_boundary(
-                    now,
-                    anchor(region),
-                    crate::island::config::DAY,
-                )
-                .checked_sub(crate::island::config::DAY)?;
-                drops.push(Dropinfo {
-                    r#type: 99,
-                    id: stamp_id,
-                    number: day_start,
-                });
-                let end_time = match ticket.expiration_type {
-                    1 => crate::island::config::next_boundary(
-                        now,
-                        anchor(region),
-                        crate::island::config::DAY,
-                    )
-                    .checked_sub(crate::island::config::DAY)?
-                    .checked_add(ticket.duration.checked_mul(crate::island::config::DAY)?)?
-                    .checked_sub(1)?,
-                    2 if ticket.expiration_time == "always" => 0,
-                    2 => crate::island::config::timestamp(
-                        ticket.expiration_time.clone(),
-                        anchor(region),
-                    )?,
-                    _ => return None,
-                };
-                if let Some(item) = private
-                    .speed_tickets
-                    .iter_mut()
-                    .find(|v| v.key.speed_id == id && v.key.end_time == end_time)
-                {
-                    item.num = item.num.checked_add(number)?;
-                } else {
-                    private.speed_tickets.push(PbSpeedupTicket {
-                        key: PbSpeedupKey {
-                            speed_id: id,
-                            end_time,
-                        },
-                        num: number,
-                    });
-                }
-            }
+            50 => drops.push(grant_ticket(private, config, id, number, now, region)?),
             52 => {
                 if let Some(item) = private.image_list.iter_mut().find(|v| v.id == id) {
                     item.num = item.num.checked_add(number)?;
@@ -442,6 +394,55 @@ pub(crate) fn submit_task(
     }
     Some(drops)
 }
+pub(crate) fn grant_ticket(
+    private: &mut PbIslandPrivate,
+    config: &IslandConfig,
+    id: u32,
+    number: u32,
+    now: u32,
+    region: &str,
+) -> Option<Dropinfo> {
+    let ticket = config.task_tickets.get(&id)?;
+    let stamp_id = *config
+        .task_drop_times
+        .iter()
+        .find(|(_, v)| v.drop_type == 50 && v.link_id == id)?
+        .0;
+    let day_start =
+        crate::island::config::next_boundary(now, anchor(region), crate::island::config::DAY)
+            .checked_sub(crate::island::config::DAY)?;
+    let stamp = Dropinfo {
+        r#type: 99,
+        id: stamp_id,
+        number: day_start,
+    };
+    let end_time = match ticket.expiration_type {
+        1 => crate::island::config::next_boundary(now, anchor(region), crate::island::config::DAY)
+            .checked_sub(crate::island::config::DAY)?
+            .checked_add(ticket.duration.checked_mul(crate::island::config::DAY)?)?
+            .checked_sub(1)?,
+        2 if ticket.expiration_time == "always" => 0,
+        2 => crate::island::config::timestamp(ticket.expiration_time.clone(), anchor(region))?,
+        _ => return None,
+    };
+    if let Some(item) = private
+        .speed_tickets
+        .iter_mut()
+        .find(|v| v.key.speed_id == id && v.key.end_time == end_time)
+    {
+        item.num = item.num.checked_add(number)?;
+    } else {
+        private.speed_tickets.push(PbSpeedupTicket {
+            key: PbSpeedupKey {
+                speed_id: id,
+                end_time,
+            },
+            num: number,
+        });
+    }
+    Some(stamp)
+}
+
 pub fn submit(ctx: &Ctx<'_>, commander: Commander, req: Cs21038) -> Option<Sc21039> {
     let result = transaction(ctx, commander, |s, c, now, region| {
         submit_task(s, c, req.task_id, now, region)

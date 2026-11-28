@@ -539,6 +539,26 @@ mod tests {
     }
 
     #[test]
+    fn detects_result_fields_in_lf_and_crlf_protocol_sources() {
+        let source = concat!(
+            "pub struct ErrorReply {\n",
+            "    #[prost(uint32, required, tag = \"1\")]\n",
+            "    pub result: u32,\n",
+            "}\n",
+            "pub struct DataReply {\n",
+            "    #[prost(uint32, required, tag = \"1\")]\n",
+            "    pub value: u32,\n",
+            "    #[prost(uint32, required, tag = \"2\")]\n",
+            "    pub result: u32,\n",
+            "}\n",
+        );
+        for source in [source.to_owned(), source.replace('\n', "\r\n")] {
+            assert!(has_result_field(&source, "ErrorReply"));
+            assert!(!has_result_field(&source, "DataReply"));
+        }
+    }
+
+    #[test]
     fn empty_sell_sentinel_and_failure_fallback() {
         let (_, clock, session, _) = setup();
         let ctx = Ctx {
