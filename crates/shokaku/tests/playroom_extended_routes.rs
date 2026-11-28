@@ -127,7 +127,7 @@ fn playroom_rank_load_view_dress_and_cheater_operations_routes() {
         Sc23104::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice())
             .unwrap()
             .result,
-        shokaku::playroom_extended::RESULT_INVALID
+        shokaku::minigame::playroom_extended::RESULT_INVALID
     );
     let document: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();

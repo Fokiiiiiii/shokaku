@@ -91,53 +91,53 @@ pub struct PlayerDocument {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skill_academy: Option<SkillAcademyState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub commander_manual: Option<crate::commander_manual::CommanderManualState>,
+    pub commander_manual: Option<crate::player::commander_manual::CommanderManualState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub atelier: Option<crate::atelier::AtelierState>,
+    pub atelier: Option<crate::activity::atelier::AtelierState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub city_rebuild: Option<crate::city_rebuild::CityRebuildState>,
+    pub city_rebuild: Option<crate::activity::city_rebuild::CityRebuildState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub activity_shop_purchases: Option<crate::activity_packets::ShopState>,
+    pub activity_shop_purchases: Option<crate::activity::packets::ShopState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub month_shop: Option<crate::shop_misc::MonthShopState>,
+    pub month_shop: Option<crate::shop::misc::MonthShopState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub activity_boss_marks: Option<crate::activity_packets::BossMarks>,
+    pub activity_boss_marks: Option<crate::activity::packets::BossMarks>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mini_game_shop: Option<crate::mini_game_shop::MiniGameShopState>,
-    pub battle_packets: Option<crate::battle_packets::BattlePacketState>,
+    pub mini_game_shop: Option<crate::minigame::shop::MiniGameShopState>,
+    pub battle_packets: Option<crate::chapter::battle_packets::BattlePacketState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub activity_task_progress: Option<crate::activity_task_progress::Progress>,
+    pub activity_task_progress: Option<crate::activity::task_progress::Progress>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub event_packet_data: Option<crate::event_packet_data::EventPacketData>,
+    pub event_packet_data: Option<crate::activity::event_packet_data::EventPacketData>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tasks: Option<crate::tasks::TaskState>,
+    pub tasks: Option<crate::activity::tasks::TaskState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub remaster_tickets: Option<crate::remaster_tickets::Tickets>,
+    pub remaster_tickets: Option<crate::chapter::remaster_tickets::Tickets>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub remaster_awards: Option<crate::remaster_award::AwardState>,
+    pub remaster_awards: Option<crate::chapter::remaster_award::AwardState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub chapter_elite: Option<crate::chapter_elite::EliteFleets>,
+    pub chapter_elite: Option<crate::chapter::elite::EliteFleets>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[serde(deserialize_with = "crate::chapter_packets::deserialize_session")]
+    #[serde(deserialize_with = "crate::chapter::packets::deserialize_session")]
     pub chapter_session: Option<Vec<u8>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub chapter_progress: BTreeMap<u32, Vec<u8>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub chapter_auto_time: Option<crate::chapter_auto_time::AutoTime>,
+    pub chapter_auto_time: Option<crate::chapter::auto_time::AutoTime>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub chapter_auto_ops: Option<crate::chapter_auto::AutoOps>,
+    pub chapter_auto_ops: Option<crate::chapter::auto::AutoOps>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub account_creation: Option<crate::account_creation::AccountCreation>,
+    pub account_creation: Option<crate::login::account_creation::AccountCreation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub attire: Option<crate::attire_packets::AttireState>,
+    pub attire: Option<crate::player::attire_packets::AttireState>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub cheater_marks: Vec<crate::cheater_mark::CheaterMark>,
+    pub cheater_marks: Vec<crate::player::cheater_mark::CheaterMark>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tutorial: Option<crate::tutorial::TutorialState>,
+    pub tutorial: Option<crate::player::tutorial::TutorialState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub equipment: Option<crate::equipment_upgrade::EquipmentState>,
+    pub equipment: Option<crate::equipment::upgrade::EquipmentState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub spweapons: Option<crate::spweapon::SpWeaponState>,
+    pub spweapons: Option<crate::equipment::spweapon::SpWeaponState>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub ship_equipment_upgrades: BTreeMap<u32, BTreeMap<u32, u32>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -145,7 +145,7 @@ pub struct PlayerDocument {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub retired_ships: BTreeSet<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub ship_builds: Vec<crate::ship_packets::BuildEntry>,
+    pub ship_builds: Vec<crate::ship::packets::BuildEntry>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub ship_build_updates: BTreeMap<u32, u32>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -153,25 +153,25 @@ pub struct PlayerDocument {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub ship_development: BTreeMap<u32, Vec<u8>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub main_tutorial: Option<crate::main_tutorial::MainTutorialState>,
+    pub main_tutorial: Option<crate::player::profile_routes::MainTutorialState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub main_profile: Option<crate::main_profile::MainProfileState>,
+    pub main_profile: Option<crate::player::profile::MainProfileState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gm: Option<crate::gm::GmProgress>,
+    pub gm: Option<crate::gm::command::GmProgress>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub guide_progress: Option<crate::guide_progress::GuideProgress>,
+    pub guide_progress: Option<crate::player::guide_progress::GuideProgress>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mailbox: Option<crate::mail_lists::Mailbox>,
+    pub mailbox: Option<crate::mail::lists::Mailbox>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mail_storage_level: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub compensation: Option<crate::compensation::CompensationState>,
+    pub compensation: Option<crate::mail::compensation::CompensationState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub island: Option<crate::island_snapshot::IslandState>,
+    pub island: Option<crate::island::snapshot::IslandState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub island_task_refresh_legacy: Option<crate::island_task_refresh::RefreshState>,
+    pub island_task_refresh_legacy: Option<crate::island::task_refresh::RefreshState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub island_order_period: Option<crate::island_order_submit::PeriodState>,
+    pub island_order_period: Option<crate::island::order_submit::PeriodState>,
     #[serde(default)]
     pub island_restaurant_day: u32,
     #[serde(default)]
@@ -179,27 +179,27 @@ pub struct PlayerDocument {
     #[serde(default)]
     pub island_feedback_day: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub island_task_refresh: Option<crate::island_packets::TaskRefreshState>,
+    pub island_task_refresh: Option<crate::island::packets::TaskRefreshState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub island_themes: Option<crate::island_social_extra::Themes>,
+    pub island_themes: Option<crate::island::social_extra::Themes>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub island_card_picture: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub island_card_social: Option<crate::island_card_social::Social>,
+    pub island_card_social: Option<crate::island::card_social::Social>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub island_presence: Option<crate::island_presence::Presence>,
+    pub island_presence: Option<crate::island::presence::Presence>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub island_wild: Option<crate::island_wild::WildState>,
+    pub island_wild: Option<crate::island::wild::WildState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub island_cast: Option<crate::island_extra::Cast>,
+    pub island_cast: Option<crate::island::extra::Cast>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub island_invite_reset: Option<u32>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub island_shop_seasons: BTreeMap<u32, u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub manga: Option<crate::manga::MangaState>,
+    pub manga: Option<crate::social::manga::MangaState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub appreciation: Option<crate::appreciation::AppreciationState>,
+    pub appreciation: Option<crate::player::appreciation::AppreciationState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub appreciation_version: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -207,23 +207,23 @@ pub struct PlayerDocument {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub coloring_awards: BTreeSet<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub love_letter: Option<crate::love_letter_data::LoveLetterState>,
+    pub love_letter: Option<crate::mail::love_letter_data::LoveLetterState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub instagram_chat: Option<crate::instagram_data::ChatState>,
+    pub instagram_chat: Option<crate::social::instagram_data::ChatState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub instagram_posts: Option<crate::instagram_actions::PostState>,
+    pub instagram_posts: Option<crate::social::instagram_actions::PostState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_room_id: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub theme_lists: Option<crate::theme_lists::ThemeLists>,
+    pub theme_lists: Option<crate::backyard::theme_lists::ThemeLists>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub theme_reports: Option<crate::backyard_theme_lifecycle::ThemeReports>,
+    pub theme_reports: Option<crate::backyard::theme_lifecycle::ThemeReports>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub commission_cancellations: BTreeSet<u32>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub commission_runs: BTreeMap<u32, crate::commission_run::CommissionRun>,
+    pub commission_runs: BTreeMap<u32, crate::operations::commission_run::CommissionRun>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub commission_daily: Option<crate::commission_run::CommissionDaily>,
+    pub commission_daily: Option<crate::operations::commission_run::CommissionDaily>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub commission_starts: BTreeMap<u32, crate::player::commission_started::StartedCommission>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -231,55 +231,56 @@ pub struct PlayerDocument {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub commission_offers: BTreeMap<u32, Vec<u8>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub chapter_auto_run: Option<crate::chapter_auto_run::AutoRun>,
+    pub chapter_auto_run: Option<crate::chapter::auto_run::AutoRun>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub backyard: Option<crate::backyard_ops::BackyardState>,
+    pub backyard: Option<crate::backyard::ops::BackyardState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub backyard_pop: Option<crate::backyard_pop::BackyardPopState>,
+    pub backyard_pop: Option<crate::backyard::pop::BackyardPopState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub guild_requests: Option<crate::guild_requests::GuildRequestState>,
+    pub guild_requests: Option<crate::guild::requests::GuildRequestState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub guild_logistics: Option<crate::guild_logistics::GuildLogisticsState>,
+    pub guild_logistics: Option<crate::guild::logistics::GuildLogisticsState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub guild_weekly_technology: Option<crate::guild_weekly_technology::GuildWeeklyTechnologyState>,
+    pub guild_weekly_technology:
+        Option<crate::guild::weekly_technology::GuildWeeklyTechnologyState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub technology_research: Option<crate::technology_start::TechnologyResearchState>,
+    pub technology_research: Option<crate::fleet::technology_start::TechnologyResearchState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fleet_technology: Option<crate::fleet_technology::FleetTechnologyState>,
+    pub fleet_technology: Option<crate::fleet::technology::FleetTechnologyState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fleet_technology_attr_additions:
-        Option<Vec<crate::fleet_technology::FleetTechnologyAttrAddition>>,
+        Option<Vec<crate::fleet::technology::FleetTechnologyAttrAddition>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub friend_social: Option<crate::friend_social::FriendSocialState>,
+    pub friend_social: Option<crate::social::friend_social::FriendSocialState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub social_messages: Option<crate::social_chat::SocialMessageState>,
+    pub social_messages: Option<crate::social::chat::SocialMessageState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub new_educate: Option<crate::new_educate::NewEducateState>,
+    pub new_educate: Option<crate::educate::new_lifecycle::NewEducateState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub world: Option<crate::world_state::WorldProgress>,
+    pub world: Option<crate::world::state::WorldProgress>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub world_meta: Option<crate::world_meta::WorldMetaState>,
+    pub world_meta: Option<crate::world::meta::WorldMetaState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub world_boss: Option<crate::world_boss::WorldBossState>,
+    pub world_boss: Option<crate::world::boss::WorldBossState>,
     pub region: String,
     pub account_id: u32,
     pub commander_id: u32,
     pub exercise: exercise::ExerciseData,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub exercise_npc: Option<crate::exercise_npc::Progress>,
+    pub exercise_npc: Option<crate::operations::exercise_npc::Progress>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arena_shop: Option<ArenaShopState>,
     pub guild_membership: Membership,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guild: Option<GuildState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub guild_member_actions: Option<crate::guild_member_packets::GuildMemberActions>,
+    pub guild_member_actions: Option<crate::guild::member_packets::GuildMemberActions>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guild_wait_until: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guild_info: Option<Vec<u8>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub guild_shop: Option<crate::guild_search_shop::GuildShopState>,
+    pub guild_shop: Option<crate::guild::search_shop::GuildShopState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exercise_rivals: Option<Vec<exercise::RivalData>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -297,7 +298,7 @@ pub struct PlayerDocument {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub meta_ship_updates: BTreeMap<u32, Vec<u8>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub meta_tactics: BTreeMap<u32, crate::meta_character::MetaTacticsState>,
+    pub meta_tactics: BTreeMap<u32, crate::ship::meta_character::MetaTacticsState>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub ship_names: BTreeMap<u32, ShipProgress>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -317,7 +318,7 @@ pub struct PlayerDocument {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub collection_awards: BTreeMap<u32, u32>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub ship_discussions: BTreeMap<u32, Vec<crate::ship_collection::Discussion>>,
+    pub ship_discussions: BTreeMap<u32, Vec<crate::ship::collection::Discussion>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub ship_advancement: BTreeMap<u32, Vec<u8>>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -329,9 +330,9 @@ pub struct PlayerDocument {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collected_build_slots: Option<Vec<Vec<u8>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ship_evaluation: Option<crate::ship_evaluation::ShipEvaluationState>,
+    pub ship_evaluation: Option<crate::ship::evaluation::ShipEvaluationState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ship_social: Option<crate::ship_social::ShipSocialState>,
+    pub ship_social: Option<crate::ship::social::ShipSocialState>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub equip_code_reports: BTreeMap<u32, u32>,
     #[serde(default)]
@@ -339,53 +340,53 @@ pub struct PlayerDocument {
     #[serde(default)]
     pub arena_shop_refreshes: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ship_collection: Option<crate::ship_collection::ShipCollectionState>,
+    pub ship_collection: Option<crate::ship::collection::ShipCollectionState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub p17_social: Option<crate::p17_social::P17SocialState>,
+    pub p17_social: Option<crate::ship::p17_social::P17SocialState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub social_extra_packets: Option<crate::social_extra_packets::SocialExtraState>,
+    pub social_extra_packets: Option<crate::social::extra_packets::SocialExtraState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dorm3d: Option<Dorm3dState>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dorm3d_events: BTreeMap<u32, BTreeMap<u32, u32>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub random_flagship: Option<crate::random_flagship::RandomFlagship>,
+    pub random_flagship: Option<crate::ship::random_flagship::RandomFlagship>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub inventory: Option<crate::inventory::Ledger>,
+    pub inventory: Option<crate::inventory::ledger::Ledger>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub charge_state: Option<crate::charge_packets::ChargeState>,
+    pub charge_state: Option<crate::shop::charge::ChargeState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub academy: Option<crate::naval_academy::AcademyState>,
+    pub academy: Option<crate::fleet::naval_academy::AcademyState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub handbook: Option<crate::tactical_lessons::HandbookState>,
+    pub handbook: Option<crate::fleet::tactical_lessons::HandbookState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub secondary_password: Option<crate::secondary_password::SecondaryPasswordState>,
+    pub secondary_password: Option<crate::login::secondary_password::SecondaryPasswordState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reflux: Option<crate::reflux::RefluxState>,
+    pub reflux: Option<crate::login::reflux::RefluxState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mini_games: Option<crate::mini_game::MiniGameState>,
+    pub mini_games: Option<crate::minigame::arcade::MiniGameState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub island_nodes: Option<crate::mini_game_shop::IslandNodesState>,
+    pub island_nodes: Option<crate::minigame::shop::IslandNodesState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub new_server_shop: Option<crate::new_server_shop::Purchases>,
+    pub new_server_shop: Option<crate::activity::new_server_shop::Purchases>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub activity_extra: Option<crate::activity_extra_packets::ActivityExtraState>,
+    pub activity_extra: Option<crate::activity::extra_packets::ActivityExtraState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub playroom: Option<crate::playroom::PlayRoomState>,
+    pub playroom: Option<crate::minigame::playroom::PlayRoomState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub playroom_actions: Option<crate::playroom_actions::PlayRoomActionsState>,
+    pub playroom_actions: Option<crate::minigame::playroom_actions::PlayRoomActionsState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cheater_tavern: Option<crate::playroom_extended::CheaterTavernState>,
+    pub cheater_tavern: Option<crate::minigame::playroom_extended::CheaterTavernState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub auction_game: Option<crate::auctiongame_packets::AuctionGameState>,
+    pub auction_game: Option<crate::minigame::auctiongame_packets::AuctionGameState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub auction_game_economy: Option<crate::auctiongame_economy::AuctionGameEconomyState>,
+    pub auction_game_economy: Option<crate::minigame::auctiongame_economy::AuctionGameEconomyState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub auction_game_social: Option<crate::auctiongame_social::AuctionGameSocialState>,
+    pub auction_game_social: Option<crate::minigame::auctiongame_social::AuctionGameSocialState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub challenge2: Option<crate::challenge2_packets::Challenge2State>,
+    pub challenge2: Option<crate::operations::challenge2_packets::Challenge2State>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub limit_challenge: Option<crate::challenge_requests::LimitChallengeState>,
+    pub limit_challenge: Option<crate::operations::challenge_requests::LimitChallengeState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub educate: Option<Vec<u8>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -397,23 +398,23 @@ pub struct PlayerDocument {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub game_room_coin_week: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub activity_permanent: Option<crate::activity_permanent::PermanentState>,
+    pub activity_permanent: Option<crate::activity::permanent::PermanentState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gm_event: Option<crate::gm_event::EventState>,
+    pub gm_event: Option<crate::gm::event::EventState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub regular_build_exchange_count: Option<u32>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub regular_build_exchange_ships: BTreeMap<u32, Vec<u8>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ship_build_queue: Option<crate::ship_build_retire::BuildQueue>,
+    pub ship_build_queue: Option<crate::ship::build_retire::BuildQueue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ship_equipment_build: Option<crate::ship_equipment_build_quick::ShipEquipmentState>,
+    pub ship_equipment_build: Option<crate::ship::equipment_build_quick::ShipEquipmentState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commander: Option<Commander>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meowfficer: Option<MeowfficerState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub coloring: Option<crate::coloring_packets::ColoringState>,
+    pub coloring: Option<crate::activity::coloring_packets::ColoringState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meowfficer_economy: Option<MeowfficerEconomy>,
     #[serde(
@@ -453,7 +454,7 @@ pub struct GuildState {
     pub commander_level: u32,
     pub commander_adv: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub chat: Vec<crate::guild_chat::GuildChatMessage>,
+    pub chat: Vec<crate::guild::chat::GuildChatMessage>,
 }
 
 impl GuildState {
@@ -470,11 +471,11 @@ impl GuildState {
             && valid_guild_text(&self.commander_name, 20)
             && self.commander_level > 0
             && self.commander_adv.chars().count() <= 200
-            && self.chat.len() <= crate::guild_chat::MAX_CHAT_MESSAGES
+            && self.chat.len() <= crate::guild::chat::MAX_CHAT_MESSAGES
             && self
                 .chat
                 .iter()
-                .all(crate::guild_chat::GuildChatMessage::valid)
+                .all(crate::guild::chat::GuildChatMessage::valid)
     }
 }
 
@@ -496,7 +497,7 @@ pub struct Commander {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MeowfficerEconomy {
-    pub purchase: crate::meowfficer_economy::PurchaseState,
+    pub purchase: crate::meowfficer::economy::PurchaseState,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -809,14 +810,14 @@ mod tests {
             },
         );
         doc.ship_likes.insert(11);
-        doc.random_flagship = Some(crate::random_flagship::RandomFlagship {
+        doc.random_flagship = Some(crate::ship::random_flagship::RandomFlagship {
             enabled: true,
             mode: 2,
             ships: vec![],
         });
-        doc.inventory = Some(crate::inventory::Ledger {
-            deltas: vec![crate::inventory::Delta {
-                kind: crate::inventory::DropKind::Item,
+        doc.inventory = Some(crate::inventory::ledger::Ledger {
+            deltas: vec![crate::inventory::ledger::Delta {
+                kind: crate::inventory::ledger::DropKind::Item,
                 id: 3,
                 amount: 4,
             }],

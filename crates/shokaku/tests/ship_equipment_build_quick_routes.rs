@@ -164,14 +164,14 @@ fn ship_equipment_and_quick_build_finish_persist() {
         .unwrap()
         .as_secs() as u32;
     assert!(document.ship_build_queue.as_ref().unwrap().entries[2].finish_time <= completed_at);
-    let inventory = shokaku::inventory::Inventory::from_login(
+    let inventory = shokaku::inventory::ledger::Inventory::from_login(
         snapshot.payload(11003).unwrap(),
         snapshot.payload(15001).unwrap(),
     )
     .unwrap()
     .effective(document.inventory.as_ref().unwrap());
     assert_eq!(
-        inventory.balance(shokaku::inventory::DropKind::Item, 15003),
+        inventory.balance(shokaku::inventory::ledger::DropKind::Item, 15003),
         1
     );
     assert_eq!(document.equipment.as_ref().unwrap().counts[&500], 1);
@@ -208,13 +208,16 @@ fn ship_equipment_and_quick_build_finish_persist() {
 #[test]
 fn new_account_build_consumes_items_and_collects_after_reload() {
     use shokaku::{
-        gamedata::GameData,
-        inventory::{DropKind, Inventory},
+        inventory::ledger::{DropKind, Inventory},
         login::new_account::{NewAccount, generate_created_without_data},
+        network::router::{Commander, Ctx, FixedClock},
+        player::gamedata::GameData,
         player::state::PlayerState,
-        router::{Commander, Ctx, FixedClock},
-        ship_advancement, ship_build, ship_build_retire, ship_equipment_build_quick,
-        ship_equipment_transform,
+        ship::advancement as ship_advancement,
+        ship::build as ship_build,
+        ship::build_retire as ship_build_retire,
+        ship::equipment_build_quick as ship_equipment_build_quick,
+        ship::equipment_transform as ship_equipment_transform,
     };
     let snapshot = generate_created_without_data(
         NewAccount {

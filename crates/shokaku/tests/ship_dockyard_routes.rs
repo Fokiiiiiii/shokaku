@@ -2,12 +2,12 @@
 mod common;
 
 use shokaku::{
-    gamedata::GameData,
     login::{Region, snapshot::Snapshot},
+    network::router::{Commander, Ctx, FixedClock},
+    player::gamedata::GameData,
     player::state::PlayerState,
     proto::{Cs12027, Cs12029, Cs12036, Cs12038},
-    router::{Commander, Ctx, FixedClock},
-    ship_dockyard,
+    ship::dockyard as ship_dockyard,
 };
 use std::fs;
 

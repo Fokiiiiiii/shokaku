@@ -495,3 +495,8 @@ impl Lobby {
 
 #[cfg(test)]
 mod tests;
+
+pub mod account_creation;
+pub mod reflux;
+pub(crate) mod routes;
+pub mod secondary_password;

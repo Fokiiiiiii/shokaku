@@ -3,8 +3,8 @@ mod common;
 
 use prost::Message;
 use shokaku::{
-    attire_packets::{self, AttireState, Request, Response},
     login::{Region, snapshot::Snapshot},
+    player::attire_packets::{self, AttireState, Request, Response},
     proto::Sc11003,
     protocol::read_frame,
 };

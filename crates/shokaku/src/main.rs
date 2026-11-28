@@ -1,16 +1,14 @@
 #![forbid(unsafe_code)]
 
-mod admin_http;
-mod frame_log;
-mod handlers;
+mod runtime;
 
-use handlers::Handlers;
+use runtime::handlers::Handlers;
 use shokaku::{
     bootstrap::{update_check::Gateway, version_check::VersionCheckSettings},
     login::snapshot::Snapshot,
     login::{Lobby, LocalAccount, Region, SdkAccount},
-    session::Session,
-    transport::{parse_listen_addresses, serve_many_with_pushes},
+    network::session::Session,
+    network::transport::{parse_listen_addresses, serve_many_with_pushes},
 };
 use std::env;
 use std::error::Error;
@@ -56,13 +54,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     let gamedata = Arc::new(
         env::var_os("SHOKAKU_GAMEDATA")
-            .map(shokaku::gamedata::GameData::load)
+            .map(shokaku::player::gamedata::GameData::load)
             .transpose()?,
     );
     let grant = if let Some(path) = grant_path {
         let bytes = std::fs::read(path)?;
-        let config: shokaku::ship_grant::GrantConfig = serde_json::from_slice(&bytes)?;
-        let plan = shokaku::ship_grant::build(gamedata.as_ref().as_ref().unwrap(), &config)
+        let config: shokaku::ship::grant::GrantConfig = serde_json::from_slice(&bytes)?;
+        let plan = shokaku::ship::grant::build(gamedata.as_ref().as_ref().unwrap(), &config)
             .map_err(|e| {
                 io::Error::new(
                     ErrorKind::InvalidInput,
@@ -272,7 +270,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 doc,
                 1_700_000_000,
                 grant.as_ref().as_ref(),
-                &shokaku::player_rename::RenameRules::from_gamedata(gamedata.as_ref().as_ref()),
+                &shokaku::player::rename::RenameRules::from_gamedata(gamedata.as_ref().as_ref()),
                 gamedata.as_ref().as_ref(),
             )
             .is_some()
@@ -326,7 +324,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                         doc,
                         1_700_000_000,
                         grant.as_ref().as_ref(),
-                        &shokaku::player_rename::RenameRules::from_gamedata(
+                        &shokaku::player::rename::RenameRules::from_gamedata(
                             gamedata.as_ref().as_ref(),
                         ),
                         gamedata.as_ref().as_ref(),
@@ -351,7 +349,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     let live_clock = env::var_os("SHOKAKU_GATEWAY_LIVE_CLOCK").is_some_and(|v| v == "1");
     let observe_packets = env::var_os("SHOKAKU_PACKET_TRACE").is_some_and(|v| v == "1");
     let frame_log =
-        env::var_os("SHOKAKU_FRAME_LOG").and_then(|path| match frame_log::FrameLog::open(path) {
+        env::var_os("SHOKAKU_FRAME_LOG").and_then(|path| match runtime::frame_log::FrameLog::open(
+            path,
+        ) {
             Ok(log) => Some(Arc::new(log)),
             Err(error) => {
                 eprintln!("frame log open failed: {error}");
@@ -514,9 +514,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     if gamedata.is_none() {
         eprintln!("GameData is unavailable; IDOL_LINK ship rename exclusion is inactive");
     }
-    let router = shokaku::routes::router_with_gm(gm);
+    let router = shokaku::network::routes::router_with_gm(gm);
     let router = if gamedata.is_some() {
-        shokaku::exercise_npc::router(router)
+        shokaku::operations::exercise_npc::router(router)
     } else {
         router
     };
@@ -538,8 +538,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         observe_packets,
         frame_log,
     };
-    let clients = Arc::new(admin_http::Clients::default());
-    let admin = admin_http::Server::start(handlers.clone(), account_id, Arc::clone(&clients))?;
+    let clients = Arc::new(runtime::admin_http::Clients::default());
+    let admin =
+        runtime::admin_http::Server::start(handlers.clone(), account_id, Arc::clone(&clients))?;
     let admin_enabled = admin.is_some();
     let order = admin_enabled.then(|| Arc::clone(&clients.order));
     serve_many_with_pushes(listeners, stop_rx, order, move |peer, writer| {

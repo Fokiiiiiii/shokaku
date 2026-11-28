@@ -1,7 +1,7 @@
 use shokaku::{
-    dorm3d_actions,
+    dorm3d::actions as dorm3d_actions,
+    network::router::{Commander, Ctx, FixedClock},
     proto::Cs28001,
-    router::{Commander, Ctx, FixedClock},
 };
 
 #[test]

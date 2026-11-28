@@ -3,10 +3,12 @@ mod common;
 
 use shokaku::{
     login::{Region, snapshot::Snapshot},
+    network::router::{Commander, Ctx, FixedClock},
     player::state::PlayerState,
     proto::{Cs12022, Cs12034, Cs12040},
-    router::{Commander, Ctx, FixedClock},
-    ship_lock, ship_preference, ship_rename,
+    ship::lock as ship_lock,
+    ship::preference as ship_preference,
+    ship::rename as ship_rename,
 };
 
 #[test]

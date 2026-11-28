@@ -12,7 +12,7 @@ pub(crate) fn project_activity(
     payload: &[u8],
     now: u32,
     region: crate::login::Region,
-    data: &crate::gamedata::GameData,
+    data: &crate::player::gamedata::GameData,
 ) -> Option<Vec<u8>> {
     if data
         .activity_template(ACTIVITY_ID)

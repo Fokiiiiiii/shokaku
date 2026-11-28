@@ -4,9 +4,9 @@ mod common;
 use prost::Message;
 use shokaku::{
     login::{Region, snapshot::Snapshot},
+    network::router::{Ctx, FixedClock},
     player::state::PlayerState,
     proto::{Cs12212, Sc12213, Shipinfo},
-    router::{Ctx, FixedClock},
 };
 
 #[test]
@@ -16,7 +16,7 @@ fn phantom_progress_without_gamedata_uses_research_records() {
     };
     let path = std::path::PathBuf::from(path);
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
-    let known = shokaku::ship_count::known_research_ships(snapshot.payload(63100), None);
+    let known = shokaku::ship::count::known_research_ships(snapshot.payload(63100), None);
     let id = snapshot
         .owned_ship_ids()
         .iter()
@@ -40,7 +40,7 @@ fn phantom_progress_without_gamedata_uses_research_records() {
         gamedata: None,
         clock: &clock,
     };
-    let mut session = shokaku::session::Session::new("127.0.0.1:1".parse().unwrap());
+    let mut session = shokaku::network::session::Session::new("127.0.0.1:1".parse().unwrap());
     session.authenticated = Some(190001);
     let frame = shokaku::protocol::Frame {
         marker: 0,
@@ -51,7 +51,7 @@ fn phantom_progress_without_gamedata_uses_research_records() {
         }
         .encode_to_vec(),
     };
-    let response = shokaku::routes::router()
+    let response = shokaku::network::routes::router()
         .dispatch(&ctx, &session, &frame)
         .unwrap();
     assert!(
@@ -62,23 +62,24 @@ fn phantom_progress_without_gamedata_uses_research_records() {
     );
     state
         .write(Some(190001), |doc| {
-            doc.technology_research = Some(shokaku::technology_start::TechnologyResearchState {
-                blueprint_ship: Some(
-                    Shipinfo {
-                        id,
-                        ..Default::default()
-                    }
-                    .encode_to_vec(),
-                ),
-                ..Default::default()
-            });
+            doc.technology_research =
+                Some(shokaku::fleet::technology_start::TechnologyResearchState {
+                    blueprint_ship: Some(
+                        Shipinfo {
+                            id,
+                            ..Default::default()
+                        }
+                        .encode_to_vec(),
+                    ),
+                    ..Default::default()
+                });
             doc.phantom_victories.insert(id, 42);
             Ok::<_, ()>(())
         })
         .unwrap()
         .ok()
         .unwrap();
-    let response = shokaku::routes::router()
+    let response = shokaku::network::routes::router()
         .dispatch(&ctx, &session, &frame)
         .unwrap();
     let progress = Sc12213::decode(response.payload.as_slice())

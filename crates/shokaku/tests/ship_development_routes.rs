@@ -3,12 +3,12 @@ mod common;
 
 use prost::Message;
 use shokaku::{
-    inventory::{Drop, DropKind, Inventory, Ledger},
+    inventory::ledger::{Drop, DropKind, Inventory, Ledger},
     login::{Region, snapshot::Snapshot},
+    network::router::{Commander, Ctx, FixedClock},
     player::state::PlayerState,
     proto::{Cs12008, Cs12020},
-    router::{Commander, Ctx, FixedClock},
-    ship_development,
+    ship::development as ship_development,
 };
 
 #[test]
@@ -42,7 +42,7 @@ fn quick_finish_and_maintenance_use_client_packet_shapes() {
                 )
                 .unwrap(),
         );
-        doc.ship_builds.push(shokaku::ship_packets::BuildEntry {
+        doc.ship_builds.push(shokaku::ship::packets::BuildEntry {
             finish_time: 3_000_100,
             build_id: 1,
         });

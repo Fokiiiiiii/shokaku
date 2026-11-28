@@ -1,7 +1,7 @@
 use super::roster::Roster;
 use super::snapshot::Snapshot;
 use crate::{
-    inventory,
+    inventory::ledger as inventory,
     player::document::PlayerDocument,
     protocol::{Frame, encode_frame},
 };
@@ -112,7 +112,7 @@ pub fn project_with_grant(
     frame: &Frame,
     doc: &PlayerDocument,
     now: u32,
-    grant: Option<&crate::ship_grant::GrantPlan>,
+    grant: Option<&crate::ship::grant::GrantPlan>,
 ) -> Option<Vec<u8>> {
     project_with_rules(
         snapshot,
@@ -121,7 +121,7 @@ pub fn project_with_grant(
         doc,
         now,
         grant,
-        &crate::player_rename::RenameRules::default(),
+        &crate::player::rename::RenameRules::default(),
     )
 }
 
@@ -131,8 +131,8 @@ pub fn project_with_rules(
     frame: &Frame,
     doc: &PlayerDocument,
     now: u32,
-    grant: Option<&crate::ship_grant::GrantPlan>,
-    rules: &crate::player_rename::RenameRules,
+    grant: Option<&crate::ship::grant::GrantPlan>,
+    rules: &crate::player::rename::RenameRules,
 ) -> Option<Vec<u8>> {
     project_with_data(snapshot, id, frame, doc, now, grant, rules, None)
 }
@@ -144,9 +144,9 @@ pub fn project_with_data(
     frame: &Frame,
     doc: &PlayerDocument,
     now: u32,
-    grant: Option<&crate::ship_grant::GrantPlan>,
-    rules: &crate::player_rename::RenameRules,
-    data: Option<&crate::gamedata::GameData>,
+    grant: Option<&crate::ship::grant::GrantPlan>,
+    rules: &crate::player::rename::RenameRules,
+    data: Option<&crate::player::gamedata::GameData>,
 ) -> Option<Vec<u8>> {
     if snapshot.id != id
         || frame.packet_id != 11001
@@ -176,7 +176,7 @@ pub fn project_with_data(
         None
     };
     let gm_enabled = snapshot.gm_enabled();
-    let gm_ship_frames = crate::gm::ship_frames(doc, &roster)?;
+    let gm_ship_frames = crate::gm::command::ship_frames(doc, &roster)?;
     let saved_ships = saved_ship_records(doc, &roster)?;
     let grant_frames = if let Some(plan) = grant {
         let mut records: Vec<_> = plan
@@ -243,7 +243,7 @@ pub fn project_with_data(
         if original.packet_id == 16200
             && let Some(state) = &doc.month_shop
         {
-            payload = crate::shop_misc::project_month_shop(&payload, state, now, &doc.region)?;
+            payload = crate::shop::misc::project_month_shop(&payload, state, now, &doc.region)?;
         }
         if original.packet_id == 33114 {
             let level = doc
@@ -255,7 +255,7 @@ pub fn project_with_data(
                         .authenticated_profile(id)
                         .map(|profile| profile.level)
                 })?;
-            payload = crate::world_state::login_state(level, doc.world.as_ref()).encode_to_vec();
+            payload = crate::world::state::login_state(level, doc.world.as_ref()).encode_to_vec();
         }
         if original.packet_id == 11200
             && let Some(state) = &doc.activity_permanent
@@ -310,7 +310,7 @@ pub fn project_with_data(
         if original.packet_id == 11200
             && let Some(state) = &doc.gm_event
         {
-            payload = crate::gm_event::project(&payload, state, now, data)?;
+            payload = crate::gm::event::project(&payload, state, now, data)?;
         }
         if original.packet_id == 11200
             && let Some(data) = data
@@ -353,7 +353,7 @@ pub fn project_with_data(
                 })
                 .collect();
             let region = crate::login::Region::parse(&doc.region)?;
-            let day = crate::skill_academy::server_day(now, region);
+            let day = crate::fleet::skill_academy::server_day(now, region);
             packet.daily_finish_buff_cnt = if academy.quick_finish_day == day {
                 academy.quick_finishes
             } else {
@@ -362,7 +362,7 @@ pub fn project_with_data(
             payload = packet.encode_to_vec();
         }
         if original.packet_id == 22300 && doc.commander_manual.is_some() {
-            payload = crate::commander_manual::project(&payload, doc)?;
+            payload = crate::player::commander_manual::project(&payload, doc)?;
         }
         if original.packet_id == 11213
             && let Some(state) = &doc.activity_permanent
@@ -381,7 +381,7 @@ pub fn project_with_data(
         if original.packet_id == 14001
             && let Some(state) = &doc.spweapons
         {
-            payload = crate::spweapon::project_bag(&payload, state)?;
+            payload = crate::equipment::spweapon::project_bag(&payload, state)?;
         }
         if original.packet_id == 11003
             && let Some(level) = doc.mail_storage_level
@@ -425,7 +425,7 @@ pub fn project_with_data(
             payload = message.encode();
         }
         if original.packet_id == 13001 {
-            payload = crate::chapter_packets::project_campaign_extras(payload, doc, now)?;
+            payload = crate::chapter::packets::project_campaign_extras(payload, doc, now)?;
         }
         if original.packet_id == 13002
             && (!doc.commission_cancellations.is_empty()
@@ -433,7 +433,7 @@ pub fn project_with_data(
                 || !doc.commission_finished.is_empty()
                 || !doc.commission_offers.is_empty())
         {
-            payload = crate::commission_start::project(
+            payload = crate::operations::commission_start::project(
                 &payload,
                 &doc.commission_starts,
                 &doc.commission_cancellations,
@@ -442,16 +442,16 @@ pub fn project_with_data(
             )?;
         }
         if original.packet_id == 13002 && !doc.commission_runs.is_empty() {
-            payload = crate::commission_run::project(&payload, &doc.commission_runs)?;
+            payload = crate::operations::commission_run::project(&payload, &doc.commission_runs)?;
         }
         if original.packet_id == 63000
             && let Some(research) = &doc.technology_research
         {
             let mut state = crate::proto::Sc63000::decode(payload.as_slice()).ok()?;
-            state.queue = crate::technology_queue_blueprint::queue_projection(research);
-            state.catchup = crate::technology_queue_blueprint::catchup_projection(research);
+            state.queue = crate::fleet::technology_queue_blueprint::queue_projection(research);
+            state.catchup = crate::fleet::technology_queue_blueprint::catchup_projection(research);
             if !research.offers.is_empty() {
-                state.refresh_list = crate::technology_research::refresh_list(research);
+                state.refresh_list = crate::fleet::technology_research::refresh_list(research);
             }
             payload = state.encode_to_vec();
         }
@@ -521,7 +521,7 @@ pub fn project_with_data(
         if original.packet_id == 12024 && !doc.ship_builds.is_empty() {
             let mut state = crate::proto::Sc12024::decode(payload.as_slice()).ok()?;
             state.worklist_count = 2;
-            state.worklist_list = crate::ship_packets::build_projection(
+            state.worklist_list = crate::ship::packets::build_projection(
                 &doc.ship_builds,
                 &state.worklist_list,
                 &doc.ship_build_updates,
@@ -536,7 +536,7 @@ pub fn project_with_data(
         {
             let mut state = crate::proto::Sc63100::decode(payload.as_slice()).ok()?;
             if let Some(blueprint) =
-                crate::technology_queue_blueprint::blueprint_projection(research)
+                crate::fleet::technology_queue_blueprint::blueprint_projection(research)
             {
                 state.blueprint_list = vec![blueprint];
             }
@@ -554,10 +554,10 @@ pub fn project_with_data(
         if original.packet_id == 50000
             && let Some(state) = &doc.friend_social
         {
-            payload = crate::friend_social::project(&payload, state)?;
+            payload = crate::social::friend_social::project(&payload, state)?;
         }
         if original.packet_id == 50000 && gm_enabled {
-            payload = crate::gm_friend::project(&payload, snapshot.region())?;
+            payload = crate::gm::friend::project(&payload, snapshot.region())?;
         }
         if original.packet_id == 25001
             && let Some(state) = &doc.meowfficer
@@ -566,18 +566,18 @@ pub fn project_with_data(
                 commanders: state
                     .commanders
                     .iter()
-                    .map(|(id, cat)| crate::meowfficer::commander_info(*id, cat))
+                    .map(|(id, cat)| crate::meowfficer::overview::commander_info(*id, cat))
                     .collect(),
                 r#box: state
                     .boxes
                     .iter()
-                    .map(crate::meowfficer::box_info)
+                    .map(crate::meowfficer::overview::box_info)
                     .collect(),
                 usage_count: state.usage_count,
                 presets: state
                     .presets
                     .iter()
-                    .map(crate::meowfficer::preset_info)
+                    .map(crate::meowfficer::overview::preset_info)
                     .collect(),
             };
             payload = prost::Message::encode_to_vec(&message);
@@ -588,7 +588,7 @@ pub fn project_with_data(
             let mut message = WireMessage::parse(&payload)?;
             message.set_varint(
                 3,
-                u64::from(crate::meowfficer_economy::usage(
+                u64::from(crate::meowfficer::economy::usage(
                     &economy.purchase,
                     now,
                     &doc.region,
@@ -606,27 +606,31 @@ pub fn project_with_data(
                 return None;
             }
             let mut state = crate::proto::Sc26120::decode(push.as_slice()).ok()?;
-            if doc
-                .game_room_month
-                .is_some_and(|month| month != crate::game_room_settlement::month(now, &doc.region))
-            {
+            if doc.game_room_month.is_some_and(|month| {
+                month != crate::minigame::game_room_settlement::month(now, &doc.region)
+            }) {
                 state.monthly_ticket = 0;
             }
-            crate::game_room_coin::refresh(&mut state, doc.game_room_coin_week, now, &doc.region);
+            crate::minigame::game_room_coin::refresh(
+                &mut state,
+                doc.game_room_coin_week,
+                now,
+                &doc.region,
+            );
             payload = state.encode_to_vec();
         }
         if original.packet_id == 13201
             && let Some(battle) = &doc.battle_packets
         {
-            payload = crate::battle_packets::project_daily(&payload, battle, now)?;
+            payload = crate::chapter::battle_packets::project_daily(&payload, battle, now)?;
         }
         if original.packet_id == 19001 {
             if let Some(backyard) = &doc.backyard {
-                payload = crate::backyard_ops::project_snapshot(&backyard.snapshot)?;
+                payload = crate::backyard::ops::project_snapshot(&backyard.snapshot)?;
             }
             if let Some(data) = data {
                 let mut dorm = crate::proto::Sc19001::decode(payload.as_slice()).ok()?;
-                crate::backyard_ops::add_starter_furniture(&mut dorm, data);
+                crate::backyard::ops::add_starter_furniture(&mut dorm, data);
                 payload = dorm.encode_to_vec();
             }
         }
@@ -644,13 +648,13 @@ pub fn project_with_data(
             && let Some(rewards) = doc.mini_game_shop.as_ref().map(|shop| &shop.skin_rewards)
             && !rewards.is_empty()
         {
-            payload = crate::mini_game_shop::project_skin_rewards(&payload, rewards)?;
+            payload = crate::minigame::shop::project_skin_rewards(&payload, rewards)?;
         }
         if original.packet_id == 12201
             && let Some(gm) = &doc.gm
             && !gm.skins.is_empty()
         {
-            payload = crate::gm::project_skins(&payload, &gm.skins)?;
+            payload = crate::gm::command::project_skins(&payload, &gm.skins)?;
         }
         if matches!(original.packet_id, 12001 | 12010) {
             payload = ships(&payload, &roster, data)?;
@@ -677,17 +681,17 @@ pub fn project_with_data(
         if original.packet_id == 12101
             && let Some(groups) = &doc.fleet_groups
         {
-            payload = crate::fleet::snapshot_payload(&payload, groups)?;
+            payload = crate::fleet::formation::snapshot_payload(&payload, groups)?;
         }
         if original.packet_id == 28000
             && let Some(dorm3d) = &doc.dorm3d
         {
-            payload = crate::dorm3d::project(&payload, dorm3d)?;
+            payload = crate::dorm3d::overview::project(&payload, dorm3d)?;
         }
         if original.packet_id == 11003
             && let Some(dorm3d) = &doc.dorm3d
         {
-            payload = crate::dorm3d::project_livingarea_cover(&payload, dorm3d)?;
+            payload = crate::dorm3d::overview::project_livingarea_cover(&payload, dorm3d)?;
         }
         if original.packet_id == 11003
             && let Some(social) = &doc.ship_social
@@ -705,7 +709,7 @@ pub fn project_with_data(
         if original.packet_id == 11003
             && let Some(attire) = &doc.attire
         {
-            payload = crate::attire_packets::project(&payload, attire)?;
+            payload = crate::player::attire_packets::project(&payload, attire)?;
         }
         if original.packet_id == 11003
             && let Some(charge) = &doc.charge_state
@@ -722,7 +726,7 @@ pub fn project_with_data(
         if original.packet_id == 20201
             && let Some(progress) = &doc.activity_task_progress
         {
-            payload = crate::activity_task_progress::project(&payload, progress)?;
+            payload = crate::activity::task_progress::project(&payload, progress)?;
         }
         if original.packet_id == 11003
             && let Some(charge) = &doc.charge_state
@@ -730,18 +734,18 @@ pub fn project_with_data(
                 || !charge.combat_ui.is_empty()
                 || !charge.icon_frames.is_empty())
         {
-            payload = crate::charge_packets::project_profile(&payload, charge, now)?;
+            payload = crate::shop::charge::project_profile(&payload, charge, now)?;
         }
         if original.packet_id == 11200
             && let Some(charge) = &doc.charge_state
             && !charge.passes.is_empty()
         {
-            payload = crate::charge_packets::project_passes(&payload, charge, now)?;
+            payload = crate::shop::charge::project_passes(&payload, charge, now)?;
         }
         if original.packet_id == 20101
             && let Some(tasks) = &doc.tasks
         {
-            payload = crate::tasks::project_weekly(
+            payload = crate::activity::tasks::project_weekly(
                 &payload,
                 tasks,
                 now,
@@ -752,7 +756,12 @@ pub fn project_with_data(
             )?;
         }
         if original.packet_id == 20001 {
-            payload = crate::tasks::project_at(&payload, doc.tasks.as_ref(), now, snapshot.region)?;
+            payload = crate::activity::tasks::project_at(
+                &payload,
+                doc.tasks.as_ref(),
+                now,
+                snapshot.region,
+            )?;
         }
         if original.packet_id == 20001
             && let Some(research) = &doc.technology_research
@@ -770,23 +779,23 @@ pub fn project_with_data(
         if original.packet_id == 20001
             && let Some(dorm3d) = &doc.dorm3d
         {
-            payload = crate::dorm3d::project_tasks(&payload, dorm3d)?;
+            payload = crate::dorm3d::overview::project_tasks(&payload, dorm3d)?;
         }
         if original.packet_id == 11003 {
             if let Some(level) = doc.gm.as_ref().and_then(|gm| gm.commander_level) {
-                payload = crate::gm::project_level(&payload, level)?;
+                payload = crate::gm::command::project_level(&payload, level)?;
             }
             if let Some(progress) = &doc.exercise_npc {
-                payload = crate::exercise_npc::project(&payload, progress)?;
+                payload = crate::operations::exercise_npc::project(&payload, progress)?;
             }
             if let Some(progress) = &doc.main_tutorial {
-                payload = crate::main_tutorial::project(&payload, progress)?;
+                payload = crate::player::profile_routes::project(&payload, progress)?;
             }
             if let Some(profile) = &doc.main_profile {
-                payload = crate::main_profile::project(&payload, profile)?;
+                payload = crate::player::profile::project(&payload, profile)?;
             }
             if let Some(guide) = &doc.guide_progress {
-                payload = crate::guide_progress::project(&payload, guide)?;
+                payload = crate::player::guide_progress::project(&payload, guide)?;
             }
             if let Some(id) = doc.oath_ship {
                 let mut wire = WireMessage::parse(&payload)?;
@@ -794,7 +803,7 @@ pub fn project_with_data(
                 payload = wire.encode();
             }
             if let Some(tutorial) = &doc.tutorial {
-                payload = crate::tutorial::project(&payload, tutorial)?;
+                payload = crate::player::tutorial::project(&payload, tutorial)?;
             }
             if let Some(until) = doc.guild_wait_until {
                 let mut message = WireMessage::parse(&payload)?;
@@ -802,7 +811,7 @@ pub fn project_with_data(
                 payload = message.encode();
             }
             if let Some(state) = &doc.appreciation {
-                payload = crate::appreciation::project(&payload, state)?;
+                payload = crate::player::appreciation::project(&payload, state)?;
             }
             if let Some(manga) = &doc.manga {
                 use prost::Message;
@@ -813,7 +822,7 @@ pub fn project_with_data(
                     (40, player.cartoon_collect_mark, &manga.liked),
                 ] {
                     if !changes.is_empty() {
-                        crate::manga::apply_marks(&mut marks, changes);
+                        crate::social::manga::apply_marks(&mut marks, changes);
                         wire.fields.retain(|field| field.tag != tag);
                         wire.fields.extend(marks.into_iter().map(|mark| WireField {
                             tag,
@@ -838,7 +847,7 @@ pub fn project_with_data(
             }
             if let Some(commander) = &doc.commander {
                 if commander.forced_rename_pending == Some(false) {
-                    payload = crate::player_rename::clear_illegal_name_flag(&payload)?;
+                    payload = crate::player::rename::clear_illegal_name_flag(&payload)?;
                 }
                 let mut m = WireMessage::parse(&payload)?;
                 if commander.renamed_at != 0 {
@@ -1037,10 +1046,11 @@ pub fn project_with_data(
         if original.packet_id == 22001
             && let Some(academy) = &doc.academy
         {
-            payload = crate::naval_academy::project_academy(&payload, academy, &doc.region, now)?;
+            payload =
+                crate::fleet::naval_academy::project_academy(&payload, academy, &doc.region, now)?;
         }
         if original.packet_id == 22300 && (doc.handbook.is_some() || data.is_some()) {
-            payload = crate::tactical_lessons::project_handbooks_with_data(
+            payload = crate::fleet::tactical_lessons::project_handbooks_with_data(
                 &payload,
                 doc.handbook.as_ref(),
                 data,
@@ -1086,7 +1096,7 @@ pub(crate) fn equipment(payload: &[u8], doc: &PlayerDocument) -> Option<Vec<u8>>
         payload = equipment.encode_to_vec();
     }
     if let Some(state) = &doc.equipment {
-        payload = crate::equipment_upgrade::project(&payload, state)?;
+        payload = crate::equipment::upgrade::project(&payload, state)?;
     }
     Some(payload)
 }
@@ -1172,10 +1182,10 @@ fn project_ship_details(
     doc: &PlayerDocument,
 ) -> Option<Vec<u8>> {
     if let Some(academy) = &doc.academy {
-        payload = crate::naval_academy::project_ship_updates(&payload, academy)?;
+        payload = crate::fleet::naval_academy::project_ship_updates(&payload, academy)?;
     }
     if let Some(state) = &doc.spweapons {
-        payload = crate::spweapon::project_ships(&payload, packet_id, state)?;
+        payload = crate::equipment::spweapon::project_ships(&payload, packet_id, state)?;
     }
     if !doc.ship_max_level_updates.is_empty() || !doc.meta_ship_repairs.is_empty() {
         let mut message = crate::proto::Sc12001::decode(payload.as_slice()).ok()?;
@@ -1232,7 +1242,7 @@ fn update_ship_counts(output: &mut Vec<u8>, count: usize) -> Option<()> {
 fn ships(
     payload: &[u8],
     roster: &Roster<'_>,
-    data: Option<&crate::gamedata::GameData>,
+    data: Option<&crate::player::gamedata::GameData>,
 ) -> Option<Vec<u8>> {
     let mut message = WireMessage::parse(payload)?;
     message.fields.retain(|field| {
@@ -1280,7 +1290,7 @@ fn ships(
                 }));
         }
         if let Some(view) = roster.ship(id) {
-            crate::ship_equipment_upgrade::project(&mut ship, &view.equipment_upgrades)?;
+            crate::ship::equipment_upgrade::project(&mut ship, &view.equipment_upgrades)?;
             if let Some(slots) = roster.document_ship_equipment(id) {
                 let mut pos = 0;
                 for field in &mut ship.fields {
@@ -1298,7 +1308,7 @@ fn ships(
                 }
             }
             if !view.equipment.is_empty() {
-                crate::ship_equipment_build_quick::project_ship(&mut ship, &view.equipment)?;
+                crate::ship::equipment_build_quick::project_ship(&mut ship, &view.equipment)?;
             }
             if view.intimacy != 0 {
                 ship.set_varint(11, u64::from(view.intimacy));
@@ -1357,7 +1367,7 @@ fn ships(
         }
         let bytes = ship.encode();
         field.value = WireValue::LengthDelimited(match data {
-            Some(data) => crate::skill_academy::project_missing_skills(&bytes, data)?,
+            Some(data) => crate::fleet::skill_academy::project_missing_skills(&bytes, data)?,
             None => bytes,
         });
     }
@@ -1418,7 +1428,7 @@ mod tests {
             ship_rename_info: BTreeMap::new(),
         };
         let doc = PlayerDocument {
-            technology_research: Some(crate::technology_start::TechnologyResearchState {
+            technology_research: Some(crate::fleet::technology_start::TechnologyResearchState {
                 tech_id: 31,
                 refresh_id: 4,
                 finish_time: 21_601,
@@ -1491,7 +1501,7 @@ mod tests {
             }),
             ..Default::default()
         };
-        let rules = crate::player_rename::RenameRules {
+        let rules = crate::player::rename::RenameRules {
             cooldown: 60,
             ..Default::default()
         };
@@ -1580,7 +1590,7 @@ mod tests {
         ] {
             std::fs::write(dir.join(format!("{name}.json")), value).unwrap();
         }
-        let data = crate::gamedata::GameData::load(&dir).unwrap();
+        let data = crate::player::gamedata::GameData::load(&dir).unwrap();
         let initial = crate::proto::Shipinfo {
             id: 1,
             template_id: 10,
@@ -1754,7 +1764,7 @@ mod tests {
     #[test]
     fn login_sync_omits_retired_and_consumed_ships_and_reports_the_remaining_count() {
         use crate::proto::{Sc12001, Shipinfo};
-        use crate::ship_grant::{self, GrantConfig};
+        use crate::ship::grant::{self as ship_grant, GrantConfig};
 
         let ships: Vec<_> = (1..=3)
             .map(|id| Shipinfo {
@@ -1803,7 +1813,7 @@ mod tests {
         ] {
             std::fs::write(dir.join(format!("{name}.json")), value).unwrap();
         }
-        let data = crate::gamedata::GameData::load(&dir).unwrap();
+        let data = crate::player::gamedata::GameData::load(&dir).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
         let mut grant = ship_grant::build(&data, &GrantConfig::default()).unwrap();
         let advanced_ship = ships[0].encode_to_vec();
@@ -1844,8 +1854,8 @@ mod tests {
     #[test]
     fn grant_projection_replaces_ships_and_projects_overrides() {
         use crate::{
-            gamedata::GameData,
-            ship_grant::{self, GrantConfig},
+            player::gamedata::GameData,
+            ship::grant::{self as ship_grant, GrantConfig},
         };
         use shokaku_core::proto::{Sc12010, Sc12201};
         let dir = std::env::temp_dir().join(format!("projection-grant-{}", std::process::id()));
@@ -2107,7 +2117,7 @@ mod tests {
 
     #[test]
     fn projects_inventory_and_commander_with_unknown_fields() {
-        use crate::inventory::{Delta, DropKind, Ledger};
+        use crate::inventory::ledger::{Delta, DropKind, Ledger};
         use crate::player::document::Commander;
         use shokaku_core::proto::{Iteminfo, Resource, Sc11003, Sc15001};
         use std::collections::BTreeMap;

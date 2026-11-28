@@ -122,13 +122,13 @@ mod additional {
     use super::common;
 
     use shokaku::{
-        instagram_data::{self, ChatGroup, ChatState, ChatTopic},
+        login::reflux,
+        login::secondary_password,
         login::{Region, snapshot::Snapshot},
+        network::router::{Commander, Ctx, FixedClock},
         player::state::PlayerState,
         proto::{Cs11603, Cs11605, Cs11607, Cs11609, Cs11712, Cs11751},
-        reflux,
-        router::{Commander, Ctx, FixedClock},
-        secondary_password,
+        social::instagram_data::{self, ChatGroup, ChatState, ChatTopic},
     };
     use std::collections::BTreeMap;
 

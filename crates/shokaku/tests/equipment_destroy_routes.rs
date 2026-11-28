@@ -2,7 +2,7 @@
 mod common;
 use prost::Message;
 use shokaku::{
-    inventory::{DropKind, Inventory},
+    inventory::ledger::{DropKind, Inventory},
     login::{Region, snapshot::Snapshot},
     proto::*,
     protocol::{encode_frame, read_frame},
@@ -76,7 +76,7 @@ fn equipment_destroy_awards_and_rejects_invalid_requests_atomically() {
         effective.balance(DropKind::Item, 17003),
         original.balance(DropKind::Item, 17003) + 4
     );
-    let projected = shokaku::equipment_upgrade::project(
+    let projected = shokaku::equipment::upgrade::project(
         snapshot.payload(14001).unwrap(),
         doc.equipment.as_ref().unwrap(),
     )

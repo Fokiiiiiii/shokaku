@@ -2,12 +2,12 @@
 mod common;
 use prost::Message;
 use shokaku::{
-    gamedata::GameData,
     login::{Region, snapshot::Snapshot},
+    network::router::{Ctx, FixedClock},
+    player::gamedata::GameData,
     player::state::PlayerState,
     proto::{Cs12202, Sc12203, TransformInfo},
-    router::{Ctx, FixedClock},
-    ship_grant::{self, GrantConfig},
+    ship::grant::{self as ship_grant, GrantConfig},
 };
 
 #[test]
@@ -72,9 +72,9 @@ fn default_and_remodel_skins_follow_ship_progress() {
     )
     .unwrap();
     let clock = FixedClock(1_700_000_000);
-    let mut session = shokaku::session::Session::new("127.0.0.1:1".parse().unwrap());
+    let mut session = shokaku::network::session::Session::new("127.0.0.1:1".parse().unwrap());
     session.authenticated = Some(190001);
-    let dispatch = |grant: &shokaku::ship_grant::GrantPlan, skin_id| {
+    let dispatch = |grant: &shokaku::ship::grant::GrantPlan, skin_id| {
         let ctx = Ctx {
             player_state: Some(&state),
             grant: Some(grant),
@@ -93,7 +93,7 @@ fn default_and_remodel_skins_follow_ship_progress() {
             }
             .encode_to_vec(),
         };
-        let reply = shokaku::routes::router()
+        let reply = shokaku::network::routes::router()
             .dispatch(&ctx, &session, &frame)
             .unwrap();
         Sc12203::decode(reply.payload.as_slice()).unwrap().result

@@ -2,11 +2,11 @@
 mod common;
 
 use shokaku::{
-    activity_permanent,
+    activity::permanent as activity_permanent,
     login::{Region, snapshot::Snapshot},
+    network::router::{Commander, Ctx, FixedClock},
     player::state::PlayerState,
     proto::Cs11202,
-    router::{Commander, Ctx, FixedClock},
 };
 
 #[test]

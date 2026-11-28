@@ -3,14 +3,16 @@ mod common;
 
 use prost::Message;
 use shokaku::{
-    challenge_requests, educate_lifecycle, educate_packets,
+    educate::lifecycle as educate_lifecycle,
+    educate::packets as educate_packets,
     login::{Region, snapshot::Snapshot},
+    network::router::{Commander, Ctx, FixedClock},
+    operations::challenge_requests,
     player::state::PlayerState,
     proto::{
         ChildAttr, ChildInfo, ChildProgress, ChildShopGoods, ChildTask, Cs27000, Cs27019, Cs27031,
         Cs27033, Cs27035, Cs27037, Cs27039, Cs27041, Cs27043, Cs27045,
     },
-    router::{Commander, Ctx, FixedClock},
 };
 
 #[test]

@@ -1,10 +1,10 @@
 use prost::Message;
 use shokaku::{
     login::{Region, snapshot::Snapshot},
+    network::router::{Ctx, FixedClock},
+    network::session::Session,
     proto::{Cs11800, Sc11801},
     protocol::Frame,
-    router::{Ctx, FixedClock},
-    session::Session,
 };
 
 #[test]
@@ -27,7 +27,7 @@ fn stateless_ship_count_matches_login_snapshot() {
         packet_index: 42,
         payload: Cs11800 { r#type: 0 }.encode_to_vec(),
     };
-    let router = shokaku::routes::router();
+    let router = shokaku::network::routes::router();
     assert_eq!(
         router.dispatch(&ctx, &session, &frame).unwrap().payload,
         Vec::<u8>::new()

@@ -2,13 +2,13 @@
 mod common;
 use prost::Message;
 use shokaku::{
-    gamedata::GameData,
-    inventory::{DropKind, Inventory},
+    inventory::ledger::{DropKind, Inventory},
     login::{Region, snapshot::Snapshot},
+    network::router::{Commander, Ctx, SystemClock},
+    player::gamedata::GameData,
     player::state::PlayerState,
     proto::{Cs15002, Cs15006, Cs15008, Cs15010, Cs15012, Iteminfo, Sc15001},
     protocol::encode_frame,
-    router::{Commander, Ctx, SystemClock},
 };
 use std::fs;
 
@@ -81,13 +81,17 @@ fn item_compose_sell_ring_exchange_and_blueprint_exchange_work() {
         clock: &clock,
     };
     assert_eq!(
-        shokaku::item_operations::compose(&ctx, Commander(190001), Cs15006 { id: 5001, num: 2 })
-            .unwrap()
-            .result,
+        shokaku::inventory::item_operations::compose(
+            &ctx,
+            Commander(190001),
+            Cs15006 { id: 5001, num: 2 }
+        )
+        .unwrap()
+        .result,
         0
     );
     assert_eq!(
-        shokaku::item_operations::sell(
+        shokaku::inventory::item_operations::sell(
             &ctx,
             Commander(190001),
             Cs15008 {
@@ -99,12 +103,16 @@ fn item_compose_sell_ring_exchange_and_blueprint_exchange_work() {
         0
     );
     assert_eq!(
-        shokaku::item_operations::exchange_ring(&ctx, Commander(190001), Cs15010 { id: 0 })
-            .unwrap()
-            .result,
+        shokaku::inventory::item_operations::exchange_ring(
+            &ctx,
+            Commander(190001),
+            Cs15010 { id: 0 }
+        )
+        .unwrap()
+        .result,
         0
     );
-    let response = shokaku::item_operations::quick_exchange_blueprint(
+    let response = shokaku::inventory::item_operations::quick_exchange_blueprint(
         &ctx,
         Commander(190001),
         Cs15012 {

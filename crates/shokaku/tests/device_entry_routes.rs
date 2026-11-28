@@ -34,7 +34,7 @@ fn exercise_season_is_announced_in_login_activities() {
     let mut exercises = activities.activity_list.iter().filter(|row| row.id == 7);
     let exercise = exercises.next().unwrap();
     assert!(exercises.next().is_none());
-    let now = shokaku::router::Clock::unix_seconds(&shokaku::router::SystemClock);
+    let now = shokaku::network::router::Clock::unix_seconds(&shokaku::network::router::SystemClock);
     let start = exercise.data1.unwrap();
     assert!(start <= now && now <= exercise.stop_time);
     assert_eq!(exercise.stop_time - start, 14 * 86_400 - 1);
@@ -75,13 +75,13 @@ fn initial_island_entry_lists_the_commander_as_a_player() {
 #[test]
 fn daily_s_rank_grants_rewards_records_attempt_and_completes_challenge_task() {
     use shokaku::{
-        gamedata::GameData,
+        network::router::{Ctx, FixedClock},
+        network::routes,
+        network::session::Session,
+        player::gamedata::GameData,
         player::state::PlayerState,
         proto::{Cs40003, Sc20003, Sc40004},
         protocol::Frame,
-        router::{Ctx, FixedClock},
-        routes,
-        session::Session,
     };
     let (Some(path), Some(data)) = (
         std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE"),

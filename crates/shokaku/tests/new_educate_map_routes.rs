@@ -4,9 +4,9 @@ mod common;
 use prost::Message;
 use shokaku::{
     login::Region,
+    network::router::{Commander, Ctx, FixedClock},
     player::{commander_lookup::AuthenticatedProfile, state::PlayerState},
     proto,
-    router::{Commander, Ctx, FixedClock},
 };
 
 struct TempDir(std::path::PathBuf);
@@ -62,7 +62,7 @@ fn new_educate_map_actions_update_persisted_state() {
     };
     let commander = Commander(77);
     assert_eq!(
-        shokaku::new_educate::request(&ctx, commander, proto::Cs29001 { id: 1 })
+        shokaku::educate::new_lifecycle::request(&ctx, commander, proto::Cs29001 { id: 1 })
             .unwrap()
             .result,
         0
@@ -101,7 +101,7 @@ fn new_educate_map_actions_update_persisted_state() {
         Some(Ok(()))
     ));
 
-    let event = shokaku::new_educate_packets::map_event(
+    let event = shokaku::educate::new_packets::map_event(
         &ctx,
         commander,
         proto::Cs29064 { id: 1, event: 4101 },
@@ -129,7 +129,7 @@ fn new_educate_map_actions_update_persisted_state() {
         Some(Ok(()))
     ));
     assert_eq!(
-        shokaku::new_educate_packets::shopping(
+        shokaku::educate::new_packets::shopping(
             &ctx,
             commander,
             proto::Cs29066 {
@@ -161,7 +161,7 @@ fn new_educate_map_actions_update_persisted_state() {
         Some(Ok(()))
     ));
     assert_eq!(
-        shokaku::new_educate_packets::map_ship(
+        shokaku::educate::new_packets::map_ship(
             &ctx,
             commander,
             proto::Cs29068 {
@@ -192,7 +192,7 @@ fn new_educate_map_actions_update_persisted_state() {
         Some(Ok(()))
     ));
     assert_eq!(
-        shokaku::new_educate_packets::upgrade_normal(
+        shokaku::educate::new_packets::upgrade_normal(
             &ctx,
             commander,
             proto::Cs29070 { id: 1, work_id: 1 },

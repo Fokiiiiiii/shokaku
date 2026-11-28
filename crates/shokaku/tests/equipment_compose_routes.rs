@@ -2,7 +2,7 @@
 mod common;
 use prost::Message;
 use shokaku::{
-    inventory::{DropKind, Inventory},
+    inventory::ledger::{DropKind, Inventory},
     login::{Region, snapshot::Snapshot},
     proto::*,
     protocol::{encode_frame, read_frame},

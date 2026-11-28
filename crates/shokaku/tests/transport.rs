@@ -1,5 +1,5 @@
+use shokaku::network::transport::{parse_listen_addresses, serve, serve_many};
 use shokaku::protocol::{encode_frame, read_frame};
-use shokaku::transport::{parse_listen_addresses, serve, serve_many};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc;

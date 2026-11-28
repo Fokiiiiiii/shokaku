@@ -56,7 +56,7 @@ impl PlayerState {
         profile: AuthenticatedProfile,
         owned_ship_ids: &BTreeSet<u32>,
         snapshot_fleet_groups: Option<&[Vec<u8>]>,
-        _ship_rename_info: &BTreeMap<u32, crate::ship_rename::ShipRenameInfo>,
+        _ship_rename_info: &BTreeMap<u32, crate::ship::rename::ShipRenameInfo>,
     ) -> io::Result<Self> {
         let path = path.as_ref();
         let mut lock_path = path.as_os_str().to_os_string();
@@ -128,7 +128,7 @@ impl PlayerState {
                 .city_rebuild
                 .as_ref()
                 .is_some_and(|state| !state.valid())
-            || document.cheater_marks.len() > crate::cheater_mark::MAX_MARKS
+            || document.cheater_marks.len() > crate::player::cheater_mark::MAX_MARKS
             || document.cheater_marks.iter().any(|mark| mark.reason > 100)
         {
             return Err(invalid());
@@ -232,7 +232,7 @@ impl PlayerState {
             || document
                 .phantom_victories
                 .iter()
-                .any(|(&id, &count)| id == 0 || count > crate::ship_phantom::VICTORY_TARGET)
+                .any(|(&id, &count)| id == 0 || count > crate::ship::phantom::VICTORY_TARGET)
         {
             return Err(invalid());
         }
@@ -325,21 +325,21 @@ impl PlayerState {
         if document
             .activity_extra
             .as_ref()
-            .is_some_and(|state| !crate::activity_extra_packets::valid_state(state))
+            .is_some_and(|state| !crate::activity::extra_packets::valid_state(state))
         {
             return Err(invalid());
         }
-        if !crate::ship_equipment_upgrade::valid(&document.ship_equipment_upgrades) {
+        if !crate::ship::equipment_upgrade::valid(&document.ship_equipment_upgrades) {
             return Err(invalid());
         }
-        if !crate::ship_packets::valid_state(
+        if !crate::ship::packets::valid_state(
             &document.ship_equipment,
             &document.retired_ships,
             &document.ship_builds,
         ) {
             return Err(invalid());
         }
-        if !crate::ship_development::valid_state(&document.ship_development)
+        if !crate::ship::development::valid_state(&document.ship_development)
             || document.ship_max_level_updates.len() > 65_536
             || document
                 .ship_max_level_updates
@@ -449,7 +449,7 @@ impl PlayerState {
             .fleet_technology_attr_additions
             .as_ref()
             .is_some_and(|values| {
-                !crate::fleet_technology::FleetTechnologyAttrAddition::valid_list(values)
+                !crate::fleet::technology::FleetTechnologyAttrAddition::valid_list(values)
             })
         {
             return Err(invalid());
@@ -620,7 +620,7 @@ impl PlayerState {
         if document
             .educate
             .as_ref()
-            .is_some_and(|data| !crate::challenge_requests::valid_educate_state(data))
+            .is_some_and(|data| !crate::operations::challenge_requests::valid_educate_state(data))
         {
             return Err(invalid());
         }
@@ -634,7 +634,7 @@ impl PlayerState {
         if document
             .appreciation_version
             .as_ref()
-            .is_some_and(|v| !crate::appreciation_version::valid(v))
+            .is_some_and(|v| !crate::player::appreciation_version::valid(v))
         {
             return Err(invalid());
         }
@@ -678,7 +678,7 @@ impl PlayerState {
         if document
             .coloring
             .as_ref()
-            .is_some_and(|state| !crate::coloring_packets::valid(state))
+            .is_some_and(|state| !crate::activity::coloring_packets::valid(state))
         {
             return Err(invalid());
         }
@@ -747,7 +747,7 @@ impl PlayerState {
         if !crate::player::commission_started::valid(&document.commission_starts) {
             return Err(invalid());
         }
-        if !crate::chapter_auto_run::valid(document.chapter_auto_run.as_ref())
+        if !crate::chapter::auto_run::valid(document.chapter_auto_run.as_ref())
             || document.commission_finished.len() > 4096
             || document.commission_finished.contains(&0)
             || document.commission_offers.len() > 256
@@ -785,7 +785,7 @@ impl PlayerState {
                         entry.id == 0
                             || entry.context.trim().is_empty()
                             || entry.context.chars().count()
-                                > crate::ship_collection::MAX_COMMENT_CHARS
+                                > crate::ship::collection::MAX_COMMENT_CHARS
                     })
             })
             || document
@@ -795,7 +795,7 @@ impl PlayerState {
             || document
                 .mini_games
                 .as_ref()
-                .is_some_and(|state| !crate::mini_game::valid_state(state))
+                .is_some_and(|state| !crate::minigame::arcade::valid_state(state))
             || document.account_id != profile.account_id
             || document.commander_id != profile.commander_id
             || document
@@ -805,12 +805,12 @@ impl PlayerState {
             || document
                 .meowfficer
                 .as_ref()
-                .is_some_and(|state| !crate::meowfficer::validate(state))
+                .is_some_and(|state| !crate::meowfficer::overview::validate(state))
             || document
                 .dorm3d
                 .as_ref()
-                .is_some_and(|state| !crate::dorm3d::valid_state(state))
-            || !crate::dorm3d_events::valid_state(&document.dorm3d_events)
+                .is_some_and(|state| !crate::dorm3d::overview::valid_state(state))
+            || !crate::dorm3d::events::valid_state(&document.dorm3d_events)
         {
             return Err(invalid());
         }
@@ -969,7 +969,9 @@ impl PlayerState {
                     )
                 });
                 if let Some(guild) = created {
-                    let now = crate::router::Clock::unix_seconds(&crate::router::SystemClock);
+                    let now = crate::network::router::Clock::unix_seconds(
+                        &crate::network::router::SystemClock,
+                    );
                     return guild::handle_created(frame, &guild, weekly.as_ref(), now);
                 }
                 let membership = match membership {
@@ -997,7 +999,7 @@ impl PlayerState {
         frame: &Frame,
         authenticated: Option<u32>,
         snapshot: Option<&crate::login::snapshot::Snapshot>,
-        grant: Option<&crate::ship_grant::GrantPlan>,
+        grant: Option<&crate::ship::grant::GrantPlan>,
     ) -> Option<Vec<u8>> {
         if authenticated != Some(self.account_id) {
             return None;
@@ -1028,8 +1030,8 @@ impl PlayerState {
                 .is_ok()
         };
         match frame.packet_id {
-            12102 => crate::fleet::update(frame, &groups, &owned, persist),
-            12104 => crate::fleet::rename(frame, &groups, persist),
+            12102 => crate::fleet::formation::update(frame, &groups, &owned, persist),
+            12104 => crate::fleet::formation::rename(frame, &groups, persist),
             _ => None,
         }
     }
@@ -1168,7 +1170,7 @@ mod tests {
                 None,
             )
             .unwrap();
-        assert!(crate::fleet::successful(
+        assert!(crate::fleet::formation::successful(
             &read_frame(&mut response.as_slice()).unwrap().unwrap()
         ));
         let rename = Frame {
@@ -1180,7 +1182,7 @@ mod tests {
         let response = state
             .respond_fleet_with_created_snapshot(&rename, Some(190001), Some(&snapshot), None)
             .unwrap();
-        assert!(crate::fleet::successful(
+        assert!(crate::fleet::formation::successful(
             &read_frame(&mut response.as_slice()).unwrap().unwrap()
         ));
         let response = state
@@ -1191,7 +1193,7 @@ mod tests {
                 None,
             )
             .unwrap();
-        assert!(!crate::fleet::successful(
+        assert!(!crate::fleet::formation::successful(
             &read_frame(&mut response.as_slice()).unwrap().unwrap()
         ));
         let mut built = ships[0].clone();
@@ -1214,7 +1216,7 @@ mod tests {
                 None,
             )
             .unwrap();
-        assert!(crate::fleet::successful(
+        assert!(crate::fleet::formation::successful(
             &read_frame(&mut response.as_slice()).unwrap().unwrap()
         ));
         drop(state);
@@ -1572,7 +1574,7 @@ mod tests {
         std::fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
         let owned = owned();
         fn lock_test(state: &PlayerState, frame: &Frame, owned: &BTreeSet<u32>) -> Option<Frame> {
-            crate::ship_lock::handle(frame, owned, |ids, locked| {
+            crate::ship::lock::handle(frame, owned, |ids, locked| {
                 state
                     .write(Some(190001), |doc| {
                         for id in ids {

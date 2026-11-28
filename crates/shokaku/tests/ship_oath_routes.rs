@@ -2,14 +2,14 @@
 mod common;
 use prost::Message;
 use shokaku::{
-    gamedata::GameData,
-    inventory::{Delta, DropKind},
+    inventory::ledger::{Delta, DropKind},
     login::{Region, roster::Roster, snapshot::Snapshot},
+    network::router::{Commander, Ctx, FixedClock},
+    player::gamedata::GameData,
     player::state::PlayerState,
     proto::Cs12032,
-    router::{Commander, Ctx, FixedClock},
-    ship_grant::{self, GrantConfig},
-    ship_oath,
+    ship::grant::{self as ship_grant, GrantConfig},
+    ship::oath as ship_oath,
 };
 use std::fs;
 
@@ -82,7 +82,7 @@ fn oath_phantom_and_shared_skin_ownership_survive_reload() {
                     skin_shadow: 0,
                 },
             );
-            doc.backyard = Some(shokaku::backyard_ops::BackyardState {
+            doc.backyard = Some(shokaku::backyard::ops::BackyardState {
                 ship_intimacy: [(id, 10000)].into(),
                 ..Default::default()
             });
@@ -107,7 +107,7 @@ fn oath_phantom_and_shared_skin_ownership_survive_reload() {
         gamedata: Some(&data),
         clock: &clock,
     };
-    let mut session = shokaku::session::Session::new("127.0.0.1:1".parse().unwrap());
+    let mut session = shokaku::network::session::Session::new("127.0.0.1:1".parse().unwrap());
     session.authenticated = Some(190001);
     let frame = shokaku::protocol::Frame {
         marker: 0,
@@ -118,7 +118,7 @@ fn oath_phantom_and_shared_skin_ownership_survive_reload() {
         }
         .encode_to_vec(),
     };
-    let response = shokaku::routes::router()
+    let response = shokaku::network::routes::router()
         .dispatch(&ctx, &session, &frame)
         .unwrap();
     let response = shokaku::proto::Sc12213::decode(response.payload.as_slice()).unwrap();
@@ -137,7 +137,7 @@ fn oath_phantom_and_shared_skin_ownership_survive_reload() {
         }
         .encode_to_vec(),
     };
-    let response = shokaku::routes::router()
+    let response = shokaku::network::routes::router()
         .dispatch(&ctx, &session, &shared_skin)
         .unwrap();
     assert_eq!(
@@ -152,7 +152,7 @@ fn oath_phantom_and_shared_skin_ownership_survive_reload() {
         grant: Some(&owned_grant),
         ..ctx
     };
-    let response = shokaku::routes::router()
+    let response = shokaku::network::routes::router()
         .dispatch(&ctx, &session, &shared_skin)
         .unwrap();
     assert_eq!(
@@ -166,7 +166,7 @@ fn oath_phantom_and_shared_skin_ownership_survive_reload() {
         clock: &expired_clock,
         ..ctx
     };
-    let response = shokaku::routes::router()
+    let response = shokaku::network::routes::router()
         .dispatch(&expired_ctx, &session, &shared_skin)
         .unwrap();
     assert_eq!(
@@ -178,7 +178,7 @@ fn oath_phantom_and_shared_skin_ownership_survive_reload() {
     let reply = ship_oath::route(&ctx, Commander(190001), Cs12032 { ship_id: id }).unwrap();
     assert_eq!((reply.result, reply.time), (0, 1700000000));
     for shadow in [1, 2, 4] {
-        let response = shokaku::ship_phantom::route(
+        let response = shokaku::ship::phantom::route(
             &ctx,
             Commander(190001),
             shokaku::proto::Cs12210 {
@@ -194,11 +194,12 @@ fn oath_phantom_and_shared_skin_ownership_survive_reload() {
     state
         .write(Some(190001), |doc| {
             doc.ship_shadows.get_mut(&id).unwrap().remove(&2);
-            doc.technology_research = Some(shokaku::technology_start::TechnologyResearchState {
-                blueprint_ship: Some(undeveloped_grant.ships[0].encode_to_vec()),
-                blueprint_level: 30,
-                ..Default::default()
-            });
+            doc.technology_research =
+                Some(shokaku::fleet::technology_start::TechnologyResearchState {
+                    blueprint_ship: Some(undeveloped_grant.ships[0].encode_to_vec()),
+                    blueprint_level: 30,
+                    ..Default::default()
+                });
             Ok::<_, ()>(())
         })
         .unwrap()
@@ -209,7 +210,7 @@ fn oath_phantom_and_shared_skin_ownership_survive_reload() {
         ..ctx
     };
     assert_eq!(
-        shokaku::ship_phantom::route(
+        shokaku::ship::phantom::route(
             &updated_ctx,
             Commander(190001),
             shokaku::proto::Cs12210 {
@@ -233,7 +234,7 @@ fn oath_phantom_and_shared_skin_ownership_survive_reload() {
             }
             .encode_to_vec(),
         };
-        let response = shokaku::routes::router()
+        let response = shokaku::network::routes::router()
             .dispatch(&ctx, &session, &frame)
             .unwrap();
         assert_eq!(
@@ -372,7 +373,7 @@ fn phantom_victories_progress_and_unlock_survive_reload() {
         clock: &clock,
     };
     let finish = |score| {
-        shokaku::battle_packets::battle_finish(
+        shokaku::chapter::battle_packets::battle_finish(
             &ctx,
             Commander(190001),
             shokaku::proto::Cs40003 {
@@ -390,7 +391,7 @@ fn phantom_victories_progress_and_unlock_survive_reload() {
     for _ in 0..200 {
         finish(2);
     }
-    let mut session = shokaku::session::Session::new("127.0.0.1:1".parse().unwrap());
+    let mut session = shokaku::network::session::Session::new("127.0.0.1:1".parse().unwrap());
     session.authenticated = Some(190001);
     let frame = shokaku::protocol::Frame {
         marker: 0,
@@ -401,7 +402,7 @@ fn phantom_victories_progress_and_unlock_survive_reload() {
         }
         .encode_to_vec(),
     };
-    let response = shokaku::routes::router()
+    let response = shokaku::network::routes::router()
         .dispatch(&ctx, &session, &frame)
         .unwrap();
     assert_eq!(
@@ -414,7 +415,7 @@ fn phantom_victories_progress_and_unlock_survive_reload() {
         }]
     );
     assert_eq!(
-        shokaku::ship_phantom::route(
+        shokaku::ship::phantom::route(
             &ctx,
             Commander(190001),
             shokaku::proto::Cs12210 {

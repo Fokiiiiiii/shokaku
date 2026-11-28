@@ -1,0 +1,14 @@
+pub mod chat;
+pub mod chat_room;
+pub mod extra_packets;
+pub mod friend_social;
+pub mod friend_social_extra;
+pub mod instagram_actions;
+pub mod instagram_data;
+pub(crate) mod instagram_posts;
+pub mod instagram_preferences;
+pub mod instagram_skin;
+pub mod instagram_unlock;
+pub mod manga;
+pub(crate) mod routes;
+pub mod survey_packets;

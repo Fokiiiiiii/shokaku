@@ -17,8 +17,8 @@ fn version_check_configuration_requires_a_usable_gateway_and_store() {
     settings.gateway_address = "0.0.0.0:8123".parse().unwrap();
     assert!(!settings.is_valid());
 }
+use shokaku::network::transport::serve;
 use shokaku::protocol::{encode_frame, read_frame};
-use shokaku::transport::serve;
 use std::io::Write;
 use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc;

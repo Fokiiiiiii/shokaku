@@ -2,7 +2,9 @@ use prost::Message;
 use shokaku::{
     proto::{Cs12022, Cs12034, Cs12040, Sc12023, Sc12035, Sc12041},
     protocol::Frame,
-    ship_lock, ship_preference, ship_rename,
+    ship::lock as ship_lock,
+    ship::preference as ship_preference,
+    ship::rename as ship_rename,
 };
 use std::collections::{BTreeMap, BTreeSet};
 

@@ -1,4 +1,4 @@
-use shokaku::heartbeat::dispatch;
+use shokaku::network::heartbeat::dispatch;
 use shokaku::protocol::Frame;
 
 #[test]

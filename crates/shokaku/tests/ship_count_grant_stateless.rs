@@ -1,12 +1,12 @@
 use prost::Message;
 use shokaku::{
-    gamedata::GameData,
     login::{Region, snapshot::Snapshot},
+    network::router::{Ctx, FixedClock},
+    network::session::Session,
+    player::gamedata::GameData,
     proto::{Cs11800, Sc11801},
     protocol::Frame,
-    router::{Ctx, FixedClock},
-    session::Session,
-    ship_grant::{self, GrantConfig},
+    ship::grant::{self as ship_grant, GrantConfig},
 };
 use std::fs;
 
@@ -63,7 +63,7 @@ fn stateless_ship_count_uses_granted_roster() {
         packet_index: 42,
         payload: Cs11800 { r#type: 0 }.encode_to_vec(),
     };
-    let reply = shokaku::routes::router()
+    let reply = shokaku::network::routes::router()
         .dispatch(&ctx, &session, &frame)
         .unwrap();
     assert_eq!(

@@ -3,12 +3,14 @@ mod common;
 
 use prost::Message;
 use shokaku::{
-    challenge_requests, educate_packets, educate_queries,
-    inventory::{Delta, DropKind, Ledger},
+    educate::packets as educate_packets,
+    educate::queries as educate_queries,
+    inventory::ledger::{Delta, DropKind, Ledger},
     login::{Region, snapshot::Snapshot},
+    network::router::{Commander, Ctx, FixedClock},
+    operations::challenge_requests,
     player::state::PlayerState,
     proto::{ChildInfo, ChildPolaroid, Cs27000, Cs27010, Cs27047, Cs27049},
-    router::{Commander, Ctx, FixedClock},
 };
 
 #[test]

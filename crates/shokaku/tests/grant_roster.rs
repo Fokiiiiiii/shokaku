@@ -1,17 +1,17 @@
 use prost::Message;
 use shokaku::{
-    gamedata::GameData,
     login::{Region, roster::Roster, snapshot::Snapshot},
+    network::router::{Commander, Ctx, FixedClock},
+    network::session::Session,
+    player::gamedata::GameData,
     player::{
         document::{PlayerDocument, ShipProgress, ShipSkin},
         state::PlayerState,
     },
     proto::{Cs11800, Cs12034, Cs12202, Sc11801, Sc12203},
     protocol::Frame,
-    router::{Commander, Ctx, FixedClock},
-    session::Session,
-    ship_grant::{self, GrantConfig},
-    ship_rename,
+    ship::grant::{self as ship_grant, GrantConfig},
+    ship::rename as ship_rename,
 };
 use std::{collections::BTreeSet, fs};
 
@@ -142,7 +142,7 @@ fn grant_roster_and_routes() {
         peer: "127.0.0.1:1".parse().unwrap(),
         authenticated: Some(190001),
     };
-    let router = shokaku::routes::router();
+    let router = shokaku::network::routes::router();
     let dispatch = |packet_id, payload| {
         router
             .dispatch(

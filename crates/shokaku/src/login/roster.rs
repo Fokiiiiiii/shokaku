@@ -1,6 +1,6 @@
 use super::snapshot::Snapshot;
 use crate::player::document::PlayerDocument;
-use crate::ship_grant::GrantPlan;
+use crate::ship::grant::GrantPlan;
 use prost::Message;
 use shokaku_core::proto::Sc12201;
 use shokaku_core::wire::WireMessage;
@@ -8,7 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub struct ShipView {
     pub equipment_upgrades: std::collections::BTreeMap<u32, u32>,
-    pub equipment: std::collections::BTreeMap<u32, crate::ship_equipment_build_quick::EquippedItem>,
+    pub equipment:
+        std::collections::BTreeMap<u32, crate::ship::equipment_build_quick::EquippedItem>,
     pub id: u32,
     pub template_id: u32,
     pub intimacy: u32,

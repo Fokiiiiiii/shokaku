@@ -2,11 +2,11 @@
 mod common;
 use prost::Message;
 use shokaku::{
-    attire_packets::{Request as AttireRequest, Response as AttireResponse},
-    cheater_mark::{Request as MarkRequest, Response as MarkResponse},
     login::{Region, snapshot::Snapshot},
+    network::tracking_packets::Cs10993,
+    player::attire_packets::{Request as AttireRequest, Response as AttireResponse},
+    player::cheater_mark::{Request as MarkRequest, Response as MarkResponse},
     protocol::read_frame,
-    tracking_packets::Cs10993,
 };
 
 #[test]
@@ -29,7 +29,7 @@ fn tracking_mark_and_attire_routes_work() {
     common::login(&mut auth);
     common::rejection_or_silence(&mut auth, 10993, &tracking);
 
-    let ur_tracking = shokaku::ur_exchange_tracking::Request {
+    let ur_tracking = shokaku::ship::ur_exchange_tracking::Request {
         track_typ: 1,
         ship_tid: 19901,
         from: 2,

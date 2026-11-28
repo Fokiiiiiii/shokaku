@@ -3,14 +3,14 @@ mod common;
 
 use prost::Message;
 use shokaku::{
-    admin::{self, Action, Stock},
-    gamedata::GameData,
+    gm::admin::{self, Action, Stock},
     login::{Region, projection, snapshot::Snapshot},
+    network::router::{Commander, Ctx, FixedClock},
+    player::gamedata::GameData,
     player::state::PlayerState,
     proto::{Cs12027, Cs12029, Cs12036, Cs12038, Cs22011, ItemInfo, Sc14001},
     protocol::{Frame, read_frame},
-    router::{Commander, Ctx, FixedClock},
-    ship_dockyard,
+    ship::dockyard as ship_dockyard,
 };
 use std::fs;
 
@@ -72,8 +72,8 @@ fn dockyard_changes_survive_reload_and_skin_removal() {
                 doc.inventory
                     .get_or_insert_with(Default::default)
                     .deltas
-                    .push(shokaku::inventory::Delta {
-                        kind: shokaku::inventory::DropKind::Item,
+                    .push(shokaku::inventory::ledger::Delta {
+                        kind: shokaku::inventory::ledger::DropKind::Item,
                         id: 16501,
                         amount: 1,
                     });
@@ -207,7 +207,7 @@ fn dockyard_changes_survive_reload_and_skin_removal() {
     assert_eq!(add.response.result, 0);
 
     assert_eq!(
-        shokaku::naval_academy::use_ship_exp_books(
+        shokaku::fleet::naval_academy::use_ship_exp_books(
             &ctx,
             commander,
             Cs22011 {

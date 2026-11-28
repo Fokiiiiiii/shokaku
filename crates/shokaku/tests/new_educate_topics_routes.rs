@@ -4,9 +4,9 @@ mod common;
 use prost::Message;
 use shokaku::{
     login::Region,
+    network::router::{Commander, Ctx, FixedClock},
     player::{commander_lookup::AuthenticatedProfile, state::PlayerState},
     proto,
-    router::{Commander, Ctx, FixedClock},
 };
 
 struct TempDir(std::path::PathBuf);
@@ -57,18 +57,19 @@ fn new_educate_topics_are_offered_selected_and_persisted() {
         clock: &clock,
     };
     let commander = Commander(77);
-    shokaku::new_educate::request(&ctx, commander, proto::Cs29001 { id: 1 }).unwrap();
+    shokaku::educate::new_lifecycle::request(&ctx, commander, proto::Cs29001 { id: 1 }).unwrap();
     let offer =
-        shokaku::new_educate::get_topics(&ctx, commander, proto::Cs29015 { id: 1 }).unwrap();
+        shokaku::educate::new_lifecycle::get_topics(&ctx, commander, proto::Cs29015 { id: 1 })
+            .unwrap();
     assert_eq!(offer.result, 0);
     assert_eq!(offer.chats.len(), 1);
     assert_eq!(
-        shokaku::new_educate::get_topics(&ctx, commander, proto::Cs29015 { id: 1 })
+        shokaku::educate::new_lifecycle::get_topics(&ctx, commander, proto::Cs29015 { id: 1 })
             .unwrap()
             .chats,
         offer.chats
     );
-    let choice = shokaku::new_educate_choices::select_topic(
+    let choice = shokaku::educate::new_choices::select_topic(
         &ctx,
         commander,
         proto::Cs29017 {

@@ -235,7 +235,7 @@ fn binary_serves_commander_home_boxes_and_login_state() {
 #[test]
 fn quick_finish_route_consumes_tools_and_refreshes_boxes() {
     use shokaku::{
-        inventory::{DropKind, Inventory},
+        inventory::ledger::{DropKind, Inventory},
         proto::{Cs25037, Sc25038},
     };
     let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {

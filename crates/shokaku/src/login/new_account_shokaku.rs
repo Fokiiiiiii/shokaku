@@ -1,6 +1,6 @@
 use crate::{
-    gamedata::GameData,
-    ship_grant::{self, GrantConfig, Maximum, ShipMode, SkinMode},
+    player::gamedata::GameData,
+    ship::grant::{self as ship_grant, GrantConfig, Maximum, ShipMode, SkinMode},
 };
 use shokaku_core::proto::{EquipskinInfo, Shipinfo, Shipskill, Spweaponinfo, StrengthInfo};
 

@@ -2,7 +2,7 @@
 mod common;
 use prost::Message;
 use shokaku::{
-    inventory::{DropKind, Inventory},
+    inventory::ledger::{DropKind, Inventory},
     login::{Region, snapshot::Snapshot},
     proto::*,
     protocol::{encode_frame, read_frame},
@@ -83,7 +83,7 @@ fn equipment_revert_restores_gear_and_costs_atomically() {
         effective.balance(DropKind::Resource, 1),
         original.balance(DropKind::Resource, 1) + 240
     );
-    let projected = shokaku::equipment_upgrade::project(
+    let projected = shokaku::equipment::upgrade::project(
         snapshot.payload(14001).unwrap(),
         doc.equipment.as_ref().unwrap(),
     )

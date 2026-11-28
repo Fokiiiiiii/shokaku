@@ -3,14 +3,14 @@ mod common;
 
 use prost::Message;
 use shokaku::{
-    gamedata::GameData,
     login::{Region, snapshot::Snapshot},
+    network::router::{Clock, Ctx, FixedClock, Router, SystemClock},
+    network::routes,
+    network::session::Session,
+    player::gamedata::GameData,
     player::state::PlayerState,
     proto::*,
     protocol::Frame,
-    router::{Clock, Ctx, FixedClock, Router, SystemClock},
-    routes,
-    session::Session,
 };
 
 fn dispatch(router: &Router, ctx: &Ctx<'_>, id: u16, request: impl Message) -> Vec<Frame> {
@@ -116,7 +116,7 @@ fn exercise_npcs_refresh_and_persist_win_loss_score_and_attempts() {
         gamedata: Some(&data),
         clock: &clock,
     };
-    let router = shokaku::exercise_npc::router(routes::router());
+    let router = shokaku::operations::exercise_npc::router(routes::router());
     let initial = exercise_status(&router, &ctx);
     assert_eq!(initial.target_list.len(), 4);
     assert!(initial.fight_count_reset_time > clock.0);
@@ -744,7 +744,7 @@ fn repair_box_uses_each_ships_durability_and_persists_the_result() {
             PlayerState::load(&path, Region::Jp, profile, snapshot.owned_ship_ids()).unwrap();
         assert!(matches!(
             state.write(Some(190001), |doc| {
-                let mut world = shokaku::world_state::WorldProgress::default();
+                let mut world = shokaku::world::state::WorldProgress::default();
                 world.map_id = 1;
                 world.enter_map_id = 1;
                 world.ship_ids.clone_from(&ids);

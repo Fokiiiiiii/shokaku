@@ -18,14 +18,14 @@ pub struct Snapshot {
     pub(super) id: u32,
     pub(super) frames: Vec<Frame>,
     pub(super) owned_ship_ids: BTreeSet<u32>,
-    pub(super) ship_rename_info: BTreeMap<u32, crate::ship_rename::ShipRenameInfo>,
+    pub(super) ship_rename_info: BTreeMap<u32, crate::ship::rename::ShipRenameInfo>,
 }
 
 fn invalid() -> io::Error {
     io::Error::new(ErrorKind::InvalidData, "invalid login snapshot")
 }
 
-use crate::router::Clock;
+use crate::network::router::Clock;
 use crate::wire::{WireMessage, WireValue};
 
 fn value(payload: &[u8], tag: u32) -> Option<u64> {
@@ -143,7 +143,7 @@ impl Snapshot {
                     }
                     ship_rename_info.insert(
                         ship_id,
-                        crate::ship_rename::ShipRenameInfo {
+                        crate::ship::rename::ShipRenameInfo {
                             proposed: ship.last_varint(16) == Some(1),
                             rename_time: ship
                                 .last_varint(18)
@@ -202,7 +202,7 @@ impl Snapshot {
     }
 
     pub fn with_commander_level(&self, level: u32) -> Option<Self> {
-        let player = crate::gm::project_level(self.payload(11003)?, level)?;
+        let player = crate::gm::command::project_level(self.payload(11003)?, level)?;
         let frames = self
             .frames
             .iter()
@@ -232,7 +232,7 @@ impl Snapshot {
             id,
             request,
             &Default::default(),
-            crate::router::SystemClock.unix_seconds(),
+            crate::network::router::SystemClock.unix_seconds(),
         )
     }
 
@@ -255,7 +255,7 @@ impl Snapshot {
         &self.owned_ship_ids
     }
 
-    pub fn ship_rename_info(&self) -> &BTreeMap<u32, crate::ship_rename::ShipRenameInfo> {
+    pub fn ship_rename_info(&self) -> &BTreeMap<u32, crate::ship::rename::ShipRenameInfo> {
         &self.ship_rename_info
     }
 
@@ -280,6 +280,6 @@ impl Snapshot {
 
     pub fn fleet_groups(&self) -> Option<Vec<Vec<u8>>> {
         let frame = self.frames.iter().find(|frame| frame.packet_id == 12101)?;
-        crate::fleet::groups_from_snapshot(&frame.payload)
+        crate::fleet::formation::groups_from_snapshot(&frame.payload)
     }
 }

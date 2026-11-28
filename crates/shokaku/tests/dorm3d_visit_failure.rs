@@ -1,7 +1,7 @@
 use shokaku::{
-    dorm3d_settings::record_visit,
+    dorm3d::settings::record_visit,
+    network::router::{Commander, Ctx, FixedClock},
     proto::Cs28036,
-    router::{Commander, Ctx, FixedClock},
 };
 
 #[test]

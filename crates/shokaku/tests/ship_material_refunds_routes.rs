@@ -3,18 +3,19 @@ mod common;
 
 use prost::Message;
 use shokaku::{
-    gamedata::GameData,
     login::{
         Region,
         new_account::{NewAccount, generate_created_without_data},
         projection,
     },
+    network::router::{Commander, Ctx, FixedClock},
+    player::gamedata::GameData,
     player::state::PlayerState,
     proto::*,
     protocol::{Frame, read_frame},
-    router::{Commander, Ctx, FixedClock},
-    ship_development, ship_dockyard,
-    ship_equipment_build_quick::EquippedItem,
+    ship::development as ship_development,
+    ship::dockyard as ship_dockyard,
+    ship::equipment_build_quick::EquippedItem,
 };
 use std::fs;
 

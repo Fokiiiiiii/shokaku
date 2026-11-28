@@ -3,11 +3,11 @@ mod common;
 
 use prost::Message;
 use shokaku::{
-    auctiongame_social,
     login::{Region, snapshot::Snapshot},
+    minigame::auctiongame_social,
+    network::router::{Commander, Ctx, FixedClock},
     player::state::PlayerState,
     proto::{Cs23409, Cs23413, Cs23416, Cs23418, Sc23400},
-    router::{Commander, Ctx, FixedClock},
 };
 
 #[test]

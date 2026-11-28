@@ -36,7 +36,7 @@ fn guide_progress_persists_and_projects_both_versions() {
         ..Default::default()
     }
     .encode_to_vec();
-    let projected = shokaku::guide_progress::project(&original, &guide).unwrap();
+    let projected = shokaku::player::guide_progress::project(&original, &guide).unwrap();
     let player = shokaku::proto::Sc11003::decode(projected.as_slice()).unwrap();
     assert_eq!((player.guide_index, player.new_guide_index), (29, 19));
     drop(server);

@@ -98,18 +98,18 @@ fn ship_equipment_upgrade_spends_and_survives_login() {
     let document: shokaku::player::document::PlayerDocument =
         serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
     assert_eq!(document.ship_equipment_upgrades[&ship_id][&1], 502);
-    let inventory = shokaku::inventory::Inventory::from_login(
+    let inventory = shokaku::inventory::ledger::Inventory::from_login(
         snapshot.payload(11003).unwrap(),
         snapshot.payload(15001).unwrap(),
     )
     .unwrap()
     .effective(document.inventory.as_ref().unwrap());
     assert_eq!(
-        inventory.balance(shokaku::inventory::DropKind::Resource, 1),
+        inventory.balance(shokaku::inventory::ledger::DropKind::Resource, 1),
         880
     );
     assert_eq!(
-        inventory.balance(shokaku::inventory::DropKind::Item, 17001),
+        inventory.balance(shokaku::inventory::ledger::DropKind::Item, 17001),
         3
     );
     let frame = shokaku::protocol::Frame {
@@ -151,8 +151,8 @@ fn ship_equipment_upgrade_spends_and_survives_login() {
 #[test]
 fn paginated_ship_returns_its_replacement_equipment_after_upgrade() {
     use shokaku::login::new_account::{NewAccount, generate_created_without_data};
+    use shokaku::network::router::{Commander, Ctx, FixedClock};
     use shokaku::player::{document::PlayerDocument, state::PlayerState};
-    use shokaku::router::{Commander, Ctx, FixedClock};
 
     let account = NewAccount {
         name: "Commander".into(),
@@ -209,7 +209,7 @@ fn paginated_ship_returns_its_replacement_equipment_after_upgrade() {
     };
     fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
     let state = PlayerState::load(&path, Region::Jp, profile, snapshot.owned_ship_ids()).unwrap();
-    let gamedata = shokaku::gamedata::GameData::load(&data).unwrap();
+    let gamedata = shokaku::player::gamedata::GameData::load(&data).unwrap();
     let ctx = Ctx {
         snapshot: Some(&snapshot),
         gamedata: Some(&gamedata),
@@ -219,7 +219,7 @@ fn paginated_ship_returns_its_replacement_equipment_after_upgrade() {
     };
     let commander = Commander(190001);
     assert_eq!(
-        shokaku::ship_equipment_build_quick::route_equip(
+        shokaku::ship::equipment_build_quick::route_equip(
             &ctx,
             commander,
             Cs12006 {
@@ -234,7 +234,7 @@ fn paginated_ship_returns_its_replacement_equipment_after_upgrade() {
         0
     );
     assert_eq!(
-        shokaku::ship_equipment_upgrade::route(
+        shokaku::ship::equipment_upgrade::route(
             &ctx,
             commander,
             Cs14002 {
@@ -248,7 +248,7 @@ fn paginated_ship_returns_its_replacement_equipment_after_upgrade() {
         0
     );
     assert_eq!(
-        shokaku::ship_build_retire::retire(
+        shokaku::ship::build_retire::retire(
             &ctx,
             commander,
             Cs12004 {

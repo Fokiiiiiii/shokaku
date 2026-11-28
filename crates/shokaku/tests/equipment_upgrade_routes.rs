@@ -85,21 +85,21 @@ fn equipment_upgrade_spends_and_persists() {
     assert_eq!(equipment.counts.get(&500), Some(&0));
     assert_eq!(equipment.counts.get(&502), Some(&1));
     let projected =
-        shokaku::equipment_upgrade::project(snapshot.payload(14001).unwrap(), equipment).unwrap();
+        shokaku::equipment::upgrade::project(snapshot.payload(14001).unwrap(), equipment).unwrap();
     let msg = Sc14001::decode(projected.as_slice()).unwrap();
     assert!(msg.equip_list.iter().any(|v| v.id == 502 && v.count == 1));
-    let inventory = shokaku::inventory::Inventory::from_login(
+    let inventory = shokaku::inventory::ledger::Inventory::from_login(
         snapshot.payload(11003).unwrap(),
         snapshot.payload(15001).unwrap(),
     )
     .unwrap()
     .effective(document.inventory.as_ref().unwrap());
     assert_eq!(
-        inventory.balance(shokaku::inventory::DropKind::Resource, 1),
+        inventory.balance(shokaku::inventory::ledger::DropKind::Resource, 1),
         880
     );
     assert_eq!(
-        inventory.balance(shokaku::inventory::DropKind::Item, 17001),
+        inventory.balance(shokaku::inventory::ledger::DropKind::Item, 17001),
         3
     );
     let _ = fs::remove_file(fixture);

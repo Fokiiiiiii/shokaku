@@ -5,7 +5,7 @@ use super::{
     Region,
     snapshot::{IDS, Snapshot},
 };
-use crate::{gamedata::GameData, protocol::Frame};
+use crate::{player::gamedata::GameData, protocol::Frame};
 use prost::Message;
 use shokaku_core::proto::*;
 use std::collections::BTreeMap;
@@ -69,7 +69,7 @@ pub fn creation_sync_ready(region: Region, account_id: u32, data: Option<&GameDa
                 &crate::player::document::PlayerDocument::default(),
                 1_700_000_000,
                 None,
-                &crate::player_rename::RenameRules::from_gamedata(data),
+                &crate::player::rename::RenameRules::from_gamedata(data),
             )
             .is_some()
         })

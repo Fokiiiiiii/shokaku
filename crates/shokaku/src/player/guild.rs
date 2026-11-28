@@ -99,7 +99,7 @@ pub fn handle(
 pub fn handle_created(
     frame: &crate::protocol::Frame,
     state: &crate::player::document::GuildState,
-    weekly: Option<&crate::guild_weekly_technology::GuildWeeklyTechnologyState>,
+    weekly: Option<&crate::guild::weekly_technology::GuildWeeklyTechnologyState>,
     now: u32,
 ) -> Option<crate::protocol::Frame> {
     if frame.marker != 0 || frame.packet_id != 60037 {
@@ -108,7 +108,7 @@ pub fn handle_created(
     if Request::decode(frame.payload.as_slice()).ok()?.kind? != 0 {
         return None;
     }
-    let mut response = crate::guild_packets::created_guild_info(state);
+    let mut response = crate::guild::packets::created_guild_info(state);
     let expansion = &mut response.guild.guild_ex;
     if let Some(weekly) = weekly {
         if weekly.active_technology_id != 0 {
@@ -283,7 +283,7 @@ mod tests {
         info.guild.base.name = "Fleet".into();
         let mut payload = info.encode_to_vec();
         payload.extend_from_slice(&[0x10, 0x07]);
-        let frame = crate::testkit::payload_frame(60037, 17, vec![8, 0]);
+        let frame = crate::network::testkit::payload_frame(60037, 17, vec![8, 0]);
         let result = super::handle(
             &frame,
             CommanderAuthentication::Authenticated,

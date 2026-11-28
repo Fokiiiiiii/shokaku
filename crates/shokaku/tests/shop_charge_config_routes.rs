@@ -4,7 +4,7 @@ use prost::Message;
 use shokaku::{
     login::{Region, snapshot::Snapshot},
     protocol::read_frame,
-    shop_charge_list::{ChargeListRequest, ChargeListResponse},
+    shop::charge_list::{ChargeListRequest, ChargeListResponse},
 };
 
 #[test]
