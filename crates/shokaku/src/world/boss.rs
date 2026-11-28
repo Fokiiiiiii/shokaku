@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 const INITIAL_BOSS_TEMPLATE_ID: u32 = 1;
 const INITIAL_BOSS_LEVEL: u32 = 1;
 const INITIAL_BOSS_HP: u32 = 50_000;
-const INITIAL_BOSS_DAMAGE: u32 = 10_000;
+pub(crate) const SYSTEM_WORLD_BOSS: u32 = 50;
 const INITIAL_BOSS_DURATION_SECONDS: u32 = 86_400;
 const INITIAL_BOSS_META_GROUP_ID: u32 = 970_701;
 const INITIAL_BOSS_KILL_SYNC_POINTS: u32 = 100;
@@ -17,6 +17,8 @@ pub struct WorldBossState {
     pub archives_id: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub boss: Option<BossRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_boss: Option<u32>,
     #[serde(default)]
     pub summon_pt: u32,
     #[serde(default)]
@@ -70,7 +72,7 @@ impl WorldBossState {
             last_time: now.saturating_add(INITIAL_BOSS_DURATION_SECONDS),
             kill_time: 0,
             fight_count: 0,
-            damage: INITIAL_BOSS_DAMAGE,
+            damage: 0,
         })
     }
 
@@ -87,6 +89,89 @@ impl WorldBossState {
             rank_count: u32::from(boss.damage > 0),
         })
     }
+}
+
+pub(crate) fn begin(
+    ctx: &crate::network::router::Ctx<'_>,
+    commander: crate::network::router::Commander,
+    request: proto::Cs40001,
+) -> Option<proto::Sc40002> {
+    let now = ctx.clock.unix_seconds();
+    let result = ctx.player_state?.write(Some(commander.0), |doc| {
+        let state = doc.world_boss.as_mut().ok_or(())?;
+        let boss = state.boss.as_ref().ok_or(())?;
+        if request.data != boss.id
+            || boss.hp == 0
+            || now >= boss.last_time
+            || state.auto_battle.is_some()
+            || request.ship_id_list.is_empty()
+        {
+            return Err(());
+        }
+        state.pending_boss = Some(boss.id);
+        Ok(())
+    })?;
+    Some(proto::Sc40002 {
+        result: u32::from(result.is_err()),
+        key: Some(now % 10_000),
+        drop_performance: Vec::new(),
+    })
+}
+
+fn apply_manual_damage(state: &mut WorldBossState, id: u32, damage: u32, now: u32) -> Option<()> {
+    let boss = state.boss.as_mut()?;
+    if state.pending_boss != Some(id)
+        || boss.id != id
+        || boss.hp == 0
+        || now >= boss.last_time
+        || state.auto_battle.is_some()
+    {
+        return None;
+    }
+    state.pending_boss = None;
+    boss.damage = if boss.fight_count == 0 {
+        damage
+    } else {
+        boss.damage.max(damage)
+    };
+    boss.fight_count = boss.fight_count.saturating_add(1);
+    boss.hp = boss.hp.saturating_sub(damage);
+    if boss.hp == 0 {
+        boss.kill_time = now;
+    }
+    Some(())
+}
+
+pub(crate) fn finish(
+    ctx: &crate::network::router::Ctx<'_>,
+    commander: crate::network::router::Commander,
+    request: proto::Cs40003,
+) -> Option<crate::network::router::Reply<proto::Sc40004>> {
+    let damage = request
+        .enemy_info
+        .iter()
+        .map(|enemy| enemy.damage_taken)
+        .max()
+        .unwrap_or(0);
+    let result = ctx.player_state?.write(Some(commander.0), |doc| {
+        let state = doc.world_boss.as_mut().ok_or(())?;
+        apply_manual_damage(state, request.data, damage, ctx.clock.unix_seconds()).ok_or(())?;
+        state.boss.as_ref().map(|boss| boss.hp).ok_or(())
+    })?;
+    let reply = crate::network::router::Reply::from(proto::Sc40004 {
+        result: u32::from(result.is_err()),
+        ..Default::default()
+    });
+    Some(match result {
+        Ok(hp) => reply.with_push(
+            34508,
+            &proto::Sc34508 {
+                boss_id: request.data,
+                hp,
+            },
+        ),
+        Err(_) => reply,
+    })
 }
 
 pub struct WorldBoss;
@@ -317,6 +402,7 @@ pub fn submit_award(
             .or_default();
         *points = points.saturating_add(INITIAL_BOSS_KILL_SYNC_POINTS);
         state.boss = None;
+        state.pending_boss = None;
         state.support = [0; 3];
         Ok(reward)
     })?;
@@ -347,6 +433,7 @@ pub fn overtime(
             return Err(());
         }
         state.boss = None;
+        state.pending_boss = None;
         state.support = [0; 3];
         Ok(())
     })?;

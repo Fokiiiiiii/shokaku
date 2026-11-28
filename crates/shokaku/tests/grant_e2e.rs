@@ -504,12 +504,28 @@ fn grant_real_gamedata_full_login_sync_metrics() {
         total_bytes,
         start.elapsed().as_millis()
     );
-    assert_eq!(count, 902);
-    assert_eq!((first_count, rest_count), (101, 801));
-    assert_eq!(skin_count, 1491);
-    assert_eq!(sc11003.ship_count, 902);
-    assert_eq!(ship_count_11002, 902);
-    assert_eq!(all_ids.len(), 902);
+    let data = shokaku::player::gamedata::GameData::load(&dir).unwrap();
+    let expected_ships = data
+        .ship_groups()
+        .iter()
+        .filter_map(|group| group.group_type)
+        .collect::<BTreeSet<_>>()
+        .len();
+    let expected_skins = data
+        .skins()
+        .iter()
+        .filter(|skin| {
+            matches!(skin.skin_type, Some(0 | 1 | 4 | 5))
+                && data.ship_group(skin.ship_group).is_some()
+        })
+        .count();
+    assert_eq!(count, expected_ships);
+    assert_eq!(first_count, 101);
+    assert_eq!(first_count + rest_count, expected_ships);
+    assert_eq!(skin_count, expected_skins);
+    assert_eq!(sc11003.ship_count as usize, expected_ships);
+    assert_eq!(ship_count_11002 as usize, expected_ships);
+    assert_eq!(all_ids.len(), expected_ships);
     drop(stream);
     drop(server);
     fs::remove_file(state).unwrap();

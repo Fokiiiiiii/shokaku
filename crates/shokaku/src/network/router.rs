@@ -381,14 +381,10 @@ fn response_has_result(source: &str, name: &str) -> bool {
     let Some((_, body)) = source.split_once(&declaration) else {
         return false;
     };
-    let lines = body.lines();
-    lines
-        .clone()
-        .zip(lines.skip(1))
-        .take_while(|(_, field)| *field != "}")
-        .any(|(attribute, field)| {
-            attribute.contains("tag = \"1\"") && field.trim_start().starts_with("pub result:")
-        })
+    let lines = body.lines().take_while(|line| *line != "}");
+    lines.clone().zip(lines.skip(1)).any(|(attribute, field)| {
+        attribute.contains("tag = \"1\"") && field.trim_start().starts_with("pub result:")
+    })
 }
 
 fn frames<R: Message>(request: &Frame, id: u16, result: Reply<R>) -> Option<Vec<Frame>> {
@@ -417,6 +413,8 @@ mod tests {
                 "pub struct NoResult {",
                 "    #[prost(uint32, required, tag = \"1\")]",
                 "    pub value: u32,",
+                "}",
+                "pub struct ResultWithDifferentTag {",
                 "    #[prost(uint32, required, tag = \"2\")]",
                 "    pub result: u32,",
                 "}",
@@ -428,6 +426,7 @@ mod tests {
             .join(newline);
             assert!(response_has_result(&source, "WithResult"));
             assert!(!response_has_result(&source, "NoResult"));
+            assert!(!response_has_result(&source, "ResultWithDifferentTag"));
         }
     }
 

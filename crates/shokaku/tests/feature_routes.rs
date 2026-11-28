@@ -282,11 +282,57 @@ fn tcp_auction_status_and_challenge2_routes() {
     let info = Sc24005::decode(response.payload.as_slice()).unwrap();
     assert_eq!(info.result, 0);
     assert_eq!(info.user_challenge.len(), 1);
-    assert_eq!(info.user_challenge[0].groupinc_list[0].ships[0].id, ship_id);
+    let ship = &info.user_challenge[0].groupinc_list[0].ships[0];
+    assert_eq!(ship.id, ship_id);
+    assert_eq!(ship.ship_info.id, ship_id);
+    assert_ne!(ship.ship_info.template_id, 0);
+
+    common::send(
+        &mut auth,
+        40003,
+        85,
+        &Cs40003 {
+            system: 6,
+            data: 5012,
+            score: Some(4),
+            data2: vec![1, 0],
+            ..Default::default()
+        }
+        .encode_to_vec(),
+    );
+    let frame = read_frame(&mut auth).unwrap().unwrap();
+    assert_eq!(Sc40004::decode(frame.payload.as_slice()).unwrap().result, 0);
+
+    common::send(
+        &mut auth,
+        24009,
+        86,
+        &Cs24009 {
+            activity_id: 900001,
+        }
+        .encode_to_vec(),
+    );
+    let frame = read_frame(&mut auth).unwrap().unwrap();
+    assert_eq!((frame.packet_id, frame.packet_index), (24010, 86));
+    assert!(Sc24010::decode(frame.payload.as_slice()).unwrap().score > 0);
+
+    common::send(
+        &mut auth,
+        24004,
+        87,
+        &Cs24004 {
+            activity_id: 900001,
+        }
+        .encode_to_vec(),
+    );
+    let frame = read_frame(&mut auth).unwrap().unwrap();
+    let info = Sc24005::decode(frame.payload.as_slice()).unwrap();
+    assert_eq!(info.current_challenge.activity_max_level, 1);
+    assert!(info.user_challenge.is_empty());
 
     let document: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
-    assert_eq!(document["challenge2"]["runs"][0]["activity_id"], 900001);
+    assert_eq!(document["challenge2"]["records"]["900001"][1], 1);
     std::fs::remove_file(state_path).unwrap();
 }
 

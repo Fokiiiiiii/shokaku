@@ -49,6 +49,16 @@ pub struct WorldProgress {
     pub newshop_buys: BTreeMap<u32, u32>,
     #[serde(default)]
     pub world_fleets: BTreeMap<u32, Vec<u32>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fleet_commanders: BTreeMap<u32, Vec<(u32, u32)>>,
+    #[serde(default)]
+    pub sectors: BTreeMap<u32, super::sector::Sector>,
+    #[serde(default)]
+    pub salvage: BTreeMap<u32, super::sector::Salvage>,
+    #[serde(default)]
+    pub world_task_events: std::collections::BTreeSet<u32>,
+    #[serde(default)]
+    pub world_task_acceptances: std::collections::BTreeSet<u32>,
     #[serde(default)]
     pub map_revealed: bool,
     #[serde(default)]
@@ -109,6 +119,14 @@ impl WorldProgress {
             && self.port_goods.len() <= 512
             && self.newshop_buys.len() <= 512
             && self.world_fleets.len() <= 8
+            && self.salvage.len() <= 8
+            && self.sectors.len() <= 1024
+            && self
+                .sectors
+                .values()
+                .all(|sector| sector.enemies.len() <= 8 && sector.events.len() <= 32)
+            && self.fleet_commanders.len() <= 8
+            && self.fleet_commanders.values().all(|cats| cats.len() <= 2)
             && self.fleet_positions.len() <= 8
             && self
                 .fleet_positions
@@ -118,7 +136,7 @@ impl WorldProgress {
             && self.world_buffs.len() <= 64
             && self.order_times.len() <= 32
             && self.daily_task_ids.len() <= 12
-            && self.discovered_cells.len() <= if self.map_template == 0 { 50 } else { 150 }
+            && self.discovered_cells.len() <= if self.map_template == 0 { 50 } else { 961 }
             && self
                 .discovered_cells
                 .iter()
@@ -136,7 +154,7 @@ impl WorldProgress {
         if self.map_template == 0 {
             MAP_MAX_ROW
         } else {
-            20
+            30
         }
     }
 
@@ -144,11 +162,11 @@ impl WorldProgress {
         if self.map_template == 0 {
             MAP_MAX_COLUMN
         } else {
-            20
+            30
         }
     }
 
-    fn template(&self) -> u32 {
+    pub(crate) fn template(&self) -> u32 {
         if self.map_template == 0 {
             WORLD_INITIAL_TEMPLATE_ID
         } else {
@@ -178,7 +196,7 @@ impl WorldProgress {
         }
     }
 
-    fn info(&self) -> proto::Worldinfo {
+    pub(crate) fn info(&self) -> proto::Worldinfo {
         let fleets = if self.world_fleets.is_empty() {
             vec![(1, self.ship_ids.clone())]
         } else {
@@ -213,9 +231,15 @@ impl WorldProgress {
                     attach_list: Vec::new(),
                     damage_level: 0,
                     buff_list: Vec::new(),
-                    commander_list: Vec::new(),
+                    commander_list: self
+                        .fleet_commanders
+                        .get(&id)
+                        .into_iter()
+                        .flatten()
+                        .map(|&(pos, id)| proto::Commandersinfo { pos, id })
+                        .collect(),
                     kill_count: 0,
-                    cmd_collection: None,
+                    cmd_collection: Some(super::sector::salvage_info(self, id).cmd_collection),
                     bullet_max: 0,
                 }
             })
@@ -246,7 +270,15 @@ impl WorldProgress {
                     count: *count,
                 })
                 .collect(),
-            goods_list: Vec::new(),
+            goods_list: self
+                .newshop_buys
+                .iter()
+                .map(|(&id, &count)| proto::GoodsInfo {
+                    id,
+                    count,
+                    index: 0,
+                })
+                .collect(),
             action_power: self.action_power,
             action_power_extra: self.action_power_extra,
             last_recover_timestamp: self.last_recover_timestamp,
@@ -286,14 +318,14 @@ impl WorldProgress {
         }
     }
 
-    fn fleet_position(&self, id: u32) -> (u32, u32) {
+    pub(crate) fn fleet_position(&self, id: u32) -> (u32, u32) {
         self.fleet_positions
             .get(&id)
             .copied()
             .unwrap_or((self.row, self.column))
     }
 
-    fn fleet_exists(&self, id: u32) -> bool {
+    pub(crate) fn fleet_exists(&self, id: u32) -> bool {
         self.world_fleets.contains_key(&id) || (self.world_fleets.is_empty() && id == 1)
     }
 
@@ -362,7 +394,7 @@ impl WorldProgress {
         Some(response)
     }
 
-    fn grid(&self, data: Option<&GameData>) -> BTreeMap<(u32, u32), bool> {
+    pub(crate) fn grid(&self, data: Option<&GameData>) -> BTreeMap<(u32, u32), bool> {
         if self.map_template != 0
             && let Some(grids) = data
                 .and_then(|data| data.world_config("world_chapter_template", self.map_template))
@@ -405,7 +437,16 @@ impl WorldProgress {
                 template_id: self.template(),
             },
             cell_list,
-            state_flag: if self.map_vision { vec![2] } else { Vec::new() },
+            state_flag: [
+                self.sectors
+                    .get(&self.map_id)
+                    .is_some_and(|sector| sector.secured)
+                    .then_some(1),
+                self.map_vision.then_some(2),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
             land_list: Vec::new(),
             pos_list: {
                 let mut cells: BTreeMap<(u32, u32), Vec<proto::Worlditeminfo>> = BTreeMap::new();
@@ -440,6 +481,7 @@ impl WorldProgress {
                             ..Default::default()
                         });
                 }
+                super::sector::attachments(self, data, &mut cells);
                 if let Some(event) = &self.intro_event {
                     let (position, attachment) = event.attachment();
                     cells.entry(position).or_default().push(attachment);
@@ -597,7 +639,13 @@ fn response(commander_level: u32, progress: Option<&WorldProgress>) -> proto::Sc
             count
         },
         out_shop_buy_list: Vec::new(),
-        clean_chapter: Vec::new(),
+        clean_chapter: progress.map_or_else(Vec::new, |world| {
+            world
+                .sectors
+                .iter()
+                .filter_map(|(&id, sector)| sector.secured.then_some(id))
+                .collect()
+        }),
         chapter_award: Vec::new(),
         fleet_list: progress.map_or_else(Vec::new, |world| {
             world
@@ -606,7 +654,13 @@ fn response(commander_level: u32, progress: Option<&WorldProgress>) -> proto::Sc
                 .map(|(id, ships)| proto::Fleetinfo {
                     id: *id,
                     ship_list: ships.clone(),
-                    commanders: Vec::new(),
+                    commanders: world
+                        .fleet_commanders
+                        .get(id)
+                        .into_iter()
+                        .flatten()
+                        .map(|&(pos, id)| proto::Commandersinfo { pos, id })
+                        .collect(),
                 })
                 .collect()
         }),
@@ -619,7 +673,14 @@ pub(crate) fn login_state(level: u32, progress: Option<&WorldProgress>) -> proto
     proto::Sc33114 {
         is_world_open: u32::from(level >= WORLD_UNLOCK_LEVEL),
         ship_id_list: progress.map_or_else(Vec::new, |world| world.ship_ids.clone()),
-        cmd_id_list: Vec::new(),
+        cmd_id_list: progress.map_or_else(Vec::new, |world| {
+            world
+                .fleet_commanders
+                .values()
+                .flatten()
+                .map(|&(_, id)| id)
+                .collect()
+        }),
         progress: progress.map_or(0, |world| world.progress),
     }
 }
@@ -655,6 +716,7 @@ pub fn route(
                 if world.map_id != 0
                     && let Some(data) = ctx.gamedata
                 {
+                    super::tasks::refresh_progress(world, data);
                     crate::world::tasks::update_strongholds(
                         world,
                         data,
@@ -713,7 +775,7 @@ pub fn activate(
             || request
                 .elite_fleet_list
                 .iter()
-                .any(|fleet| fleet.ship_id_list.len() > 6)
+                .any(|fleet| fleet.ship_id_list.len() > 6 || fleet.commanders.len() > 2)
             || ship_ids.iter().any(|id| !roster.owned_ids().contains(id))
             || ship_ids
                 .iter()
@@ -742,6 +804,22 @@ pub fn activate(
             .iter()
             .enumerate()
             .map(|(index, fleet)| (index as u32 + 1, fleet.ship_id_list.clone()))
+            .collect();
+        world.fleet_commanders = request
+            .elite_fleet_list
+            .iter()
+            .enumerate()
+            .map(|(index, fleet)| {
+                (
+                    index as u32 + 1,
+                    fleet
+                        .commanders
+                        .iter()
+                        .filter(|cat| cat.id != 0)
+                        .map(|cat| (cat.pos, cat.id))
+                        .collect(),
+                )
+            })
             .collect();
         world.active_fleet = 1;
         world.tutorial_enemy_defeated = false;
@@ -786,12 +864,20 @@ pub fn map_request(
     commander: crate::network::router::Commander,
     request: proto::Cs33106,
 ) -> Option<proto::Sc33107> {
-    let progress = ctx
+    let map = ctx
         .player_state?
-        .read(Some(commander.0), |document| document.world.clone())?;
-    let map = progress
-        .filter(|world| world.map_id == request.id && world.valid())
-        .map(|world| world.map_with_data(ctx.gamedata));
+        .write(Some(commander.0), |doc| {
+            let world = doc
+                .world
+                .as_mut()
+                .filter(|world| world.map_id == request.id && world.valid())
+                .ok_or(())?;
+            if let Some(data) = ctx.gamedata {
+                super::sector::prepare(world, data);
+            }
+            Ok::<_, ()>(world.map_with_data(ctx.gamedata))
+        })?
+        .ok();
     Some(proto::Sc33107 {
         result: u32::from(map.is_none()),
         map,
@@ -804,7 +890,7 @@ pub fn map_op(
     commander: crate::network::router::Commander,
     request: proto::Cs33103,
     gm_enabled: bool,
-) -> Option<proto::Sc33104> {
+) -> Option<crate::network::router::Reply<proto::Sc33104>> {
     let mut response = proto::Sc33104 {
         result: 1,
         move_path: Vec::new(),
@@ -822,18 +908,22 @@ pub fn map_op(
         target_list: Vec::new(),
         cmd_collection_list: Vec::new(),
     };
+    let mut task_updates = Vec::new();
     let result = ctx.player_state?.write(Some(commander.0), |document| {
         let Some(world) = document.world.as_mut().filter(|world| world.valid()) else {
             return Ok::<_, ()>(false);
         };
         recover_world(ctx, world);
+        if let Some(data) = ctx.gamedata {
+            super::sector::prepare(world, data);
+        }
         for id in world.world_fleets.keys() {
             world
                 .fleet_positions
                 .entry(*id)
                 .or_insert((world.row, world.column));
         }
-        match request.act {
+        let applied = match request.act {
             1 => {
                 let (Some(row), Some(column)) = (request.act_arg_1, request.act_arg_2) else {
                     return Ok(false);
@@ -956,6 +1046,12 @@ pub fn map_op(
             2 => Ok(true),
             8 => {
                 world.round = world.round.saturating_add(1);
+                response.cmd_collection_list.extend(
+                    world
+                        .salvage
+                        .keys()
+                        .map(|&id| super::sector::salvage_info(world, id)),
+                );
                 if let Some(event) = &world.intro_event {
                     let (position, _) = event.attachment();
                     response.pos_list.extend(
@@ -980,15 +1076,25 @@ pub fn map_op(
                 }
                 Ok(true)
             }
-            10 => Ok(world_intro::event(
-                world,
-                &request,
-                &mut response,
-                ctx.gamedata,
-            )),
-            13 => Ok(ctx
-                .gamedata
-                .is_some_and(|data| world_intro::travel(world, data, &request, &mut response))),
+            10 if world_intro::event(world, &request, &mut response, ctx.gamedata) => {
+                world.world_task_events.insert(response.event_id);
+                Ok(true)
+            }
+            10 | 25 | 26 | 28 => {
+                let Some(data) = ctx.gamedata else {
+                    return Err(());
+                };
+                super::sector::operation(world, &request, &mut response, data).ok_or(())?;
+                Ok(true)
+            }
+            13 => Ok(ctx.gamedata.is_some_and(|data| {
+                if world_intro::travel(world, data, &request, &mut response) {
+                    super::sector::prepare(world, data);
+                    true
+                } else {
+                    false
+                }
+            })),
             27 => Ok(world.map_id == 1 && world.map_template == 1001001),
             14 => {
                 let id = request.group_id;
@@ -999,8 +1105,8 @@ pub fn map_op(
                     return Ok(false);
                 }
                 let Some((end_row, end_column)) = [
-                    (row, column - 1),
-                    (row - 1, column),
+                    (row, column.saturating_sub(1)),
+                    (row.saturating_sub(1), column),
                     (row + 1, column),
                     (row, column + 1),
                 ]
@@ -1047,12 +1153,28 @@ pub fn map_op(
             }
             99 if gm_enabled => Ok(world.map_id != 0 && world.fleet_exists(request.group_id)),
             _ => Ok(false),
+        };
+        if matches!(applied, Ok(true))
+            && let Some(data) = ctx.gamedata
+        {
+            task_updates = super::tasks::refresh_progress(world, data);
         }
+        applied
     })?;
     if matches!(result, Ok(true)) {
         response.result = 0;
     }
-    Some(response)
+    let reply = crate::network::router::Reply::from(response);
+    Some(if matches!(result, Ok(true)) && !task_updates.is_empty() {
+        reply.with_push(
+            33203,
+            &proto::Sc33203 {
+                update_list: task_updates,
+            },
+        )
+    } else {
+        reply
+    })
 }
 
 pub fn stamina_exchange(

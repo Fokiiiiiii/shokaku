@@ -98,12 +98,22 @@ pub fn battle_begin(
     if request.system == crate::operations::exercise_npc::SYSTEM_DUEL && ctx.gamedata.is_some() {
         return crate::operations::exercise_npc::begin(ctx, commander, request);
     }
+    if request.system == crate::world::boss::SYSTEM_WORLD_BOSS {
+        return crate::world::boss::begin(ctx, commander, request);
+    }
     if request.system == crate::world::state::SYSTEM_WORLD {
         let tutorial = ctx.player_state?.read(Some(commander.0), |doc| {
             doc.world
                 .as_ref()
-                .filter(|world| world.has_scripted_battle())
-                .map(|world| world.tutorial_battle(request.data, &request.ship_id_list))
+                .filter(|world| world.map_id != 0)
+                .map(|world| {
+                    if world.has_scripted_battle() {
+                        world.tutorial_battle(request.data, &request.ship_id_list)
+                    } else {
+                        crate::world::sector::battle(world, request.data, &request.ship_id_list)
+                            .is_some()
+                    }
+                })
         })?;
         if let Some(valid) = tutorial {
             return Some(Sc40002 {
@@ -224,25 +234,31 @@ pub(crate) fn battle_finish_with_tasks(
     if request.system == crate::operations::exercise_npc::SYSTEM_DUEL && ctx.gamedata.is_some() {
         return crate::operations::exercise_npc::finish(ctx, commander, request);
     }
+    if request.system == crate::world::boss::SYSTEM_WORLD_BOSS {
+        return crate::world::boss::finish(ctx, commander, request);
+    }
     if request.system == crate::world::state::SYSTEM_WORLD
         && let Some(state) = ctx.player_state
         && state.read(Some(commander.0), |doc| {
-            doc.world
-                .as_ref()
-                .is_some_and(|world| world.has_scripted_battle())
+            doc.world.as_ref().is_some_and(|world| world.map_id != 0)
         })?
     {
         let result = state.write(Some(commander.0), |doc| {
-            doc.world
-                .as_mut()
-                .and_then(|world| {
-                    world.settle_tutorial_battle(
-                        request.data,
-                        request.score.unwrap_or_default(),
-                        &request.statistics,
-                    )
-                })
-                .ok_or(())
+            let world = doc.world.as_mut().ok_or(())?;
+            let reply = if world.has_scripted_battle() {
+                world.settle_tutorial_battle(
+                    request.data,
+                    request.score.unwrap_or_default(),
+                    &request.statistics,
+                )
+            } else {
+                crate::world::sector::finish(world, &request)
+            }
+            .ok_or(())?;
+            if let Some(data) = ctx.gamedata {
+                crate::world::tasks::refresh_progress(world, data);
+            }
+            Ok::<_, ()>(reply)
         })?;
         return Some(
             result
@@ -252,6 +268,16 @@ pub(crate) fn battle_finish_with_tasks(
                 })
                 .into(),
         );
+    }
+    if request.system == crate::operations::challenge2_packets::SYSTEM_CHALLENGE {
+        return crate::operations::challenge2_packets::finish(ctx, commander, request)
+            .map(Into::into);
+    }
+    if request.system == crate::operations::challenge_requests::SYSTEM_LIMIT_CHALLENGE {
+        return crate::operations::challenge_requests::limit_challenge_finish(
+            ctx, commander, request,
+        )
+        .map(Into::into);
     }
     let daily = matches!(request.system, SYSTEM_DAILY | SYSTEM_DAILY_SUBMARINE);
     let won = request.score.unwrap_or_default() > 1;

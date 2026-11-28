@@ -27,6 +27,10 @@ pub struct PermanentState {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub operations: BTreeMap<u32, BTreeMap<u32, u32>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub vote_rounds: BTreeMap<u32, BTreeMap<u32, u32>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub operation_activities: BTreeMap<u32, Vec<u8>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub progress: BTreeMap<u32, u32>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub rerun_activities: BTreeMap<u32, Vec<u8>>,
@@ -64,6 +68,16 @@ impl PermanentState {
                 .operations
                 .iter()
                 .all(|(&id, rows)| id != 0 && rows.len() <= 256 && rows.keys().all(|cmd| *cmd != 0))
+            && self.vote_rounds.len() <= MAX_ACTIVITIES
+            && self.vote_rounds.iter().all(|(&id, rows)| {
+                id != 0 && rows.len() <= MAX_VOTE_GROUPS && !rows.contains_key(&0)
+            })
+            && self.operation_activities.len() <= MAX_ACTIVITIES
+            && self.operation_activities.iter().all(|(&id, bytes)| {
+                id != 0
+                    && bytes.len() <= MAX_FLEET_BYTES
+                    && Activityinfo::decode(bytes.as_slice()).is_ok_and(|info| info.id == id)
+            })
             && self.progress.len() <= MAX_ACTIVITIES
             && self.progress.keys().all(|id| *id != 0)
             && self.rerun_activities.len() <= MAX_ACTIVITIES
@@ -111,46 +125,9 @@ fn state_mut(doc: &mut crate::player::document::PlayerDocument) -> &mut Permanen
         .get_or_insert_with(PermanentState::default)
 }
 
-pub fn operation(ctx: &Ctx<'_>, commander: Commander, req: Cs11202) -> Option<Sc11203> {
-    let result = ctx.player_state?.write(Some(commander.0), |doc| {
-        let state = state_mut(doc);
-        if req.activity_id == 0 || req.cmd == 0 {
-            return Err(());
-        }
-        let group_id = req.arg2.unwrap_or_default();
-        let count_value = req.arg3.unwrap_or_default();
-        if req.cmd == 1 && group_id != 0 && count_value != 0 {
-            let count = state
-                .votes
-                .entry(req.activity_id)
-                .or_default()
-                .entry(group_id)
-                .or_default();
-            *count = count.checked_add(count_value).ok_or(())?;
-        } else {
-            let count = state
-                .operations
-                .entry(req.activity_id)
-                .or_default()
-                .entry(req.cmd)
-                .or_default();
-            *count = count.checked_add(1).ok_or(())?;
-        }
-        Ok::<_, ()>(())
-    })?;
-    Some(Sc11203 {
-        result: u32::from(result.is_err()),
-        ..Default::default()
-    })
-}
-
-fn operation_with_pushes(
-    ctx: &Ctx<'_>,
-    commander: Commander,
-    req: Cs11202,
-) -> Option<Reply<Sc11203>> {
+pub fn operation(ctx: &Ctx<'_>, commander: Commander, req: Cs11202) -> Option<Reply<Sc11203>> {
     crate::gm::event::operation(ctx, commander, &req)
-        .or_else(|| operation(ctx, commander, req).map(Reply::from))
+        .or_else(|| super::operations::route(ctx, commander, req))
 }
 
 fn edit_fleet(ctx: &Ctx<'_>, commander: Commander, req: Cs11204) -> Option<Sc11205> {
@@ -507,7 +484,7 @@ fn record_progress(ctx: &Ctx<'_>, commander: Commander, req: Cs11216) -> Option<
 
 pub fn router(router: Router) -> Router {
     router
-        .authed_with_pushes::<Operation, _>(operation_with_pushes)
+        .authed_with_pushes::<Operation, _>(operation)
         .authed::<EditFleet, _>(edit_fleet)
         .authed_with_pushes::<Start, _>(start)
         .authed::<End, _>(end)

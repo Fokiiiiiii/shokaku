@@ -83,6 +83,74 @@ fn config_drops(row: &Value) -> Option<Vec<proto::Dropinfo>> {
     })
 }
 
+pub(crate) fn task_progress(world: &super::state::WorldProgress, row: &Value) -> u32 {
+    let parameters: Vec<_> = sequence(&row["complete_parameter"])
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.as_u64().and_then(|id| u32::try_from(id).ok()))
+        .collect();
+    let first = parameters.first().copied().unwrap_or_default();
+    let required = number(row, "complete_parameter_num").unwrap_or(1);
+    let achieved = match number(row, "complete_condition") {
+        Some(2) => world.world_items.get(&first).copied().unwrap_or(0),
+        Some(4) => parameters
+            .iter()
+            .filter(|id| {
+                world.world_task_acceptances.contains(*id)
+                    || world
+                        .tasks
+                        .iter()
+                        .any(|task| task.id == **id && task.accept_time != 0)
+            })
+            .count() as u32,
+        Some(6) => u32::from(world.enter_map_id == first),
+        Some(7) => u32::from(world.world_fleets.len() as u32 >= first),
+        Some(8) => u32::from(world.world_task_events.contains(&first)),
+        Some(12) => parameters
+            .into_iter()
+            .filter(|id| world.sectors.get(id).is_some_and(|sector| sector.secured))
+            .count() as u32,
+        _ => 0,
+    };
+    achieved.min(required)
+}
+
+pub(crate) fn refresh_progress(
+    world: &mut super::state::WorldProgress,
+    data: &crate::player::gamedata::GameData,
+) -> Vec<proto::TaskInfo> {
+    let progress: Vec<_> = world
+        .tasks
+        .iter()
+        .enumerate()
+        .filter(|(_, task)| task.submit_time == 0)
+        .filter_map(|(index, task)| {
+            let row = data.world_task(task.id)?;
+            let progress = task_progress(world, row);
+            (task.progress != progress).then_some((
+                index,
+                progress,
+                number(row, "complete_condition"),
+            ))
+        })
+        .collect();
+    let mut updates = Vec::new();
+    for (index, progress, condition) in progress {
+        let task = &mut world.tasks[index];
+        task.progress = progress;
+        if !matches!(condition, Some(2 | 12)) {
+            updates.push(proto::TaskInfo {
+                id: task.id,
+                progress,
+                accept_time: task.accept_time,
+                submite_time: task.submit_time,
+                event_map_id: task.event_map_id,
+            });
+        }
+    }
+    updates
+}
+
 fn failure_submit() -> proto::Sc33208 {
     proto::Sc33208 {
         result: 1,
@@ -93,11 +161,25 @@ fn failure_submit() -> proto::Sc33208 {
 }
 
 pub fn event(
-    _ctx: &crate::network::router::Ctx<'_>,
-    _commander: crate::network::router::Commander,
-    _request: proto::Cs33110,
+    ctx: &crate::network::router::Ctx<'_>,
+    commander: crate::network::router::Commander,
+    request: proto::Cs33110,
 ) -> Option<proto::Sc33111> {
-    Some(proto::Sc33111 { result: 0 })
+    let data = ctx.gamedata?;
+    let result = ctx.player_state?.write(Some(commander.0), |doc| {
+        let world = doc.world.as_mut().ok_or(())?;
+        if data
+            .world_config("world_effect_data", request.data)
+            .is_some()
+        {
+            world.world_task_events.insert(request.data);
+        }
+        refresh_progress(world, data);
+        Ok::<_, ()>(())
+    })?;
+    Some(proto::Sc33111 {
+        result: u32::from(result.is_err()),
+    })
 }
 
 pub(crate) fn next_world_month(now: u32, region: &str) -> u32 {
@@ -324,6 +406,9 @@ pub fn kill(
                         });
                         world.port_goods.clear();
                         world.newshop_buys.clear();
+                        world.sectors.clear();
+                        world.salvage.clear();
+                        world.world_task_events.clear();
                         world.world_buffs.clear();
                         world.daily_task_ids.clear();
                         world.discovered_cells.clear();
@@ -418,7 +503,7 @@ pub fn trigger(
                 return Err(());
             }
         }
-        let progress = number(config, "complete_parameter_num").unwrap_or(1).max(1);
+        let progress = task_progress(world, config);
         let accepted = WorldTask {
             id: request.task_id,
             progress,
@@ -434,6 +519,8 @@ pub fn trigger(
             event_map_id: accepted.event_map_id,
         });
         world.tasks.push(accepted);
+        world.world_task_acceptances.insert(request.task_id);
+        refresh_progress(world, ctx.gamedata.ok_or(())?);
         Ok::<_, ()>(())
     })?;
     Some(proto::Sc33206 {
@@ -464,13 +551,22 @@ pub fn submit(
         let Some(world) = document.world.as_mut().filter(|world| world.valid()) else {
             return Err(());
         };
-        let Some(task) = world
+        let index = world
             .tasks
-            .iter_mut()
-            .find(|task| task.id == request.task_id && task.submit_time == 0)
-        else {
+            .iter()
+            .position(|task| task.id == request.task_id && task.submit_time == 0)
+            .ok_or(())?;
+        let required = number(config, "complete_parameter_num").unwrap_or(1);
+        if task_progress(world, config) < required {
             return Err(());
-        };
+        }
+        if number(config, "complete_condition") == Some(2)
+            && number(config, "item_retrieve") == Some(1)
+        {
+            let id = config["complete_parameter"][0].as_u64().ok_or(())? as u32;
+            let held = world.world_items.get_mut(&id).ok_or(())?;
+            *held = held.checked_sub(required).ok_or(())?;
+        }
         let mut ledger = document.inventory.clone().unwrap_or_default();
         let costs: Vec<_> = drops
             .iter()
@@ -498,17 +594,72 @@ pub fn submit(
                 .world_items
                 .insert(drop.id, current.saturating_add(drop.number));
         }
-        task.submit_time = now;
+        world.tasks[index].progress = required;
+        world.tasks[index].submit_time = now;
+        let ship_ids = if world.world_fleets.is_empty() {
+            world.ship_ids.clone()
+        } else {
+            world.world_fleets.values().flatten().copied().collect()
+        };
         world.task_finish_count = world.task_finish_count.saturating_add(1);
         world.progress = world
             .progress
             .max(number(config, "complete_stage").unwrap_or(0));
+        refresh_progress(world, ctx.gamedata.ok_or(())?);
         response = proto::Sc33208 {
             result: 0,
             drops: drops.clone(),
             exp: number(config, "exp").unwrap_or(0),
             intimacy: number(config, "intimacy").unwrap_or(0),
         };
+        if response.exp != 0 || response.intimacy != 0 {
+            use prost::Message;
+            let roster =
+                crate::login::roster::Roster::new(ctx.snapshot.ok_or(())?, ctx.grant, document);
+            let mut updated = Vec::new();
+            for id in ship_ids {
+                let source = document
+                    .academy
+                    .as_ref()
+                    .and_then(|academy| academy.ship_updates.get(&id))
+                    .cloned()
+                    .or_else(|| {
+                        crate::login::snapshot::normalize_snapshot_ship(&roster.ship_bytes(id)?)
+                    })
+                    .ok_or(())?;
+                let mut ship = proto::Shipinfo::decode(source.as_slice()).map_err(|_| ())?;
+                crate::fleet::naval_academy::add_ship_exp(
+                    &mut ship,
+                    response.exp,
+                    ctx.gamedata.ok_or(())?,
+                )
+                .ok_or(())?;
+                let cap = if ship.propose != 0 { 20_000 } else { 10_000 };
+                let intimacy = document
+                    .academy
+                    .as_ref()
+                    .and_then(|state| state.world_intimacy.get(&id))
+                    .copied()
+                    .unwrap_or(ship.intimacy);
+                ship.intimacy = intimacy.saturating_add(response.intimacy).min(cap);
+                let mut wire = crate::wire::WireMessage::parse(&source).ok_or(())?;
+                let encoded = ship.encode_to_vec();
+                let current = crate::wire::WireMessage::parse(&encoded).ok_or(())?;
+                for tag in [3, 4, 11] {
+                    if let Some(value) = current.last_varint(tag) {
+                        wire.set_varint(tag, value);
+                    }
+                }
+                updated.push((id, ship.intimacy, wire.encode()));
+            }
+            let academy = document.academy.get_or_insert_with(Default::default);
+            for (id, intimacy, bytes) in updated {
+                academy.ship_updates.insert(id, bytes);
+                if response.intimacy > 0 {
+                    academy.world_intimacy.insert(id, intimacy);
+                }
+            }
+        }
         Ok::<_, ()>(())
     })?;
     if !matches!(result, Ok(())) {

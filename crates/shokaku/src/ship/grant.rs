@@ -993,7 +993,9 @@ mod tests {
                 .count(),
             p.meta_count
         );
-        assert_eq!(p.ships.len(), 902);
+        assert!(failures.is_empty(), "{failures:?}");
+        assert!(!c.ships.groups.is_empty());
+        assert_eq!(p.ships.len(), c.ships.groups.len());
         let z46 = p.ships.iter().find(|s| s.id == 40146).unwrap();
         assert_eq!(
             z46.strength_list.iter().map(|s| s.exp).collect::<Vec<_>>(),

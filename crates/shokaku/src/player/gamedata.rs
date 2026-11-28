@@ -667,6 +667,13 @@ impl GameData {
             "world_chapter_colormask",
             "world_chapter_random",
             "world_chapter_template",
+            "expedition_constellation_challenge_template",
+            "expedition_challenge_template",
+            "constellation_challenge_month",
+            "world_chapter_template_reset",
+            "world_event_data",
+            "world_effect_data",
+            "world_event_complete",
             "spweapon_data_statistics",
             "spweapon_upgrade",
             "spweapon_type",
@@ -705,6 +712,11 @@ impl GameData {
             "black_friday_battlepass_event_award",
             "child_event_special",
             "child_plan",
+            "activity_event_sign",
+            "activity_event_chequer",
+            "activity_coloring_template",
+            "coloring_awards",
+            "drop_packs",
         ] {
             if source.path(name).is_file() {
                 world_tables.insert(name.to_owned(), source.values(name)?);

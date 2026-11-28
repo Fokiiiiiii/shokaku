@@ -288,6 +288,7 @@ fn upgrade_star_inner(
     doc.ship_advancement.insert(request.ship_id, ship.encode());
     if let Some(academy) = &mut doc.academy {
         academy.ship_updates.remove(&request.ship_id);
+        academy.world_intimacy.remove(&request.ship_id);
     }
     Some(())
 }

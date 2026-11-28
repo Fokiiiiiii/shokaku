@@ -7,6 +7,7 @@ pub mod event_packet_data;
 pub mod extra_packets;
 pub mod feast_data;
 pub mod new_server_shop;
+mod operations;
 pub mod packets;
 pub mod permanent;
 pub mod queries;
