@@ -12,6 +12,8 @@ use std::{
     time::Duration,
 };
 
+pub const LOGIN_TIMEOUT: Duration = Duration::from_secs(30);
+
 pub fn fresh_dir(path: &Path) -> io::Result<PathBuf> {
     let mut candidate = path.to_path_buf();
     let mut suffix = 0;

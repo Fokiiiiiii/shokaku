@@ -192,6 +192,10 @@ pub fn launch_with_grant(
 }
 
 pub fn login(authenticated: &mut TcpStream) {
+    let previous_timeout = authenticated.read_timeout().unwrap();
+    authenticated
+        .set_read_timeout(Some(support::LOGIN_TIMEOUT))
+        .unwrap();
     send(
         authenticated,
         10020,
@@ -228,6 +232,7 @@ pub fn login(authenticated: &mut TcpStream) {
         .encode_to_vec(),
     );
     assert_eq!(read_frame(authenticated).unwrap().unwrap().packet_id, 10023);
+    authenticated.set_read_timeout(previous_timeout).unwrap();
 }
 
 pub fn rewrite_fixture(level: u32, items: u32, proposed: bool) -> Option<PathBuf> {

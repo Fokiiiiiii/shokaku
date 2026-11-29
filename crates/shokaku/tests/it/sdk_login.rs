@@ -340,7 +340,7 @@ struct CreateReply {
 fn new_sdk_join(address: std::net::SocketAddr, expected: u32) -> TcpStream {
     let mut stream = TcpStream::connect(address).unwrap();
     stream
-        .set_read_timeout(Some(Duration::from_secs(3)))
+        .set_read_timeout(Some(support::LOGIN_TIMEOUT))
         .unwrap();
     let login = Login {
         kind: Some(1),
@@ -367,6 +367,9 @@ fn new_sdk_join(address: std::net::SocketAddr, expected: u32) -> TcpStream {
     let reply =
         JoinReply::decode(read_frame(&mut stream).unwrap().unwrap().payload.as_slice()).unwrap();
     assert_eq!((reply.result, reply.user_id), (0, expected));
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
     stream
 }
 

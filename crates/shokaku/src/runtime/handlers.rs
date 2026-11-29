@@ -17,6 +17,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 #[derive(Default)]
 pub(crate) struct LevelSnapshot(Mutex<Option<(u32, Arc<Snapshot>)>>);
 
+#[derive(Default)]
+pub(crate) struct ItemUseReplay(Option<(u32, Frame, Vec<u8>)>);
+
 #[derive(Clone)]
 pub(crate) struct Handlers {
     pub(crate) region: Region,
@@ -38,14 +41,30 @@ pub(crate) struct Handlers {
 }
 
 impl Handlers {
-    pub(crate) fn dispatch(&self, session: &mut Session, frame: Frame) -> Option<Vec<u8>> {
+    pub(crate) fn dispatch(
+        &self,
+        session: &mut Session,
+        frame: Frame,
+        item_use: &mut ItemUseReplay,
+    ) -> Option<Vec<u8>> {
         if let Some(log) = &self.frame_log {
             log.record("in", session.peer, &frame);
         }
         if self.observe_packets {
             eprintln!("packet in {} {}", frame.packet_id, frame.packet_index);
         }
-        let response = self.respond(session, &frame);
+        let commander = session.authenticated;
+        let response = match &item_use.0 {
+            Some((owner, request, bytes))
+                if commander == Some(*owner)
+                    && frame.packet_id == request.packet_id
+                    && frame.packet_index == request.packet_index
+                    && frame.payload == request.payload =>
+            {
+                Some(bytes.clone())
+            }
+            _ => self.respond(session, &frame),
+        };
         if (self.observe_packets || self.frame_log.is_some())
             && let Some(bytes) = response.as_ref()
         {
@@ -58,6 +77,12 @@ impl Handlers {
                     eprintln!("packet out {} {}", packet.packet_id, packet.packet_index);
                 }
             }
+        }
+        if frame.packet_index != 0 {
+            item_use.0 = match (frame.packet_id, commander, response.as_ref()) {
+                (15002, Some(owner), Some(bytes)) => Some((owner, frame, bytes.clone())),
+                _ => None,
+            };
         }
         response
     }

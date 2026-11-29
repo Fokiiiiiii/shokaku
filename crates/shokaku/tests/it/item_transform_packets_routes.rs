@@ -29,7 +29,7 @@ fn equipment_transform_item_use_and_notification_routes_work() {
             }
             14001 => {
                 let mut msg = Sc14001::decode(frame.payload.as_slice()).unwrap();
-                msg.equip_list.retain(|v| v.id != 500);
+                msg.equip_list.retain(|v| ![500, 1100].contains(&v.id));
                 msg.equip_list.push(Equipinfo { id: 500, count: 1 });
                 msg.spweapon_bag_size = 100;
                 frame.payload = msg.encode_to_vec();
@@ -37,9 +37,13 @@ fn equipment_transform_item_use_and_notification_routes_work() {
             15001 => {
                 let mut msg = Sc15001::decode(frame.payload.as_slice()).unwrap();
                 msg.item_list
-                    .retain(|v| ![9001, 15005, 15014, 15015].contains(&v.id));
+                    .retain(|v| ![9001, 15005, 15014, 15015, 30011].contains(&v.id));
                 msg.item_list.extend([
                     Iteminfo { id: 9001, count: 1 },
+                    Iteminfo {
+                        id: 30011,
+                        count: 2,
+                    },
                     Iteminfo {
                         id: 15005,
                         count: 3,
@@ -78,10 +82,10 @@ fn equipment_transform_item_use_and_notification_routes_work() {
         r#"{"1":{"upgrade_from":500,"target_id":501,"coin_consume":10,"material_consume":[]}}"#,
     )
     .unwrap();
-    fs::write(dir.join("equip_data_template.json"), r#"{"500":{"prev":0,"next":0,"destory_gold":0,"trans_use_item":[]},"501":{"prev":0,"next":0,"destory_gold":0,"trans_use_item":[]}}"#).unwrap();
+    fs::write(dir.join("equip_data_template.json"), r#"{"500":{"prev":0,"next":0,"destory_gold":0,"trans_use_item":[]},"501":{"prev":0,"next":0,"destory_gold":0,"trans_use_item":[]},"1100":{"prev":0}}"#).unwrap();
     fs::write(dir.join("spweapon_data_statistics.json"), r#"{"900000":{"id":900000,"base":0,"prev":0,"next":0,"upgrade_id":1,"value_1_random":5,"value_2_random":4,"effect_id":9,"rarity":2,"uncraftable":0}}"#).unwrap();
     fs::write(dir.join("spweapon_upgrade.json"), r#"{"1":{"id":1,"create_use_pt":250,"create_use_gold":700,"create_use_item":[[15014,2]],"upgrade_use_pt":20,"upgrade_use_gold":0,"upgrade_use_item":[],"upgrade_supply_pt":150}}"#).unwrap();
-    fs::write(dir.join("item_data_statistics.json"), r#"{"9001":{"name":"Selection Box","usage":"usage_drop_appointed","usage_arg":[[2,777,2]]},"15005":{"name":"Dorm Permit","usage":"usage_dorm_lv_up"},"15014":{"name":"Core","usage":""},"15015":{"name":"Augment Stone","usage":"usage_spweapon","usage_arg":[250]}}"#).unwrap();
+    fs::write(dir.join("item_data_statistics.json"), r#"{"9001":{"name":"Selection Box","usage":"usage_drop_appointed","usage_arg":[[2,777,2]]},"15005":{"name":"Dorm Permit","usage":"usage_dorm_lv_up"},"15014":{"name":"Core","usage":""},"15015":{"name":"Augment Stone","usage":"usage_spweapon","usage_arg":[250]},"30011":{"name":"Tech Pack","usage":"usage_drop","usage_arg":"30011","display_icon":[]}}"#).unwrap();
     fs::write(
         dir.join("dorm_data_template.json"),
         r#"{"3":{"id":3},"4":{"id":4}}"#,
@@ -175,6 +179,35 @@ fn equipment_transform_item_use_and_notification_routes_work() {
             expected
         );
     }
+    for (index, count, expected) in [(8, 3, 1), (9, 2, 0), (10, 1, 1)] {
+        let payload = Cs15002 {
+            id: 30011,
+            count,
+            arg: vec![],
+        }
+        .encode_to_vec();
+        common::send(&mut auth, 15002, index, &payload);
+        let frame = read_frame(&mut auth).unwrap().unwrap();
+        assert_eq!((frame.packet_id, frame.packet_index), (15003, index));
+        let response = Sc15003::decode(frame.payload.as_slice()).unwrap();
+        assert_eq!(response.result, expected);
+        if expected == 0 {
+            assert_eq!(
+                response.drop_list,
+                vec![Dropinfo {
+                    r#type: 3,
+                    id: 1100,
+                    number: 2
+                }]
+            );
+            common::send(&mut auth, 15002, index, &payload);
+            let retry = read_frame(&mut auth).unwrap().unwrap();
+            assert_eq!((retry.packet_id, retry.packet_index), (15003, index));
+            assert_eq!(retry.payload, frame.payload);
+        } else {
+            assert!(response.drop_list.is_empty());
+        }
+    }
     let document: shokaku::player::document::PlayerDocument =
         serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
     assert_eq!(
@@ -185,17 +218,22 @@ fn equipment_transform_item_use_and_notification_routes_work() {
         document.equipment.as_ref().unwrap().counts.get(&501),
         Some(&1)
     );
+    assert_eq!(
+        document.equipment.as_ref().unwrap().counts.get(&1100),
+        Some(&2)
+    );
     let dorm = Sc19001::decode(document.backyard.unwrap().snapshot.as_slice()).unwrap();
     assert_eq!(dorm.lv, 4);
-    let spent: i64 = document
-        .inventory
-        .unwrap()
-        .deltas
-        .iter()
-        .filter(|delta| delta.id == 15005)
-        .map(|delta| delta.amount)
-        .sum();
-    assert_eq!(spent, -2);
+    let inventory = document.inventory.unwrap();
+    for id in [15005, 30011] {
+        let spent: i64 = inventory
+            .deltas
+            .iter()
+            .filter(|delta| delta.id == id)
+            .map(|delta| delta.amount)
+            .sum();
+        assert_eq!(spent, -2);
+    }
     let _ = fs::remove_file(fixture);
     let _ = fs::remove_file(state);
     let _ = fs::remove_dir_all(dir);

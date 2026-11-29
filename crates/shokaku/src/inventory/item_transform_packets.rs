@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use prost::Message;
 use serde_json::Value;
 
@@ -5,12 +7,13 @@ use crate::{
     inventory::ledger::{Cost, Drop, DropKind, Inventory},
     network::router::{Commander, Ctx},
     packet::Packet,
-    proto::{Cs14015, Cs15002, Cs15004, Dropinfo, Sc14016, Sc15003, Sc25001},
+    proto::{Cs14015, Cs15002, Cs15004, Dropinfo, Sc14001, Sc14016, Sc15003, Sc25001},
 };
 
 const INVALID: u32 = 1;
 const DROP_RESOURCE: u32 = 1;
 const DROP_ITEM: u32 = 2;
+const DROP_EQUIPMENT: u32 = 3;
 
 pub struct TransformEquipment;
 impl Packet for TransformEquipment {
@@ -244,6 +247,107 @@ fn random_index(len: usize, draw: impl FnOnce(usize) -> usize) -> Option<usize> 
     (len > 0).then(|| draw(len) % len)
 }
 
+fn tech_pack_tiers(id: u32) -> Option<(usize, &'static [(usize, u32)])> {
+    if !(30011..=30045).contains(&id) {
+        return None;
+    }
+    let nation = ((id / 10) % 10 - 1) as usize;
+    let tiers: &[(usize, u32)] = match id % 10 {
+        1 => &[(0, 100)],
+        2 => &[(0, 60), (1, 40)],
+        3 => &[(1, 75), (2, 25)],
+        4 => &[(2, 85), (3, 15)],
+        5 => &[(3, 100)],
+        _ => return None,
+    };
+    Some((nation, tiers))
+}
+
+fn open_tech_pack(
+    ctx: &Ctx<'_>,
+    doc: &mut crate::player::document::PlayerDocument,
+    inventory: &Inventory,
+    cost: Cost,
+) -> Result<Vec<Dropinfo>, ()> {
+    let (nation, tiers) = tech_pack_tiers(cost.id).ok_or(())?;
+    let templates = &ctx.gamedata.ok_or(())?.equipment_templates;
+    let pools: [[Vec<u32>; 4]; 4] =
+        serde_json::from_str(include_str!("tech_pack_pools.json")).map_err(|_| ())?;
+    let pools = tiers
+        .iter()
+        .map(|&(tier, weight)| {
+            let candidates = pools[nation][tier]
+                .iter()
+                .copied()
+                .filter(|id| templates.contains_key(id))
+                .collect::<Vec<_>>();
+            (!candidates.is_empty())
+                .then_some((weight, candidates))
+                .ok_or(())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let snapshot = ctx.snapshot.ok_or(())?;
+    let baseline = snapshot.payload(14001).ok_or(())?;
+    let projected = crate::login::projection::equipment(baseline, doc).ok_or(())?;
+    let bag = Sc14001::decode(projected.as_slice()).map_err(|_| ())?;
+    let mut counts: BTreeMap<_, _> = bag
+        .equip_list
+        .into_iter()
+        .map(|item| (item.id, item.count))
+        .collect();
+    let used = counts.values().map(|&count| u64::from(count)).sum::<u64>();
+    if snapshot.equipment_capacity().is_some_and(|capacity| {
+        capacity > 0 && used.saturating_add(cost.count) > u64::from(capacity)
+    }) {
+        return Err(());
+    }
+    let ledger = inventory
+        .spend(
+            &doc.inventory.clone().unwrap_or_default(),
+            std::slice::from_ref(&cost),
+        )
+        .map_err(|_| ())?;
+
+    let mut seed = ctx.clock.unix_seconds().wrapping_add(cost.id);
+    let mut draw = |range: u32| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 8) % range
+    };
+    let mut drops = BTreeMap::<u32, u32>::new();
+    for _ in 0..cost.count {
+        let mut roll = draw(100);
+        let (_, candidates) = pools
+            .iter()
+            .find(|(weight, _)| {
+                if roll < *weight {
+                    true
+                } else {
+                    roll -= *weight;
+                    false
+                }
+            })
+            .ok_or(())?;
+        let id = candidates[draw(candidates.len() as u32) as usize];
+        let count = counts.entry(id).or_default();
+        *count = count.checked_add(1).ok_or(())?;
+        *drops.entry(id).or_default() += 1;
+    }
+    let equip = doc.equipment.get_or_insert_with(Default::default);
+    equip
+        .counts
+        .extend(drops.keys().map(|&id| (id, counts[&id])));
+    doc.inventory = Some(ledger);
+    Ok(drops
+        .into_iter()
+        .map(|(id, number)| Dropinfo {
+            r#type: DROP_EQUIPMENT,
+            id,
+            number,
+        })
+        .collect())
+}
+
 pub fn use_item(ctx: &Ctx<'_>, commander: Commander, request: Cs15002) -> Option<Sc15003> {
     let snapshot = ctx.snapshot?;
     let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
@@ -259,6 +363,13 @@ pub fn use_item(ctx: &Ctx<'_>, commander: Commander, request: Cs15002) -> Option
             id: request.id,
             count: u64::from(request.count),
         };
+        if usage == "usage_drop" && tech_pack_tiers(request.id).is_some() {
+            if !request.arg.is_empty() {
+                return Err(());
+            }
+            drops = open_tech_pack(ctx, doc, &inventory, cost)?;
+            return Ok(());
+        }
         if matches!(usage, "usage_skin_discount" | "usage_shop_discount") {
             let [shop_id] = request.arg.as_slice() else {
                 return Err(());

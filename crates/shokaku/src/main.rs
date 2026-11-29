@@ -2,7 +2,7 @@
 
 mod runtime;
 
-use runtime::handlers::Handlers;
+use runtime::handlers::{Handlers, ItemUseReplay};
 use shokaku::{
     bootstrap::{update_check::Gateway, version_check::VersionCheckSettings},
     login::snapshot::Snapshot,
@@ -548,9 +548,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         let client = admin_enabled.then(|| clients.register(peer, Arc::clone(&writer)));
         let auction_generation = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let mut session = Session::new(peer);
+        let mut item_use = ItemUseReplay::default();
         move |frame| {
             let packet = frame.packet_id;
-            let mut reply = handlers.dispatch(&mut session, frame);
+            let mut reply = handlers.dispatch(&mut session, frame, &mut item_use);
             if matches!(packet, 23409 | 23418) {
                 auction_generation.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
