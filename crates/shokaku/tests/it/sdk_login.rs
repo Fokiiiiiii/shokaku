@@ -72,6 +72,7 @@ fn command(address: &str) -> Command {
         .env_remove("SHOKAKU_LOCAL_ACCOUNT")
         .env_remove("SHOKAKU_LOCAL_PASSWORD_HASH")
         .env_remove("SHOKAKU_LOCAL_ACCOUNT_ID")
+        .env_remove("SHOKAKU_LOCAL_REGISTER_ID")
         .env_remove("SHOKAKU_LOGIN_SNAPSHOT")
         .env_remove("SHOKAKU_PLAYER_STATE")
         .env_remove("SHOKAKU_ALLOW_STATELESS")
@@ -335,6 +336,133 @@ struct CreateReply {
     result: u32,
     #[prost(uint32, required, tag = "2")]
     user_id: u32,
+}
+
+#[derive(Message)]
+struct Register {
+    #[prost(string, required, tag = "1")]
+    name: String,
+    #[prost(string, required, tag = "2")]
+    password: String,
+    #[prost(string, required, tag = "3")]
+    mail_box: String,
+}
+
+#[derive(Message)]
+struct RegisterReply {
+    #[prost(uint32, required, tag = "1")]
+    result: u32,
+}
+
+#[test]
+fn local_registration_accepts_jp_form_and_survives_restart() {
+    let path = support::temp_dir().join("local-registration.json");
+    let start = || {
+        let mut server = Server(
+            command("127.0.0.1:0")
+                .env_remove("SHOKAKU_GAMEDATA")
+                .env("SHOKAKU_LOCAL_REGISTER_ID", "190001")
+                .env("SHOKAKU_PLAYER_STATE", &path)
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let address = support::listening_address(&mut server.0);
+        (server, address)
+    };
+    let connect = |address| {
+        let stream = TcpStream::connect(address).unwrap();
+        stream
+            .set_read_timeout(Some(support::LOGIN_TIMEOUT))
+            .unwrap();
+        stream
+    };
+    let register = |address, name: &str| {
+        let mut stream = connect(address);
+        send(
+            &mut stream,
+            10001,
+            1,
+            &Register {
+                name: name.into(),
+                password: String::new(),
+                mail_box: String::new(),
+            }
+            .encode_to_vec(),
+        );
+        let frame = read_frame(&mut stream).unwrap().unwrap();
+        assert_eq!((frame.packet_id, frame.packet_index), (10002, 1));
+        RegisterReply::decode(frame.payload.as_slice())
+            .unwrap()
+            .result
+    };
+    let login = |address, password: &str| {
+        let mut stream = connect(address);
+        send(
+            &mut stream,
+            10020,
+            1,
+            &Login {
+                kind: Some(2),
+                arg1: Some("local-player".into()),
+                arg2: Some(password.into()),
+                arg3: Some(String::new()),
+                arg4: Some("0".into()),
+                key: Some("test".into()),
+                device: Some(11),
+            }
+            .encode_to_vec(),
+        );
+        let frame = read_frame(&mut stream).unwrap().unwrap();
+        assert_eq!(frame.packet_id, 10021);
+        LoginReply::decode(frame.payload.as_slice()).unwrap()
+    };
+
+    let (server, address) = start();
+    assert_ne!(register(address, ""), 0);
+    assert_eq!(register(address, "local-player"), 0);
+    assert_eq!(login(address, "").result, 0);
+    drop(server);
+
+    let (_server, address) = start();
+    assert_ne!(register(address, "other-player"), 0);
+    assert_ne!(login(address, "wrong").result, 0);
+    let reply = login(address, "");
+    assert_eq!((reply.result, reply.account_id), (0, 190001));
+    let mut stream = connect(address);
+    send(
+        &mut stream,
+        10022,
+        2,
+        &Join {
+            account_id: Some(reply.account_id),
+            ticket: Some(reply.ticket),
+            platform: Some("0".into()),
+            server_id: Some(1),
+            check_key: Some(String::new()),
+            device: Some("test".into()),
+        }
+        .encode_to_vec(),
+    );
+    let frame = read_frame(&mut stream).unwrap().unwrap();
+    assert_eq!(frame.packet_id, 10023);
+    let reply = JoinReply::decode(frame.payload.as_slice()).unwrap();
+    assert_eq!((reply.result, reply.user_id), (0, 0));
+    send(
+        &mut stream,
+        10024,
+        3,
+        &CreateRequest {
+            name: "Captain".into(),
+            ship: 101171,
+            device: "test".into(),
+        }
+        .encode_to_vec(),
+    );
+    let frame = read_frame(&mut stream).unwrap().unwrap();
+    assert_eq!(frame.packet_id, 10025);
+    let reply = CreateReply::decode(frame.payload.as_slice()).unwrap();
+    assert_eq!((reply.result, reply.user_id), (0, 190001));
 }
 
 fn new_sdk_join(address: std::net::SocketAddr, expected: u32) -> TcpStream {

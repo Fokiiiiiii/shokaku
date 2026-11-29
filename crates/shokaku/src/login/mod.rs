@@ -13,16 +13,18 @@ pub(crate) fn monday_reference(region: Region) -> u32 {
 
 mod wire;
 
+use crate::player::{state::PlayerState, store::StoreError};
 use crate::protocol::{Frame, encode_frame};
-use argon2::{Argon2, PasswordHash, PasswordVerifier};
+use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString};
 use prost::Message;
 use std::net::{IpAddr, SocketAddr};
 use std::num::NonZeroU32;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
 use wire::{
-    JoinRequest, JoinResponse, ListRequest, ListResponse, LoginRequest, LoginResponse, Server,
+    JoinRequest, JoinResponse, ListRequest, ListResponse, LoginRequest, LoginResponse,
+    RegisterRequest, RegisterResponse, Server,
 };
 
 const SERVER_ID: u32 = 1;
@@ -69,6 +71,12 @@ pub struct LocalAccount {
     name: String,
     password_hash: String,
     id: NonZeroU32,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct LocalRegistration {
+    name: String,
+    password_hash: String,
 }
 
 pub struct SdkAccount {
@@ -212,6 +220,7 @@ pub struct Lobby {
     server: Option<Server>,
     account: Option<LocalAccount>,
     sdk_account: Option<SdkAccount>,
+    registration: Option<(u32, Arc<Option<PlayerState>>)>,
     ticket: Mutex<Option<Ticket>>,
     creation_id: Option<Box<dyn Fn() -> u32 + Send + Sync>>,
 }
@@ -247,6 +256,7 @@ impl Lobby {
             }),
             account,
             sdk_account: None,
+            registration: None,
             ticket: Mutex::new(None),
             creation_id: None,
         }
@@ -266,6 +276,10 @@ impl Lobby {
         self.creation_id = Some(Box::new(reader));
     }
 
+    pub fn enable_local_registration(&mut self, id: NonZeroU32, state: Arc<Option<PlayerState>>) {
+        self.registration = Some((id.get(), state));
+    }
+
     fn visible_id(&self, id: u32) -> u32 {
         self.creation_id.as_ref().map_or(id, |reader| reader())
     }
@@ -280,6 +294,11 @@ impl Lobby {
             return None;
         }
         let (id, body) = match frame.packet_id {
+            10_001 if frame.payload.len() <= 2048 => {
+                let request = RegisterRequest::decode(frame.payload.as_slice()).ok()?;
+                let result = self.register(peer.ip(), request).err().unwrap_or(0);
+                (10_002, RegisterResponse { result }.encode_to_vec())
+            }
             10_018 => {
                 ListRequest::decode(frame.payload.as_slice()).ok()?.arg?;
                 (
@@ -370,19 +389,86 @@ impl Lobby {
         self.server.iter().cloned().collect()
     }
 
+    fn register(&self, ip: IpAddr, request: RegisterRequest) -> Result<(), u32> {
+        let (id, state) = self.registration.as_ref().ok_or(LOGIN_UNAVAILABLE)?;
+        if !ip.is_loopback() {
+            return Err(LOGIN_UNAVAILABLE);
+        }
+        let name = request
+            .account
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| {
+                !name.is_empty() && name.len() <= 128 && !name.chars().any(char::is_control)
+            })
+            .ok_or(INVALID_ACCOUNT)?;
+        let password = request
+            .password
+            .as_deref()
+            .filter(|value| value.len() <= 256)
+            .ok_or(INVALID_PASSWORD)?;
+        request.mail_box.ok_or(INVALID_ACCOUNT)?;
+        let state = state.as_ref().as_ref().ok_or(LOGIN_UNAVAILABLE)?;
+        let mut entropy = [0; 16];
+        getrandom::fill(&mut entropy).map_err(|_| LOGIN_UNAVAILABLE)?;
+        let salt = SaltString::encode_b64(&entropy).map_err(|_| LOGIN_UNAVAILABLE)?;
+        let password_hash = Argon2::default()
+            .hash_password(password.as_bytes(), &salt)
+            .map_err(|_| LOGIN_UNAVAILABLE)?
+            .to_string();
+        state
+            .write(Some(*id), |doc| {
+                if doc.local_registration.is_some() || doc.account_creation.is_some() {
+                    return Err(INVALID_ACCOUNT);
+                }
+                doc.local_registration = Some(LocalRegistration {
+                    name: name.to_owned(),
+                    password_hash,
+                });
+                Ok(())
+            })
+            .ok_or(LOGIN_UNAVAILABLE)?
+            .map_err(|error| match error {
+                StoreError::Rejected(result) => result,
+                _ => LOGIN_UNAVAILABLE,
+            })
+    }
+
     fn login(&self, ip: IpAddr, request: LoginRequest) -> Result<(u32, String), u32> {
-        let account = self.account.as_ref().ok_or(INVALID_ACCOUNT)?;
+        if !ip.is_loopback() {
+            return Err(INVALID_ACCOUNT);
+        }
+        let registered = self.registration.as_ref().and_then(|(id, state)| {
+            let credentials = state
+                .as_ref()
+                .as_ref()?
+                .read(Some(*id), |doc| doc.local_registration.clone())??;
+            Some((*id, credentials))
+        });
+        let (id, account_name, password_hash) = match (&self.account, &registered) {
+            (Some(account), _) => (
+                account.id(),
+                account.name.as_str(),
+                account.password_hash.as_str(),
+            ),
+            (None, Some((id, credentials))) => (
+                *id,
+                credentials.name.as_str(),
+                credentials.password_hash.as_str(),
+            ),
+            (None, None) => return Err(INVALID_ACCOUNT),
+        };
         let name = request.arg1.as_deref().ok_or(INVALID_ACCOUNT)?.trim();
-        if !ip.is_loopback() || name != account.name.trim() {
+        if name != account_name.trim() {
             return Err(INVALID_ACCOUNT);
         }
         let password = request
             .arg2
             .as_deref()
-            .filter(|value| !value.is_empty() && value.len() <= 256)
+            .filter(|value| (self.account.is_none() || !value.is_empty()) && value.len() <= 256)
             .ok_or(INVALID_PASSWORD)?;
         let mut pending = self.ticket.try_lock().map_err(|_| LOGIN_UNAVAILABLE)?;
-        let hash = PasswordHash::new(&account.password_hash).map_err(|_| LOGIN_UNAVAILABLE)?;
+        let hash = PasswordHash::new(password_hash).map_err(|_| LOGIN_UNAVAILABLE)?;
         Argon2::default()
             .verify_password(password.as_bytes(), &hash)
             .map_err(|_| INVALID_PASSWORD)?;
@@ -392,14 +478,14 @@ impl Lobby {
         let value = format!("{:032x}", u128::from_be_bytes(entropy));
         *pending = Some(Ticket {
             value: value.clone(),
-            account_id: account.id.get(),
+            account_id: id,
             ip,
             expires: Instant::now() + Duration::from_secs(600),
             reusable: false,
             previous: None,
-            presented_id: account.id.get(),
+            presented_id: id,
         });
-        Ok((account.id.get(), value))
+        Ok((id, value))
     }
 
     fn sdk_login(&self, ip: IpAddr, request: LoginRequest) -> Result<(u32, String), u32> {
@@ -447,9 +533,6 @@ impl Lobby {
         request.platform?;
         request.check_key?;
         request.device_id?;
-        if self.account.is_none() && self.sdk_account.is_none() {
-            return Some(None);
-        }
         let mut pending = self.ticket.lock().ok()?;
         let Some(issued) = pending.as_mut() else {
             return Some(None);

@@ -1,5 +1,21 @@
 use prost::Message;
 
+#[derive(Message)]
+pub(super) struct RegisterRequest {
+    #[prost(string, optional, tag = "1")]
+    pub account: Option<String>,
+    #[prost(string, optional, tag = "2")]
+    pub password: Option<String>,
+    #[prost(string, optional, tag = "3")]
+    pub mail_box: Option<String>,
+}
+
+#[derive(Message)]
+pub(super) struct RegisterResponse {
+    #[prost(uint32, required, tag = "1")]
+    pub result: u32,
+}
+
 #[derive(Clone, Message)]
 pub(super) struct Server {
     #[prost(uint32, repeated, packed = "false", tag = "1")]

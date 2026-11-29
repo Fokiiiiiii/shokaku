@@ -153,6 +153,8 @@ pub struct PlayerDocument {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_creation: Option<crate::login::account_creation::AccountCreation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_registration: Option<crate::login::LocalRegistration>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attire: Option<crate::player::attire_packets::AttireState>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cheater_marks: Vec<crate::player::cheater_mark::CheaterMark>,
@@ -653,6 +655,7 @@ impl Default for PlayerDocument {
             remaster_tickets: None,
             remaster_awards: None,
             account_creation: None,
+            local_registration: None,
             attire: None,
             cheater_marks: Vec::new(),
             tutorial: None,

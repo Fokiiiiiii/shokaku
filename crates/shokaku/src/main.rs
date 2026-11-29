@@ -14,6 +14,7 @@ use std::env;
 use std::error::Error;
 use std::io::{self, ErrorKind, Write, stderr};
 use std::net::{SocketAddr, TcpListener};
+use std::num::NonZeroU32;
 use std::sync::{Arc, mpsc};
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -132,6 +133,27 @@ fn main() -> Result<(), Box<dyn Error>> {
     let version_check = Arc::new(version_check);
     let account = local_account()?;
     let sdk_account = sdk_account()?;
+    let registration_id = match env::var("SHOKAKU_LOCAL_REGISTER_ID") {
+        Ok(value) => Some(value.parse::<NonZeroU32>().map_err(|_| {
+            io::Error::new(ErrorKind::InvalidInput, "invalid SHOKAKU_LOCAL_REGISTER_ID")
+        })?),
+        Err(env::VarError::NotPresent) => None,
+        Err(error) => return Err(error.into()),
+    };
+    let state_path = env::var_os("SHOKAKU_PLAYER_STATE");
+    if registration_id.is_some()
+        && (account.is_some()
+            || sdk_account.is_some()
+            || env::var_os("SHOKAKU_LOGIN_SNAPSHOT").is_some()
+            || state_path.is_none()
+            || addresses.iter().any(|address| !address.ip().is_loopback()))
+    {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "local registration requires a loopback listener and player state without other accounts or a snapshot",
+        )
+        .into());
+    }
     if account.is_some() && sdk_account.is_some() {
         return Err(io::Error::new(
             ErrorKind::InvalidInput,
@@ -142,7 +164,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let account_id = account
         .as_ref()
         .map(LocalAccount::id)
-        .or_else(|| sdk_account.as_ref().map(SdkAccount::id));
+        .or_else(|| sdk_account.as_ref().map(SdkAccount::id))
+        .or(registration_id.map(NonZeroU32::get));
     if account.is_some() && addresses.iter().any(|address| !address.ip().is_loopback()) {
         return Err(io::Error::new(
             ErrorKind::InvalidInput,
@@ -170,7 +193,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .into());
     }
     if snapshot.is_none()
-        && sdk_account.is_some()
+        && (sdk_account.is_some() || registration_id.is_some())
         && !shokaku::login::new_account::creation_sync_ready(
             region,
             account_id.unwrap(),
@@ -183,7 +206,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         )
         .into());
     }
-    let state_path = env::var_os("SHOKAKU_PLAYER_STATE");
     if sdk_account.is_some() && snapshot.is_none() && state_path.is_none() {
         return Err(io::Error::new(
             ErrorKind::InvalidInput,
@@ -197,7 +219,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         eprintln!("warning: state-dependent features are disabled");
     }
-    let player_state = env::var_os("SHOKAKU_PLAYER_STATE")
+    let player_state = state_path
+        .as_deref()
         .map(|path| {
             let account_id = account_id.ok_or_else(|| {
                 io::Error::new(
@@ -223,7 +246,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     snapshot.fleet_groups().as_deref(),
                 )
             } else {
-                let path = std::path::Path::new(&path);
+                let path = std::path::Path::new(path);
                 if !path.exists() {
                     let doc = shokaku::player::document::PlayerDocument {
                         region: match region {
@@ -447,6 +470,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         Some(account) => Lobby::with_sdk_advertised_address(region, advertised, account),
         None => Lobby::with_advertised_address(region, advertised, account),
     };
+    if let Some(id) = registration_id {
+        lobby.enable_local_registration(id, Arc::clone(&player_state));
+    }
     if snapshot.is_none() && player_state.is_some() {
         let state = Arc::clone(&player_state);
         let id = account_id.unwrap();
