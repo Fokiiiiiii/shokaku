@@ -629,6 +629,7 @@ impl GameData {
         for name in [
             "ins_unlock",
             "ins_chat_group",
+            "ins_chat_language",
             "ins_telephone_group",
             "ins_template",
             "ins_player_template",
