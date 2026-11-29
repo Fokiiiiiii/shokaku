@@ -11,7 +11,6 @@ const CLASS_FIELD_RESOURCE: u32 = 10;
 const CLASS_EXP_PACK: u32 = 16_501;
 const CLASS_EXP_PER_PACK: u32 = 3_000;
 const CLASS_EXP_PACK_CAP: u64 = 3_000;
-const MAX_DAILY_QUICK_FINISHES: u32 = 1;
 #[cfg(test)]
 const SKILL_LEVEL_EXP: [u32; 9] = [100, 200, 400, 800, 1_400, 2_200, 3_200, 4_400, 5_800];
 const MAX_ACADEMY_SHIPS: usize = 20_000;
@@ -61,6 +60,14 @@ pub struct AcademyState {
 }
 
 impl AcademyState {
+    fn quick_finishes_used(&self, today: u32, imported: u32) -> u32 {
+        match self.quick_finish_day {
+            0 => imported,
+            day if day == today => self.quick_finishes_used,
+            _ => 0,
+        }
+    }
+
     pub(crate) fn valid(&self) -> bool {
         self.finished_rooms.len() <= MAX_ACADEMY_ROOMS
             && self.ship_updates.len() <= MAX_ACADEMY_SHIPS
@@ -309,10 +316,6 @@ fn class_pack_count(available_exp: u64, owned_packs: u64) -> u64 {
         .min(CLASS_EXP_PACK_CAP.saturating_sub(owned_packs))
 }
 
-fn quick_finish_available(used: u32) -> bool {
-    used < MAX_DAILY_QUICK_FINISHES
-}
-
 pub fn use_ship_exp_books(
     ctx: &Ctx<'_>,
     commander: Commander,
@@ -407,11 +410,18 @@ pub fn quick_finish_lesson(
         return Some(Sc22015 { result: 1 });
     };
     let now = ctx.clock.unix_seconds();
+    let limit = super::skill_academy::quick_finish_limit(ctx, now);
     let result = with_state(ctx, commander, |doc| {
-        let saved = doc
-            .academy
-            .as_ref()
-            .and_then(|a| a.lessons.get(&request.roomid));
+        let today = day_key(now, &doc.region);
+        let state = doc.academy.as_ref();
+        let imported = academy_snapshot.daily_finish_buff_cnt;
+        let used = state.map_or(imported, |state| state.quick_finishes_used(today, imported));
+        if used >= limit
+            || state.is_some_and(|state| state.finished_rooms.contains(&request.roomid))
+        {
+            return Err(());
+        }
+        let saved = state.and_then(|state| state.lessons.get(&request.roomid));
         let lesson = saved
             .map(|lesson| lesson.to_proto())
             .or_else(|| {
@@ -446,21 +456,8 @@ pub fn quick_finish_lesson(
         )
         .ok_or(())?;
         let entry = doc.academy.get_or_insert_with(AcademyState::default);
-        let today = day_key(now, &doc.region);
-        if entry.quick_finish_day != today {
-            entry.quick_finish_day = today;
-            entry.quick_finishes_used = if entry.quick_finishes_used == 0 {
-                academy_snapshot.daily_finish_buff_cnt
-            } else {
-                0
-            };
-        }
-        if !quick_finish_available(entry.quick_finishes_used)
-            || entry.finished_rooms.contains(&request.roomid)
-        {
-            return Err(());
-        }
-        entry.quick_finishes_used += 1;
+        entry.quick_finish_day = today;
+        entry.quick_finishes_used = used + 1;
         entry.finished_rooms.insert(request.roomid);
         entry.lessons.remove(&request.roomid);
         entry.ship_updates.insert(ship.id, ship.encode_to_vec());
@@ -563,11 +560,8 @@ pub(crate) fn project_academy(
     message
         .skill_class_list
         .retain(|lesson| !state.finished_rooms.contains(&lesson.room_id));
-    if state.quick_finish_day == day_key(now, region) {
-        message.daily_finish_buff_cnt = state.quick_finishes_used;
-    } else if state.quick_finishes_used != 0 {
-        message.daily_finish_buff_cnt = 0;
-    }
+    message.daily_finish_buff_cnt =
+        state.quick_finishes_used(day_key(now, region), message.daily_finish_buff_cnt);
     Some(message.encode_to_vec())
 }
 
@@ -648,11 +642,5 @@ mod tests {
     fn server_day_offsets_follow_region_clock() {
         let ts = 1_700_000_000;
         assert_eq!(day_key(ts, "JP"), day_key(ts + 16 * 3600, "EN"));
-    }
-
-    #[test]
-    fn quick_finish_uses_lua_count_as_already_used() {
-        assert!(quick_finish_available(0));
-        assert!(!quick_finish_available(1));
     }
 }
