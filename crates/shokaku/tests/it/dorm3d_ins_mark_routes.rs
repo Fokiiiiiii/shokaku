@@ -2,10 +2,95 @@ use crate::common;
 use prost::Message;
 use shokaku::{
     login::{Region, snapshot::Snapshot},
-    proto::{ApartmentIns, CommInfo, Cs28026, FriendCircleInfo, Sc28000, Sc28027},
+    proto::{
+        ApartmentIns, CommInfo, Cs28026, Cs28028, FriendCircleInfo, Sc28000, Sc28027, Sc28029,
+    },
     protocol::read_frame,
 };
 use std::{fs, path::PathBuf};
+
+#[test]
+fn dorm3d_ins_jp_post_reply_accepts_configured_choice_and_persists() {
+    let (Some(snapshot), Some(data)) = (
+        std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE"),
+        std::env::var_os("SHOKAKU_TEST_GAMEDATA"),
+    ) else {
+        return;
+    };
+    const SHIP: u32 = 10517;
+    const POST: u32 = 10517201;
+    let snapshot = PathBuf::from(snapshot);
+    let data = PathBuf::from(data);
+    let profile = Snapshot::load(&snapshot, Region::Jp, 190001)
+        .unwrap()
+        .authenticated_profile(190001)
+        .unwrap();
+    let state = crate::support::temp_dir().join("ins-reply.json");
+    let ins = ApartmentIns {
+        ship_group: SHIP,
+        friend_list: vec![FriendCircleInfo {
+            id: POST,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    fs::write(
+        &state,
+        serde_json::json!({
+            "region":"JP", "account_id":190001, "commander_id":profile.commander_id,
+            "exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]},
+            "guild_membership":"not_joined", "dorm3d":{"ins":{(SHIP.to_string()):ins.encode_to_vec()}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    {
+        let (_server, _, mut client) = common::launch(&snapshot, &state, Some(&data));
+        common::login(&mut client);
+        for (chat_id, value, expected) in [(11, 1, 1), (9, 2, 1), (9, 1, 0), (9, 1, 1)] {
+            let request = Cs28028 {
+                ship_id: SHIP,
+                r#type: 2,
+                id: POST,
+                chat_id,
+                value,
+            };
+            common::send(&mut client, 28028, 5, &request.encode_to_vec());
+            let frame = read_frame(&mut client).unwrap().unwrap();
+            assert_eq!((frame.packet_id, frame.packet_index), (28029, 5));
+            assert_eq!(
+                Sc28029::decode(frame.payload.as_slice()).unwrap().result,
+                expected,
+                "chat_id={chat_id}, value={value}"
+            );
+        }
+    }
+    let (_server, _, mut client) = common::launch(&snapshot, &state, Some(&data));
+    common::login(&mut client);
+    common::send(&mut client, 11001, 6, &[8, 1]);
+    loop {
+        let frame = read_frame(&mut client).unwrap().unwrap();
+        if frame.packet_id == 28000 {
+            let data = Sc28000::decode(frame.payload.as_slice()).unwrap();
+            let ins = data
+                .ins
+                .iter()
+                .find(|entry| entry.ship_group == SHIP)
+                .unwrap();
+            let post = ins
+                .friend_list
+                .iter()
+                .find(|entry| entry.id == POST)
+                .unwrap();
+            assert_eq!(post.reply_list.len(), 1);
+            let reply = &post.reply_list[0];
+            assert_eq!((reply.key, reply.value), (9, 1));
+            assert!(reply.time > 0);
+            break;
+        }
+        assert_ne!(frame.packet_id, 11002);
+    }
+}
 
 #[test]
 fn dorm3d_ins_marks_are_atomic_and_persist() {

@@ -631,6 +631,7 @@ impl GameData {
             "ins_chat_group",
             "ins_telephone_group",
             "ins_template",
+            "ins_player_template",
             "collection_template",
             "dialogue_group",
             "rooms",

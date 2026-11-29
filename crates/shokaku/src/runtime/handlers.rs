@@ -362,7 +362,11 @@ mod tests {
     use super::*;
     use shokaku::{
         login::account_creation::AccountCreation,
-        player::{commander_lookup::AuthenticatedProfile, document::PlayerDocument, store},
+        player::{
+            commander_lookup::AuthenticatedProfile,
+            document::PlayerDocument,
+            store::{self, StoreError},
+        },
     };
 
     #[test]
@@ -411,23 +415,22 @@ mod tests {
             frame_log: None,
         };
         handlers.with_context(Some(id), |ctx| assert!(ctx.snapshot.is_none()));
-        handlers
-            .player_state
-            .as_ref()
-            .as_ref()
-            .unwrap()
-            .write(Some(id), |doc| {
-                doc.account_creation = Some(AccountCreation {
-                    id,
-                    name: "Player".into(),
-                    ship_id: new_account::starter_ships(Region::Jp)[0],
-                    created_at: 1_700_000_000,
-                });
-                Ok::<_, ()>(())
-            })
-            .unwrap()
-            .ok()
-            .unwrap();
+        let state = handlers.player_state.as_ref().as_ref().unwrap();
+        let check_save = |result| match result {
+            Some(Ok(())) => {}
+            Some(Err(StoreError::Persist(error))) => panic!("could not save test state: {error}"),
+            Some(Err(StoreError::Rejected(()))) => panic!("test state update was rejected"),
+            None => panic!("test state is unavailable for account {id}"),
+        };
+        check_save(state.write(Some(id), |doc| {
+            doc.account_creation = Some(AccountCreation {
+                id,
+                name: "Player".into(),
+                ship_id: new_account::starter_ships(Region::Jp)[0],
+                created_at: 1_700_000_000,
+            });
+            Ok(())
+        }));
         let clone = handlers.clone();
         handlers.with_context(Some(id), |first| {
             clone.with_context(Some(id), |next| {
@@ -440,17 +443,10 @@ mod tests {
         handlers.with_context(None, |ctx| assert!(ctx.snapshot.is_none()));
         handlers.with_context(Some(id + 1), |ctx| assert!(ctx.snapshot.is_none()));
         let set_level = |level| {
-            let saved = handlers
-                .player_state
-                .as_ref()
-                .as_ref()
-                .unwrap()
-                .write(Some(id), |doc| {
-                    doc.gm.get_or_insert_with(Default::default).commander_level = Some(level);
-                    Ok::<_, ()>(())
-                })
-                .unwrap();
-            assert!(saved.is_ok());
+            check_save(state.write(Some(id), |doc| {
+                doc.gm.get_or_insert_with(Default::default).commander_level = Some(level);
+                Ok(())
+            }));
         };
         let level = |snapshot: &Snapshot| snapshot.authenticated_profile(id).unwrap().level;
         set_level(25);
