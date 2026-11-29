@@ -77,7 +77,7 @@ fn connect_retry(address: SocketAddr) -> TcpStream {
     for _ in 0..100 {
         if let Ok(stream) = TcpStream::connect(address) {
             stream
-                .set_read_timeout(Some(Duration::from_secs(2)))
+                .set_read_timeout(Some(Duration::from_secs(10)))
                 .unwrap();
             return stream;
         }

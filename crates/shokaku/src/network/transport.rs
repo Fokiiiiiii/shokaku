@@ -145,6 +145,7 @@ where
                                 order.as_deref(),
                                 handle(peer, Arc::clone(&writer)),
                             );
+                            let _ = writer.stream.shutdown(Shutdown::Both);
                         })?;
                         connections.push(Connection { socket, worker });
                         accepted = true;

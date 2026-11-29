@@ -1,6 +1,9 @@
 use crate::{
-    inventory::ledger as inventory, network::router::Ctx, packet::Packet,
-    player::gamedata::GameData, proto,
+    inventory::ledger as inventory,
+    network::router::Ctx,
+    packet::Packet,
+    player::{document::PlayerDocument, gamedata::GameData},
+    proto,
 };
 use prost::Message;
 use serde::{Deserialize, Serialize};
@@ -101,7 +104,7 @@ pub fn build(
     commander: crate::network::router::Commander,
     request: proto::Cs12002,
 ) -> Option<proto::Sc12003> {
-    queue_build(ctx, commander, request, false)
+    queue_build(ctx, commander, request, false, |_| Ok(()))
 }
 
 pub(crate) fn build_activity(
@@ -109,7 +112,16 @@ pub(crate) fn build_activity(
     commander: crate::network::router::Commander,
     request: proto::Cs12002,
 ) -> Option<proto::Sc12003> {
-    queue_build(ctx, commander, request, true)
+    queue_build(ctx, commander, request, true, |_| Ok(()))
+}
+
+pub(crate) fn build_event_pool(
+    ctx: &Ctx<'_>,
+    commander: crate::network::router::Commander,
+    request: proto::Cs12002,
+    update_activity: impl FnOnce(&mut PlayerDocument) -> Result<(), ()>,
+) -> Option<proto::Sc12003> {
+    queue_build(ctx, commander, request, false, update_activity)
 }
 
 fn queue_build(
@@ -117,6 +129,7 @@ fn queue_build(
     commander: crate::network::router::Commander,
     request: proto::Cs12002,
     limited: bool,
+    update_activity: impl FnOnce(&mut PlayerDocument) -> Result<(), ()>,
 ) -> Option<proto::Sc12003> {
     let mut response = proto::Sc12003 {
         result: 1,
@@ -158,6 +171,7 @@ fn queue_build(
         .map(|message| message.worklist_list)
         .unwrap_or_default();
     let result = state.write(Some(commander.0), |doc| {
+        update_activity(doc)?;
         if limited {
             let event = doc
                 .gm_event

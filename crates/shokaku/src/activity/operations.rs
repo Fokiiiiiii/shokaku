@@ -3,7 +3,9 @@ use crate::{
     inventory::ledger::{Drop, DropKind, Inventory},
     network::router::{Commander, Ctx, Reply},
     player::document::PlayerDocument,
-    proto::{Activityinfo, Cs11202, Dropinfo, Sc11200, Sc11201, Sc11203, Sc12042, Shipinfo},
+    proto::{
+        Activityinfo, Cs11202, Cs12002, Dropinfo, Sc11200, Sc11201, Sc11203, Sc12042, Shipinfo,
+    },
 };
 use prost::Message;
 use serde_json::Value;
@@ -13,6 +15,7 @@ mod expedition;
 
 pub(crate) use exchange::add_meta_activity;
 
+const BUILD_POOL: u32 = 1;
 const VOTE: u32 = 19;
 const EXPEDITION: u32 = 73;
 const MANUAL_SIGN: u32 = 109;
@@ -148,6 +151,29 @@ impl PermanentState {
     fn operation_info(&self, id: u32) -> Option<Activityinfo> {
         Activityinfo::decode(self.operation_activities.get(&id)?.as_slice()).ok()
     }
+
+    fn active_operation(
+        &self,
+        id: u32,
+        now: u32,
+        default_info: impl FnOnce() -> Option<Activityinfo>,
+    ) -> Option<Activityinfo> {
+        let base = self
+            .rerun_activities
+            .get(&id)
+            .or_else(|| self.fleets.get(&id).filter(|_| self.running.contains(&id)))
+            .and_then(|bytes| Activityinfo::decode(bytes.as_slice()).ok())
+            .or_else(default_info)
+            .filter(|info| {
+                !self.finished.contains(&id) && (info.stop_time == 0 || now < info.stop_time)
+            })?;
+        let Some(mut info) = self.operation_info(id) else {
+            return Some(base);
+        };
+        info.stop_time = base.stop_time;
+        info.group_list = base.group_list;
+        Some(info)
+    }
 }
 
 pub(super) fn activity_start(template: &Value, region: &str) -> Option<u32> {
@@ -186,8 +212,10 @@ pub(super) fn route(ctx: &Ctx<'_>, commander: Commander, req: Cs11202) -> Option
     let Some(kind) = template.get("type").and_then(number) else {
         return Some(failed.into());
     };
-    if !matches!(kind, VOTE | EXPEDITION | MANUAL_SIGN | exchange::COUPON)
-        && !exchange::is_meta_shop(template)
+    if !matches!(
+        kind,
+        BUILD_POOL | VOTE | EXPEDITION | MANUAL_SIGN | exchange::COUPON
+    ) && !exchange::is_meta_shop(template)
     {
         return Some(failed.into());
     }
@@ -203,33 +231,84 @@ pub(super) fn route(ctx: &Ctx<'_>, commander: Commander, req: Cs11202) -> Option
                 .into_iter()
                 .find(|info| info.id == req.activity_id)
         });
+    let default_info =
+        || snapshot_info.or_else(|| exchange::default_meta_activity(data, req.activity_id));
+    if kind == BUILD_POOL && req.cmd == 1 {
+        let Some(id) = template.get("config_id").and_then(number) else {
+            return Some(failed.into());
+        };
+        let count = req.arg1.unwrap_or_default();
+        let built = crate::ship::build_retire::build_event_pool(
+            ctx,
+            commander,
+            Cs12002 {
+                id,
+                count,
+                costtype: req.arg2.unwrap_or_default(),
+            },
+            |doc| {
+                let permanent = doc.activity_permanent.get_or_insert_with(Default::default);
+                let mut info = permanent
+                    .active_operation(req.activity_id, now, default_info)
+                    .ok_or(())?;
+                info.data1 = Some(
+                    info.data1
+                        .unwrap_or_default()
+                        .checked_add(count)
+                        .ok_or(())?,
+                );
+                permanent
+                    .operation_activities
+                    .insert(req.activity_id, info.encode_to_vec());
+                Ok(())
+            },
+        )?;
+        return Some(
+            Sc11203 {
+                result: built.result,
+                build: built.build_info,
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
     let inventory = snapshot_inventory(ctx);
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let permanent = doc.activity_permanent.get_or_insert_with(Default::default);
-        let base = permanent
-            .rerun_activities
-            .get(&req.activity_id)
-            .or_else(|| {
-                permanent
-                    .fleets
-                    .get(&req.activity_id)
-                    .filter(|_| permanent.running.contains(&req.activity_id))
-            })
-            .and_then(|bytes| Activityinfo::decode(bytes.as_slice()).ok())
-            .or(snapshot_info)
-            .or_else(|| exchange::default_meta_activity(data, req.activity_id))
-            .filter(|info| {
-                !permanent.finished.contains(&info.id)
-                    && (info.stop_time == 0 || now < info.stop_time)
-            })
-            .ok_or(())?;
         let mut info = permanent
-            .operation_info(req.activity_id)
-            .unwrap_or_else(|| base.clone());
-        info.stop_time = base.stop_time;
-        info.group_list = base.group_list;
+            .active_operation(req.activity_id, now, default_info)
+            .ok_or(())?;
         let mut reply = Sc11203::default();
         match kind {
+            BUILD_POOL if req.cmd == 2 => {
+                let row = data
+                    .world_config("ship_data_create_exchange", req.activity_id)
+                    .ok_or(())?;
+                let cost = row
+                    .get("exchange_request")
+                    .and_then(number)
+                    .filter(|&cost| cost > 0)
+                    .ok_or(())?;
+                let limit = row
+                    .get("exchange_available_times")
+                    .and_then(number)
+                    .ok_or(())?;
+                let exchanged = info.data2.unwrap_or_default();
+                if exchanged >= limit || info.data1.unwrap_or_default() / cost <= exchanged {
+                    return Err(());
+                }
+                let ship = row
+                    .get("exchange_ship_id")
+                    .and_then(|ships| ships.get(0))
+                    .and_then(number)
+                    .ok_or(())?;
+                info.data2 = Some(exchanged + 1);
+                reply.award_list.push(Dropinfo {
+                    r#type: 4,
+                    id: ship,
+                    number: 1,
+                });
+            }
             MANUAL_SIGN => {
                 let rewards = data
                     .world_config("activity_event_sign", req.activity_id)

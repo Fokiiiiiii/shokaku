@@ -1,7 +1,10 @@
-use shokaku::network::transport::{parse_listen_addresses, serve, serve_many};
+use shokaku::network::transport::{
+    parse_listen_addresses, serve, serve_many, serve_many_with_pushes,
+};
 use shokaku::protocol::{encode_frame, read_frame};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
@@ -85,6 +88,31 @@ fn serves_split_frames_and_stops_with_active_connections() {
     drop(client);
     server.join().unwrap().unwrap();
     assert!(TcpStream::connect(address).is_err());
+}
+
+#[test]
+fn invalid_frame_closes_connection_while_push_writer_is_retained() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (writer_tx, writer_rx) = mpsc::channel();
+    let server = crate::support::ServerThread::spawn(move |stop_rx| {
+        serve_many_with_pushes(vec![listener], stop_rx, None, move |_, writer| {
+            writer_tx.send(writer).unwrap();
+            |_| None
+        })
+    });
+
+    let mut client = TcpStream::connect(address).unwrap();
+    let writer = writer_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    client.write_all(&[0, 4]).unwrap();
+    assert_eq!(client.read(&mut [0]).unwrap(), 0);
+    drop(writer);
+
+    server.stop();
+    server.join().unwrap().unwrap();
 }
 
 #[test]

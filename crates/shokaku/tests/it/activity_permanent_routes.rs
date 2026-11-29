@@ -121,6 +121,154 @@ fn enroll(state: &PlayerState, info: Activityinfo) {
 }
 
 #[test]
+fn limited_build_charges_and_persists_queue_and_activity_count() {
+    let Some(fixture) = Fixture::new(1_795_900_000) else {
+        return;
+    };
+    let state = fixture.load();
+    let id = 51401;
+    enroll(
+        &state,
+        Activityinfo {
+            id,
+            data1: Some(7),
+            stop_time: fixture.clock.0 + 10,
+            ..Default::default()
+        },
+    );
+    let ctx = fixture.context(&state);
+    let request = Cs11202 {
+        activity_id: id,
+        cmd: 1,
+        arg1: Some(1),
+        arg2: Some(0),
+        ..Default::default()
+    };
+    let base = Inventory::from_login(
+        fixture.snapshot.payload(11003).unwrap(),
+        fixture.snapshot.payload(15001).unwrap(),
+    )
+    .unwrap();
+    let seeded = state
+        .write(Some(ACCOUNT.0), |doc| {
+            use shokaku::inventory::ledger::Drop;
+            doc.inventory = Some(
+                base.grant(
+                    &Default::default(),
+                    &[
+                        Drop {
+                            kind: DropKind::Resource,
+                            id: 1,
+                            count: 100_000,
+                        },
+                        Drop {
+                            kind: DropKind::Item,
+                            id: 20001,
+                            count: 100,
+                        },
+                    ],
+                )
+                .unwrap(),
+            );
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+    assert!(seeded.is_ok());
+
+    let reply = permanent::operation(&ctx, ACCOUNT, request.clone())
+        .unwrap()
+        .response;
+    assert_eq!(reply.result, 0);
+    assert_eq!(reply.build.len(), 1);
+    assert_eq!(reply.build[0].build_id, 4);
+    drop(state);
+
+    let state = fixture.load();
+    assert_eq!(fixture.login_activity(&state, id).data1, Some(8));
+    let ctx = fixture.context(&state);
+    let expired_clock = FixedClock(fixture.clock.0 + 10);
+    let expired = Ctx {
+        clock: &expired_clock,
+        ..ctx
+    };
+    assert_ne!(
+        permanent::operation(&expired, ACCOUNT, request)
+            .unwrap()
+            .response
+            .result,
+        0
+    );
+    state
+        .read(Some(ACCOUNT.0), |doc| {
+            let stock = base.effective(doc.inventory.as_ref().unwrap());
+            assert_eq!(
+                stock.balance(DropKind::Resource, 1),
+                base.balance(DropKind::Resource, 1) + 98_500
+            );
+            assert_eq!(
+                stock.balance(DropKind::Item, 20001),
+                base.balance(DropKind::Item, 20001) + 98
+            );
+            let queue = doc.ship_build_queue.as_ref().unwrap();
+            assert_eq!(
+                queue.entries.last().unwrap().finish_time,
+                reply.build[0].finish_time
+            );
+        })
+        .unwrap();
+}
+
+#[test]
+fn limited_build_exchange_grants_the_configured_ship_once_at_the_limit() {
+    let Some(fixture) = Fixture::new(1_795_900_001) else {
+        return;
+    };
+    let state = fixture.load();
+    let id = 51147;
+    enroll(
+        &state,
+        Activityinfo {
+            id,
+            data1: Some(800),
+            data2: Some(3),
+            stop_time: fixture.clock.0 + 10,
+            ..Default::default()
+        },
+    );
+    let ctx = fixture.context(&state);
+    let request = Cs11202 {
+        activity_id: id,
+        cmd: 2,
+        arg1: Some(0),
+        arg2: Some(0),
+        ..Default::default()
+    };
+    let reply = permanent::operation(&ctx, ACCOUNT, request.clone()).unwrap();
+    assert_eq!(reply.response.result, 0);
+    assert_eq!(
+        reply.response.award_list,
+        [Dropinfo {
+            r#type: 4,
+            id: 304091,
+            number: 1
+        }],
+    );
+    assert_eq!(reply.pushes[0].packet_id, 12042);
+    let ships = Sc12042::decode(reply.pushes[0].payload.as_slice()).unwrap();
+    assert_eq!(ships.ship_list.len(), 1);
+    drop(state);
+
+    let state = fixture.load();
+    let info = fixture.login_activity(&state, id);
+    assert_eq!(info.data1, Some(800));
+    assert_eq!(info.data2, Some(4));
+    let rejected = permanent::operation(&fixture.context(&state), ACCOUNT, request).unwrap();
+    assert_ne!(rejected.response.result, 0);
+    assert!(rejected.response.award_list.is_empty());
+    assert!(rejected.pushes.is_empty());
+}
+
+#[test]
 fn vote_spends_tickets_and_feeds_rank_and_login_after_reload() {
     let Some(fixture) = Fixture::new(1_765_000_000) else {
         return;

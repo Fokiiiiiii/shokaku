@@ -704,6 +704,7 @@ impl GameData {
             "activity_vote",
             "blackfriday_shop_template",
             "ship_data_create_material",
+            "ship_data_create_exchange",
             "ship_data_by_type",
             "ship_data_by_star",
             "return_sign_template",
