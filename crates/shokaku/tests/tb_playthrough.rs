@@ -22,6 +22,25 @@ fn table(root: &Path, name: &str) -> BTreeMap<u32, Value> {
         .collect()
 }
 
+fn edit_tb(state: &PlayerState, id: u32, edit: impl FnOnce(&mut Tbinfo)) {
+    let edited = state
+        .write(Some(190001), |doc| {
+            let character = doc
+                .new_educate
+                .as_mut()
+                .unwrap()
+                .characters
+                .get_mut(&id)
+                .unwrap();
+            let mut tb = Tbinfo::decode(character.tb.as_slice()).unwrap();
+            edit(&mut tb);
+            character.tb = tb.encode_to_vec();
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+    assert!(edited.is_ok(), "character {id}");
+}
+
 fn read(ctx: &Ctx<'_>, id: u32) -> Sc29002 {
     let reply = new_lifecycle::request(ctx, Commander(190001), Cs29001 { id }).unwrap();
     assert_eq!(reply.result, 0);
@@ -155,6 +174,7 @@ fn jp_new_educate_playthroughs_persist_through_endings() {
     let nodes = table(&root, "node");
     let conditions = table(&root, "condition");
     let events = table(&root, "site_event_group");
+    let shops = table(&root, "shop");
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, _, _) = common::start(&path, &snapshot);
     drop(server);
@@ -181,10 +201,10 @@ fn jp_new_educate_playthroughs_persist_through_endings() {
         };
     }
 
-    for (id, normal, travel, shop) in [(1, 1, 4, 5), (2, 7, 10, 3002)] {
+    for (id, normal, travel, shop, branch_event) in [(1, 1, 4, 5, 4101), (2, 7, 10, 3002, 3200101)]
+    {
         let finish = |ctx: &Ctx<'_>, node| finish_nodes(ctx, id, node, &nodes, &conditions);
         let mut state = load();
-        let mut branched = false;
         for turn in 1..=20 {
             let ctx = context!(&state);
             assert_eq!(read(&ctx, id).tb.round.round, turn);
@@ -243,22 +263,19 @@ fn jp_new_educate_playthroughs_persist_through_endings() {
             let site = map.fsm_site.unwrap();
             if turn == 8 {
                 assert!(!site.shops.is_empty(), "character {id}");
-                let stocked = state
-                    .write(Some(commander.0), |doc| {
-                        let character = doc
-                            .new_educate
-                            .as_mut()
-                            .unwrap()
-                            .characters
-                            .get_mut(&id)
-                            .unwrap();
-                        let mut tb = Tbinfo::decode(character.tb.as_slice()).unwrap();
-                        tb.fsm.cache[0].cache_site[0].shops = vec![shop];
-                        character.tb = tb.encode_to_vec();
-                        Ok::<_, ()>(())
-                    })
-                    .unwrap();
-                assert!(stocked.is_ok(), "character {id}, shop {shop}");
+                let money = if id == 1 { 1 } else { 301 };
+                let price = shops[&shop]["resource_num"].as_u64().unwrap() as u32;
+                edit_tb(&state, id, |tb| {
+                    tb.fsm.cache[0].cache_site[0].shops = vec![shop];
+                    if let Some(balance) = tb.res.resource.iter_mut().find(|v| v.key == money) {
+                        balance.value = balance.value.max(4 * price);
+                    } else {
+                        tb.res.resource.push(Kvdata {
+                            key: money,
+                            value: 4 * price,
+                        });
+                    }
+                });
                 let request = || Cs29066 { id, shop, num: 1 };
                 let reply = new_packets::shopping(&ctx, commander, request()).unwrap();
                 assert_eq!(reply.result, 0, "character {id}, shop {shop}");
@@ -297,32 +314,30 @@ fn jp_new_educate_playthroughs_persist_through_endings() {
                     finish(&ctx, visit.first_node);
                 }
             }
-            if turn > 3 && !branched {
-                let has_free_option = |node: u32| {
-                    nodes[&node]["next_type"].as_u64() == Some(2)
-                        && nodes[&node]["next"].as_array().unwrap().iter().any(|v| {
-                            let option = &nodes[&(v.as_u64().unwrap() as u32)];
-                            option["option_cost"].as_array().is_some_and(Vec::is_empty)
-                                && option["option_condition"]
-                                    .as_array()
-                                    .is_some_and(Vec::is_empty)
-                        })
+            if turn == 4 {
+                assert!(!site.events.is_empty(), "character {id}");
+                edit_tb(&state, id, |tb| {
+                    let events = &mut tb.fsm.cache[0].cache_site[0].events;
+                    if !events.contains(&branch_event) {
+                        events.push(branch_event);
+                    }
+                });
+                let request = || Cs29064 {
+                    id,
+                    event: branch_event,
                 };
-                if let Some(event) = site.events.iter().copied().find(|event| {
-                    has_free_option(events[event]["node_id"].as_u64().unwrap() as u32)
-                }) {
-                    let visit =
-                        new_packets::map_event(&ctx, commander, Cs29064 { id, event }).unwrap();
-                    assert_eq!(visit.result, 0);
-                    finish(&ctx, visit.first_node);
-                    assert_ne!(
-                        new_packets::map_event(&ctx, commander, Cs29064 { id, event })
-                            .unwrap()
-                            .result,
-                        0
-                    );
-                    branched = true;
-                }
+                let visit = new_packets::map_event(&ctx, commander, request()).unwrap();
+                assert_eq!(visit.result, 0, "character {id}, event {branch_event}");
+                let node = events[&branch_event]["node_id"].as_u64().unwrap() as u32;
+                assert_eq!(visit.first_node, node);
+                assert_eq!(nodes[&node]["next_type"].as_u64(), Some(2));
+                finish(&ctx, node);
+                assert_ne!(
+                    new_packets::map_event(&ctx, commander, request())
+                        .unwrap()
+                        .result,
+                    0
+                );
             }
             if turn == 12 {
                 let character = map.characters[0];
@@ -399,7 +414,6 @@ fn jp_new_educate_playthroughs_persist_through_endings() {
                 assert_eq!(read(&context!(&state), id).tb, before);
             }
         }
-        assert!(branched, "character {id}");
         let ctx = context!(&state);
         let endings = new_lifecycle::get_endings(&ctx, commander, Cs29003 { id }).unwrap();
         assert_eq!(endings.result, 0);
