@@ -2582,10 +2582,18 @@ mod tests {
         )
         .unwrap();
         assert_eq!(lesson.result, 0);
-        let finish = crate::fleet::naval_academy::quick_finish_lesson(
-            &ctx,
+        let finish_clock =
+            crate::network::router::FixedClock(lesson.class_info.unwrap().finish_time);
+        let finish = crate::fleet::tactical_lessons::end_lesson(
+            &Ctx {
+                clock: &finish_clock,
+                ..ctx
+            },
             Commander(77),
-            proto::Cs22014 { roomid: 1 },
+            proto::Cs22203 {
+                room_id: 1,
+                r#type: 0,
+            },
         )
         .unwrap();
         assert_eq!(finish.result, 0);
@@ -2603,7 +2611,7 @@ mod tests {
                 assert!(packet.skill_class_list.is_empty());
                 assert_eq!(
                     (packet.daily_finish_buff_cnt, packet.class.proficiency),
-                    (1, 5)
+                    (0, 5)
                 );
             })
             .unwrap();

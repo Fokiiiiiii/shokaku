@@ -171,6 +171,7 @@ mod shop_charge_config_routes;
 mod social_chat_routes;
 mod support;
 mod survey_routes;
+mod tactical_lesson_routes;
 mod task_event_routes;
 mod task_routes;
 mod tb_playthrough;

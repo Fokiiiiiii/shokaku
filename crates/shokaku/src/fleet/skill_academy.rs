@@ -422,9 +422,9 @@ fn apply_lesson(document: &mut PlayerDocument, ctx: &Ctx<'_>, room: u32) -> Opti
 fn buff_quick_finish_count(
     activity: &Value,
     buffs: &std::collections::BTreeMap<u32, Value>,
-) -> u32 {
+) -> Option<u32> {
     if activity.get("type").and_then(Value::as_u64) != Some(30) {
-        return 0;
+        return None;
     }
     let config_id = activity
         .get("config_id")
@@ -445,17 +445,16 @@ fn buff_quick_finish_count(
     ids.into_iter()
         .filter_map(|id| buffs.get(&id))
         .filter(|row| row.get("benefit_type").and_then(Value::as_str) == Some("skill_learn_time"))
-        .filter_map(|row| {
+        .find_map(|row| {
             let effect = row.get("benefit_effect")?;
             effect
                 .as_str()
                 .and_then(|s| s.parse::<u32>().ok())
                 .or_else(|| effect.as_u64().and_then(|n| u32::try_from(n).ok()))
         })
-        .sum()
 }
 
-fn quick_finish_limit(ctx: &Ctx<'_>, now: u32) -> u32 {
+pub(super) fn quick_finish_limit(ctx: &Ctx<'_>, now: u32) -> u32 {
     let Some(data) = ctx.gamedata else {
         return 0;
     };
@@ -472,10 +471,10 @@ fn quick_finish_limit(ctx: &Ctx<'_>, now: u32) -> u32 {
     activities
         .activity_list
         .iter()
-        .filter(|activity| activity.stop_time > now)
+        .filter(|activity| activity.stop_time == 0 || activity.stop_time > now)
         .filter_map(|activity| data.activity_template(activity.id))
-        .map(|activity| buff_quick_finish_count(activity, buffs))
-        .sum()
+        .find_map(|activity| buff_quick_finish_count(activity, buffs))
+        .unwrap_or(0)
 }
 
 pub fn quick_finish_lesson(
@@ -564,18 +563,18 @@ mod tests {
         .collect();
         assert_eq!(
             buff_quick_finish_count(&serde_json::json!({"type":30,"config_id":103}), &buffs),
-            10
+            Some(10)
         );
         assert_eq!(
             buff_quick_finish_count(
                 &serde_json::json!({"type":30,"config_id":0,"config_data":[103,104]}),
                 &buffs
             ),
-            10
+            Some(10)
         );
         assert_eq!(
             buff_quick_finish_count(&serde_json::json!({"type":1,"config_id":103}), &buffs),
-            0
+            None
         );
     }
 
