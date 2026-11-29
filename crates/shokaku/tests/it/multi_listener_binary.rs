@@ -34,7 +34,9 @@ fn binary_serves_two_ephemeral_listeners() {
             let request = encode_frame(10_100, 41, &[]).unwrap();
             client.write_all(&request).unwrap();
             let mut response = [0; 9];
-            client.read_exact(&mut response).unwrap();
+            client
+                .read_exact(&mut response)
+                .unwrap_or_else(|error| panic!("heartbeat response from {address}: {error}"));
             assert_eq!(
                 response.as_slice(),
                 encode_frame(10_101, 41, &[0x08, 0]).unwrap()

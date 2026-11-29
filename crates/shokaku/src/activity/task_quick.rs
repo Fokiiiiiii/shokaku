@@ -3,7 +3,6 @@ use crate::{
     network::router::{Commander, Ctx, Reply},
     proto::*,
 };
-use prost::Message;
 
 pub struct Quick;
 impl crate::packet::Packet for Quick {
@@ -47,13 +46,21 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs20207) -> Option<Re
             award_list: vec![],
         }));
     }
-    let base = Sc20201::decode(ctx.snapshot?.payload(20201)?).ok()?;
-    let inventory =
-        Inventory::from_login(ctx.snapshot?.payload(11003)?, ctx.snapshot?.payload(15001)?)?;
+    let snapshot = ctx.snapshot?;
+    let base = super::task_progress::base_tasks(snapshot, data, ctx.clock.unix_seconds())?;
+    let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
     let row = data.tasks.get(&request.task_id)?;
     let cost = number(row, "quick_finish")?;
     let target = number(row, "target_num")?;
     let award_list = awards(row)?;
+    let cruise = data
+        .activity_template(request.act_id)
+        .and_then(|row| number(row, "type"))
+        == Some(54);
+    let cruise_pt = cruise
+        .then(|| data.world_config("battlepass_event_pt", request.act_id))
+        .flatten()
+        .and_then(|row| number(row, "pt"));
     let target_activity = base
         .info
         .iter()
@@ -99,6 +106,12 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs20207) -> Option<Re
         if !progress.valid() {
             return Err(());
         }
+        for drop in &award_list {
+            if drop.r#type == 8 && cruise_pt == Some(drop.id) {
+                let points = doc.shop_activity_points.entry(request.act_id).or_default();
+                *points = points.checked_add(drop.number).ok_or(())?;
+            }
+        }
         doc.activity_task_progress = Some(progress);
         doc.inventory = Some(ledger);
         Ok::<_, ()>(())
@@ -109,11 +122,14 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs20207) -> Option<Re
             award_list: vec![],
         }));
     }
-    let mut reply = Reply::from(Sc20208 {
+    let reply = Reply::from(Sc20208 {
         result: 0,
         award_list,
     });
-    reply = reply.with_push(
+    if cruise {
+        return Some(reply);
+    }
+    Some(reply.with_push(
         20204,
         &Sc20204 {
             info: vec![ActTaskList {
@@ -124,6 +140,5 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs20207) -> Option<Re
                 }],
             }],
         },
-    );
-    Some(reply)
+    ))
 }
