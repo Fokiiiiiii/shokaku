@@ -1,3 +1,4 @@
+use crate::support::TCP_READ_TIMEOUT;
 use shokaku::network::transport::{parse_listen_addresses, serve, serve_many};
 use shokaku::protocol::{encode_frame, read_frame};
 use std::io::{ErrorKind, Read, Write};
@@ -58,9 +59,7 @@ fn serves_split_frames_and_stops_with_active_connections() {
     });
 
     let mut invalid = TcpStream::connect(address).unwrap();
-    invalid
-        .set_read_timeout(Some(Duration::from_secs(2)))
-        .unwrap();
+    invalid.set_read_timeout(Some(TCP_READ_TIMEOUT)).unwrap();
     invalid.write_all(&[0, 4]).unwrap();
     match invalid.read(&mut [0]) {
         Ok(0) => {}
@@ -70,9 +69,7 @@ fn serves_split_frames_and_stops_with_active_connections() {
     drop(invalid);
 
     let mut client = TcpStream::connect(address).unwrap();
-    client
-        .set_read_timeout(Some(Duration::from_secs(2)))
-        .unwrap();
+    client.set_read_timeout(Some(TCP_READ_TIMEOUT)).unwrap();
     let bytes = encode_frame(7, 5, b"ok").unwrap();
     client.write_all(&bytes[..1]).unwrap();
     client.write_all(&bytes[1..]).unwrap();
@@ -140,9 +137,7 @@ fn serves_multiple_listeners_and_stops_all_connections() {
         .iter()
         .map(|address| {
             let mut client = TcpStream::connect(address).unwrap();
-            client
-                .set_read_timeout(Some(Duration::from_secs(2)))
-                .unwrap();
+            client.set_read_timeout(Some(TCP_READ_TIMEOUT)).unwrap();
             let request = encode_frame(10_100, 7, b"").unwrap();
             client.write_all(&request).unwrap();
             let mut response = [0; 7];
@@ -176,15 +171,11 @@ fn connection_limit_is_shared_between_listeners() {
         .collect::<Vec<_>>();
     thread::sleep(Duration::from_millis(100));
     let mut overflow = TcpStream::connect(addresses[1]).unwrap();
-    overflow
-        .set_read_timeout(Some(Duration::from_secs(2)))
-        .unwrap();
+    overflow.set_read_timeout(Some(TCP_READ_TIMEOUT)).unwrap();
     assert_eq!(overflow.read(&mut [0]).unwrap(), 0);
     server.stop();
     for client in &mut clients {
-        client
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .unwrap();
+        client.set_read_timeout(Some(TCP_READ_TIMEOUT)).unwrap();
         assert_eq!(client.read(&mut [0]).unwrap(), 0);
     }
     drop(clients);
