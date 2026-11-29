@@ -322,8 +322,6 @@ pub fn project(payload: &[u8], document: &PlayerDocument) -> Option<Vec<u8>> {
         return Some(payload.to_vec());
     };
     let tasks = Sc20001::default();
-    let mut handbooks = Vec::new();
-    let mut finished_task_ids = Vec::new();
     for (&id, page) in &manual.pages {
         let finished: Vec<_> = page
             .task_ids
@@ -336,20 +334,30 @@ pub fn project(payload: &[u8], document: &PlayerDocument) -> Option<Vec<u8>> {
                     .is_some_and(|state| state.is_finished(*task_id, &tasks))
             })
             .collect();
-        handbooks.push(Tuthandbook {
-            id,
-            pt: u32::try_from(finished.len()).ok()?,
-            award: page.award,
-            finished_task_ids: finished.clone(),
-        });
+        let index = response.handbooks.iter().position(|entry| entry.id == id);
+        let projected = match index {
+            Some(index) => &mut response.handbooks[index],
+            None => {
+                response.handbooks.push(Tuthandbook {
+                    id,
+                    ..Default::default()
+                });
+                response.handbooks.last_mut()?
+            }
+        };
+        projected.award = projected.award.max(page.award);
         for task_id in finished {
-            if !finished_task_ids.contains(&task_id) {
-                finished_task_ids.push(task_id);
+            if !projected.finished_task_ids.contains(&task_id) {
+                projected.finished_task_ids.push(task_id);
+                if !response.finished_task_ids.contains(&task_id) {
+                    projected.pt = projected.pt.saturating_add(1);
+                }
+            }
+            if !response.finished_task_ids.contains(&task_id) {
+                response.finished_task_ids.push(task_id);
             }
         }
     }
-    response.handbooks = handbooks;
-    response.finished_task_ids = finished_task_ids;
     Some(response.encode_to_vec())
 }
 

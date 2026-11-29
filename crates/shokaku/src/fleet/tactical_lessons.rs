@@ -482,7 +482,7 @@ pub(crate) fn project_handbooks_with_data(
             });
             if let Some(page) = state.and_then(|state| state.pages.get(&id)) {
                 projected.pt = page.pt;
-                projected.award = page.award;
+                projected.award = projected.award.max(page.award);
                 for task_id in &page.finished_task_ids {
                     if !projected.finished_task_ids.contains(task_id) {
                         projected.finished_task_ids.push(*task_id);
@@ -669,21 +669,47 @@ pub fn handbook_claim(ctx: &Ctx<'_>, commander: Commander, request: Cs22304) -> 
             drop_list: Vec::new(),
         });
     };
+    let imported = snapshot
+        .payload(22300)
+        .and_then(|payload| Sc22300::decode(payload).ok())
+        .unwrap_or_default();
+    let imported_page = imported.handbooks.iter().find(|page| page.id == request.id);
     let result = crate::fleet::naval_academy::with_state(ctx, commander, |doc| {
-        let manuals = doc.handbook.as_mut().ok_or(())?;
-        let page = manuals.pages.get_mut(&request.id).ok_or(())?;
+        let saved_award = doc
+            .commander_manual
+            .as_ref()
+            .and_then(|state| state.pages.get(&request.id))
+            .map_or(0, |page| page.award);
+        let manuals = doc.handbook.get_or_insert_with(Default::default);
+        let page = manuals.pages.entry(request.id).or_default();
+        let award = page
+            .award
+            .max(saved_award)
+            .max(imported_page.map_or(0, |page| page.award));
         let targets = config.get("target").ok_or(())?;
         let drops = config.get("drop_client").ok_or(())?;
-        let Some(target) = indexed(targets, page.award as usize)
+        let Some(target) = indexed(targets, award as usize)
             .and_then(Value::as_u64)
             .and_then(|n| u32::try_from(n).ok())
         else {
             return Err(());
         };
-        let Some(drop_entries) = indexed(drops, page.award as usize) else {
+        let Some(drop_entries) = indexed(drops, award as usize) else {
             return Err(());
         };
-        let points = handbook_points(config, &page.finished_task_ids);
+        let finished = page
+            .finished_task_ids
+            .iter()
+            .chain(&manuals.finished_task_ids)
+            .chain(&imported.finished_task_ids)
+            .chain(
+                imported_page
+                    .into_iter()
+                    .flat_map(|page| &page.finished_task_ids),
+            )
+            .copied()
+            .collect();
+        let points = handbook_points(config, &finished);
         if points < target {
             return Err(());
         }
@@ -713,8 +739,8 @@ pub fn handbook_claim(ctx: &Ctx<'_>, commander: Commander, request: Cs22304) -> 
         let ledger = base_inventory
             .grant(&doc.inventory.clone().unwrap_or_default(), &drops)
             .map_err(|_| ())?;
-        page.award += 1;
-        let award = page.award;
+        let award = award.checked_add(1).ok_or(())?;
+        page.award = award;
         doc.commander_manual
             .get_or_insert_with(Default::default)
             .pages
