@@ -160,7 +160,6 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs13507) -> Option<Re
             )
             .max()
             .unwrap_or(0);
-        let template = data.ship_template(drop.id)?;
         let id = state.read(Some(commander.0), |doc| {
             highest
                 .max(
@@ -171,23 +170,12 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs13507) -> Option<Re
                 )
                 .checked_add(1)
         })??;
-        let mut config = crate::ship::grant::GrantConfig::default();
-        config.ships.mode = crate::ship::grant::ShipMode::Groups;
-        config.ships.groups = vec![template.group_type];
-        config.level = crate::ship::grant::Maximum::Value(1);
-        config.intimacy = crate::ship::grant::Maximum::Value(0);
-        config.oath = false;
-        config.retrofit = crate::ship::grant::Retrofit::None;
-        config.strength = crate::ship::grant::Retrofit::None;
-        config.id_offset = id.checked_sub(template.group_type)?;
-        config.create_time = ctx.clock.unix_seconds();
-        let mut ship = crate::ship::grant::build_one(data, &config, drop.id)
-            .ok()?
-            .ships
-            .into_iter()
-            .find(|ship| ship.template_id == drop.id)?;
-        ship.id = id;
-        Some(ship)
+        Some(crate::shop::protocols::build_ship(
+            data,
+            drop.id,
+            id,
+            ctx.clock.unix_seconds(),
+        )?)
     } else {
         None
     };
