@@ -177,27 +177,8 @@ pub fn requisition(
                 &candidates,
                 now.wrapping_add(commander.0).wrapping_add(index),
             );
-            let template = data.ship_template(candidate).ok_or(INVALID)?;
             let id = highest_id.checked_add(index + 1).ok_or(INVALID)?;
-            let offset = id.checked_sub(template.group_type).ok_or(INVALID)?;
-            let mut config = crate::ship::grant::GrantConfig::default();
-            config.ships.mode = crate::ship::grant::ShipMode::Groups;
-            config.ships.groups = vec![template.group_type];
-            config.level = crate::ship::grant::Maximum::Value(1);
-            config.intimacy = crate::ship::grant::Maximum::Value(0);
-            config.oath = false;
-            config.retrofit = crate::ship::grant::Retrofit::None;
-            config.strength = crate::ship::grant::Retrofit::None;
-            config.id_offset = offset;
-            config.create_time = now;
-            let mut ship = crate::ship::grant::build_one(data, &config, candidate)
-                .map_err(|_| INVALID)?
-                .ships
-                .into_iter()
-                .find(|ship| ship.template_id == candidate)
-                .ok_or(INVALID)?;
-            ship.id = id;
-            ships.push(ship);
+            ships.push(build_ship(data, candidate, id, now).ok_or(INVALID)?);
         }
         *ledger = spent;
         support.requisition_count += count;
@@ -622,8 +603,10 @@ pub(crate) fn build_ship(
     id: u32,
     now: u32,
 ) -> Option<Shipinfo> {
+    if id == 0 {
+        return None;
+    }
     let template = data.ship_template(template_id)?;
-    let offset = id.checked_sub(template.group_type)?;
     let mut config = crate::ship::grant::GrantConfig::default();
     config.ships.mode = crate::ship::grant::ShipMode::Groups;
     config.ships.groups = vec![template.group_type];
@@ -632,7 +615,6 @@ pub(crate) fn build_ship(
     config.oath = false;
     config.retrofit = crate::ship::grant::Retrofit::None;
     config.strength = crate::ship::grant::Retrofit::None;
-    config.id_offset = offset;
     config.create_time = now;
     let mut ship = crate::ship::grant::build_one(data, &config, template_id)
         .ok()?
@@ -825,5 +807,20 @@ mod tests {
     fn requisition_respects_the_ship_dock_capacity() {
         assert!(requisition_fits_dock(4, 3, 7));
         assert!(!requisition_fits_dock(5, 3, 7));
+    }
+
+    #[test]
+    fn requisition_can_assign_an_instance_id_below_the_ship_group_id() {
+        let Some(path) = std::env::var_os("SHOKAKU_TEST_GAMEDATA") else {
+            return;
+        };
+        let data = crate::player::gamedata::GameData::load(std::path::Path::new(&path)).unwrap();
+        let id = 3427;
+        let template_id = data
+            .requisition_ship_templates()
+            .find(|&candidate| data.ship_template(candidate).unwrap().group_type > id)
+            .unwrap();
+        let ship = build_ship(&data, template_id, id, 1).unwrap();
+        assert_eq!((ship.id, ship.template_id), (id, template_id));
     }
 }
