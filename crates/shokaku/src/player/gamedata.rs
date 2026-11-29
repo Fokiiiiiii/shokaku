@@ -1316,6 +1316,15 @@ impl GameData {
         self.gamesets.get(key)
     }
 
+    pub(crate) fn user_level_exp(&self, level: u32) -> Option<u64> {
+        self.user_levels.get(&level.checked_add(1)?)?;
+        let row = self.user_levels.get(&level)?;
+        row["exp_interval"]
+            .as_u64()
+            .or_else(|| row["exp"].as_u64())
+            .filter(|&exp| exp > 0)
+    }
+
     pub fn resource_limit(&self, level: u32, resource_type: u32) -> Option<u32> {
         let row = self.user_levels.get(&level)?;
         let field = match resource_type {

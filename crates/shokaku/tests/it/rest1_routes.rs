@@ -43,6 +43,164 @@ fn exercise_status(router: &Router, ctx: &Ctx<'_>) -> Sc18002 {
 }
 
 #[test]
+fn cooperative_boss_settles_experience_rewards_and_costs_once() {
+    use shokaku::inventory::ledger::{Drop, DropKind, Inventory};
+
+    let (Some(snapshot_path), Some(data_path)) = (
+        std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE"),
+        std::env::var_os("SHOKAKU_TEST_GAMEDATA"),
+    ) else {
+        return;
+    };
+    let snapshot_path = std::path::PathBuf::from(snapshot_path);
+    let snapshot = Snapshot::load(&snapshot_path, Region::Jp, 190001).unwrap();
+    let profile = snapshot.authenticated_profile(190001).unwrap();
+    let (server, path, _, _) = common::start(&snapshot_path, &snapshot);
+    drop(server);
+    let data = GameData::load(data_path).unwrap();
+    let state = PlayerState::load(&path, Region::Jp, profile, snapshot.owned_ship_ids()).unwrap();
+    let ctx = Ctx {
+        player_state: Some(&state),
+        grant: None,
+        snapshot: Some(&snapshot),
+        gamedata: Some(&data),
+        clock: &FixedClock(1_773_200_000),
+    };
+    let router = routes::router();
+    let inventory = Inventory::from_login(
+        snapshot.payload(11003).unwrap(),
+        snapshot.payload(15001).unwrap(),
+    )
+    .unwrap();
+    let (ship, ticket, stage) = (
+        *snapshot.owned_ship_ids().iter().next().unwrap(),
+        2003,
+        1260001,
+    );
+    assert!(
+        state
+            .write(Some(190001), |doc| {
+                doc.inventory = Some(
+                    inventory
+                        .grant(
+                            &doc.inventory.clone().unwrap_or_default(),
+                            &[
+                                Drop {
+                                    kind: DropKind::Resource,
+                                    id: 2,
+                                    count: 1_000,
+                                },
+                                Drop {
+                                    kind: DropKind::Resource,
+                                    id: ticket,
+                                    count: 2,
+                                },
+                            ],
+                        )
+                        .unwrap(),
+                );
+                Ok::<_, ()>(())
+            })
+            .unwrap()
+            .is_ok()
+    );
+    let balances = || {
+        state
+            .read(Some(190001), |doc| {
+                inventory.effective(&doc.inventory.clone().unwrap_or_default())
+            })
+            .unwrap()
+    };
+    let oil = |inv: &Inventory| inv.balance(DropKind::Resource, 2);
+    let before = balances();
+    let start = Cs40001 {
+        system: 9,
+        data: stage,
+        ship_id_list: vec![ship],
+        ..Default::default()
+    };
+    let finish = Cs40003 {
+        system: 9,
+        data: stage,
+        score: Some(4),
+        statistics: vec![Statisticsinfo {
+            ship_id: ship,
+            damage_cause: 1_000,
+            ..Default::default()
+        }],
+        enemy_info: vec![Enemyinfo {
+            enemy_id: 1,
+            damage_taken: 40_000,
+            total_hp: 100_000,
+        }],
+        ..Default::default()
+    };
+    let rejected: Sc40004 = request(&router, &ctx, 40003, finish.clone());
+    assert_ne!(rejected.result, 0);
+    let begin: Sc40002 = request(&router, &ctx, 40001, start.clone());
+    assert_eq!(begin.result, 0);
+    let started = balances();
+    assert!(oil(&started) < oil(&before));
+    assert_eq!(
+        started.balance(DropKind::Resource, ticket) + 1,
+        before.balance(DropKind::Resource, ticket)
+    );
+    let repeated: Sc40002 = request(&router, &ctx, 40001, start.clone());
+    assert_eq!(repeated, begin);
+    assert_eq!(balances(), started);
+    let finish = Cs40003 {
+        key: begin.key.unwrap(),
+        ..finish
+    };
+    let settled: Sc40004 = request(&router, &ctx, 40003, finish.clone());
+    assert_eq!((settled.result, settled.mvp), (0, ship));
+    assert_eq!(settled.ship_exp_list[0].ship_id, ship);
+    assert!(settled.ship_exp_list[0].exp > 0);
+    assert!(settled.player_exp > 0);
+    assert!(
+        settled
+            .drop_info
+            .iter()
+            .any(|drop| drop.id == 1 && drop.number > 0)
+    );
+    assert!(
+        settled
+            .drop_info
+            .iter()
+            .any(|drop| drop.id >= 2000 && drop.number == 40)
+    );
+    let after = balances();
+    assert!(oil(&after) < oil(&started));
+    for drop in settled.drop_info {
+        let kind = DropKind::from_lua(drop.r#type);
+        assert_eq!(
+            after.balance(kind.clone(), drop.id) - started.balance(kind, drop.id),
+            u64::from(drop.number)
+        );
+    }
+    let repeated: Sc40004 = request(&router, &ctx, 40003, finish.clone());
+    assert_ne!(repeated.result, 0);
+    assert_eq!(balances(), after);
+    let begin: Sc40002 = request(&router, &ctx, 40001, start);
+    assert_eq!(begin.result, 0);
+    let started = balances();
+    let lost: Sc40004 = request(
+        &router,
+        &ctx,
+        40003,
+        Cs40003 {
+            score: Some(1),
+            key: begin.key.unwrap(),
+            ..finish
+        },
+    );
+    assert_eq!(lost.result, 0);
+    assert!(lost.drop_info.is_empty());
+    assert_eq!(balances(), started);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn fleet_power_matches_the_player_row_and_self_rank() {
     let (Some(snapshot_path), Some(data_path)) = (
         std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE"),

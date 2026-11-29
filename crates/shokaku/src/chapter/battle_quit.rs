@@ -10,9 +10,20 @@ impl crate::packet::Packet for Quit {
 }
 
 pub fn route(
-    _ctx: &crate::network::router::Ctx<'_>,
-    _commander: crate::network::router::Commander,
-    _request: Cs40005,
+    ctx: &crate::network::router::Ctx<'_>,
+    commander: crate::network::router::Commander,
+    request: Cs40005,
 ) -> Option<Sc40006> {
+    if request.system == super::cooperative::SYSTEM {
+        let cleared = ctx.player_state?.write(Some(commander.0), |doc| {
+            if let Some(state) = &mut doc.battle_packets {
+                state.cooperative_started = None;
+            }
+            Ok::<_, ()>(())
+        })?;
+        return Some(Sc40006 {
+            result: u32::from(cleared.is_err()),
+        });
+    }
     Some(Sc40006 { result: 0 })
 }

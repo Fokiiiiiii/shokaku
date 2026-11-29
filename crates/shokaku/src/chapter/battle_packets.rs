@@ -17,6 +17,13 @@ pub struct BattlePacketState {
     pub quick_periods: std::collections::BTreeMap<u32, u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     scenario_started: Option<crate::chapter::packets::ScenarioBattle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) cooperative_started: Option<super::cooperative::Battle>,
+    #[serde(
+        default,
+        skip_serializing_if = "super::cooperative::Progress::is_empty"
+    )]
+    pub(crate) cooperative_progress: super::cooperative::Progress,
 }
 
 const SYSTEM_DAILY: u32 = 2;
@@ -28,7 +35,13 @@ const SCENARIO_GOLD: u32 = 9;
 const SCENARIO_BOSS_GOLD: u32 = 44;
 const SCENARIO_RANK_PERCENT: [u32; 5] = [10, 10, 80, 100, 120];
 
-fn scenario_ship_exp(base: u32, score: u32, energy: u32, flagship: bool, mvp: bool) -> u32 {
+pub(super) fn scenario_ship_exp(
+    base: u32,
+    score: u32,
+    energy: u32,
+    flagship: bool,
+    mvp: bool,
+) -> u32 {
     let rank = SCENARIO_RANK_PERCENT
         .get(score as usize)
         .copied()
@@ -139,6 +152,9 @@ pub fn battle_begin(
     commander: crate::network::router::Commander,
     request: Cs40001,
 ) -> Option<Sc40002> {
+    if request.system == super::cooperative::SYSTEM {
+        return Some(super::cooperative::begin(ctx, commander, request));
+    }
     if request.system == crate::guild::boss_reports::SYSTEM_GUILD {
         return Some(crate::guild::boss_reports::begin(ctx, commander, request));
     }
@@ -208,7 +224,11 @@ pub fn battle_begin(
     })
 }
 
-fn spend_oil(inventory: &Inventory, ledger: &Ledger, oil: u64) -> Result<Ledger, InventoryError> {
+pub(super) fn spend_oil(
+    inventory: &Inventory,
+    ledger: &Ledger,
+    oil: u64,
+) -> Result<Ledger, InventoryError> {
     if oil == 0 {
         return Ok(ledger.clone());
     }
@@ -275,6 +295,9 @@ pub(crate) fn battle_finish_with_tasks(
     commander: crate::network::router::Commander,
     request: Cs40003,
 ) -> Option<crate::network::router::Reply<Sc40004>> {
+    if request.system == super::cooperative::SYSTEM {
+        return Some(super::cooperative::finish(ctx, commander, request).into());
+    }
     if request.system == crate::guild::boss_reports::SYSTEM_GUILD {
         return Some(crate::guild::boss_reports::finish(ctx, commander, request).into());
     }
@@ -795,7 +818,7 @@ fn daily_count(battle: &mut BattlePacketState, daily_id: u32, period: u32, base:
     battle.quick_counts.entry(daily_id).or_default()
 }
 
-fn daily_reward_seed() -> u32 {
+pub(super) fn daily_reward_seed() -> u32 {
     let mut entropy = [0; 4];
     let _ = getrandom::fill(&mut entropy);
     u32::from_le_bytes(entropy)

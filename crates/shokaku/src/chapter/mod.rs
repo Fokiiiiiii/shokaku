@@ -3,6 +3,7 @@ pub mod auto_run;
 pub mod auto_time;
 pub mod battle_packets;
 pub mod battle_quit;
+mod cooperative;
 pub mod elite;
 pub mod packets;
 pub mod queries;

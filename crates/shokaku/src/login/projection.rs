@@ -264,6 +264,11 @@ pub fn project_with_data(
             && let Some(data) = data
         {
             let mut activities = crate::proto::Sc11200::decode(payload.as_slice()).ok()?;
+            if let Some(battle) = &doc.battle_packets {
+                battle
+                    .cooperative_progress
+                    .project_activities(&mut activities);
+            }
             crate::activity::operations::add_meta_activity(&mut activities, data);
             crate::fleet::technology_research::project_catchup_activity(
                 &mut activities,
@@ -880,6 +885,9 @@ pub fn project_with_data(
             }
             if let Some(inv) = &inventory {
                 payload = inventory::project_resources(&payload, inv)?;
+            }
+            if let Some(battle) = &doc.battle_packets {
+                payload = battle.cooperative_progress.project(&payload, data)?;
             }
             if let Some(name) = doc.commander.as_ref().and_then(|c| c.name.as_ref()) {
                 let mut m = WireMessage::parse(&payload)?;
