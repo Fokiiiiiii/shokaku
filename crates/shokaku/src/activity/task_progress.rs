@@ -1,12 +1,15 @@
 use crate::{
     inventory::ledger::{Drop, DropKind, Inventory},
+    login::snapshot::Snapshot,
     network::router::{Commander, Ctx, Reply},
     packet::Packet,
+    player::gamedata::GameData,
     proto::*,
 };
 use prost::Message;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub struct Update;
 impl Packet for Update {
@@ -66,6 +69,11 @@ impl Progress {
 }
 pub fn project(payload: &[u8], progress: &Progress) -> Option<Vec<u8>> {
     let mut message = Sc20201::decode(payload).ok()?;
+    project_progress(&mut message, progress);
+    Some(message.encode_to_vec())
+}
+
+fn project_progress(message: &mut Sc20201, progress: &Progress) {
     for activity in &mut message.info {
         if let Some(finished) = progress.finished.get(&activity.act_id) {
             for id in finished {
@@ -83,7 +91,77 @@ pub fn project(payload: &[u8], progress: &Progress) -> Option<Vec<u8>> {
             }
         }
     }
-    Some(message.encode_to_vec())
+}
+
+pub(crate) fn login_tasks(
+    snapshot: &Snapshot,
+    data: &GameData,
+    now: u32,
+    progress: Option<&Progress>,
+) -> Option<Vec<u8>> {
+    let mut tasks = base_tasks(snapshot, data, now)?;
+    if let Some(progress) = progress {
+        project_progress(&mut tasks, progress);
+    }
+    Some(tasks.encode_to_vec())
+}
+
+pub(super) fn base_tasks(snapshot: &Snapshot, data: &GameData, now: u32) -> Option<Sc20201> {
+    let mut tasks = Sc20201::decode(snapshot.payload(20201)?).ok()?;
+    let activities = Sc11200::decode(snapshot.payload(11200)?).ok()?;
+    let anchor = crate::login::monday_reference(snapshot.region());
+    for activity in activities.activity_list {
+        if activity.stop_time != 0 && activity.stop_time <= now {
+            continue;
+        }
+        let Some(config) = data.activity_template(activity.id) else {
+            continue;
+        };
+        if row_number(config, "type") != 54 {
+            continue;
+        }
+        let (start, end) = activity_window(config, anchor);
+        if start.is_some_and(|start| now < start) || end.is_some_and(|end| now >= end) {
+            continue;
+        }
+        let mut ids = BTreeSet::new();
+        for group in cruise_groups(data, config) {
+            if group_available(group, start.unwrap_or(0), now, anchor)
+                && let Some(tasks) = group.get("task_group")
+            {
+                collect_ids(tasks, &mut ids);
+            }
+        }
+        ids.retain(|id| data.tasks.contains_key(id));
+        if ids.is_empty() {
+            continue;
+        }
+        let index = tasks
+            .info
+            .iter()
+            .position(|entry| entry.act_id == activity.id);
+        let entry = if let Some(index) = index {
+            &mut tasks.info[index]
+        } else {
+            tasks.info.push(ActTaskInitList {
+                act_id: activity.id,
+                ..Default::default()
+            });
+            tasks.info.last_mut()?
+        };
+        for id in entry
+            .finish_ids
+            .iter()
+            .copied()
+            .chain(entry.tasks.iter().map(|task| task.id))
+        {
+            ids.remove(&id);
+        }
+        entry
+            .tasks
+            .extend(ids.into_iter().map(|id| ActTask { id, progress: 0 }));
+    }
+    Some(tasks)
 }
 fn apply(
     state: &mut Progress,
@@ -156,13 +234,36 @@ fn contains_id(value: &serde_json::Value, id: u32) -> bool {
     }
 }
 
-fn group_open(group: &serde_json::Value, task: u32, start: u32, now: u32, anchor: u32) -> bool {
-    if !group
-        .get("task_group")
-        .is_some_and(|tasks| contains_id(tasks, task))
-    {
-        return false;
+fn collect_ids(value: &Value, ids: &mut BTreeSet<u32>) {
+    match value {
+        Value::Array(values) => values.iter().for_each(|value| collect_ids(value, ids)),
+        Value::Object(values) => values.values().for_each(|value| collect_ids(value, ids)),
+        Value::Number(number) => {
+            if let Some(id) = number.as_u64().and_then(|id| u32::try_from(id).ok()) {
+                ids.insert(id);
+            }
+        }
+        Value::String(text) => {
+            if let Ok(id) = text.parse() {
+                ids.insert(id);
+            } else if let Ok(value) = serde_json::from_str::<Value>(text)
+                && !value.is_string()
+            {
+                collect_ids(&value, ids);
+            }
+        }
+        _ => {}
     }
+}
+
+fn group_open(group: &Value, task: u32, start: u32, now: u32, anchor: u32) -> bool {
+    group_available(group, start, now, anchor)
+        && group
+            .get("task_group")
+            .is_some_and(|tasks| contains_id(tasks, task))
+}
+
+fn group_available(group: &Value, start: u32, now: u32, anchor: u32) -> bool {
     if group.get("is_ontime").and_then(|v| v.as_u64()) != Some(1) {
         return true;
     }
@@ -173,6 +274,32 @@ fn group_open(group: &serde_json::Value, task: u32, start: u32, now: u32, anchor
         .get("group_mask")
         .and_then(|v| v.as_u64())
         .is_some_and(|mask| mask <= week)
+}
+
+fn cruise_groups<'a>(data: &'a GameData, config: &Value) -> impl Iterator<Item = &'a Value> {
+    config
+        .get("config_data")
+        .and_then(|ids| crate::player::gamedata::value_entries_from(ids.clone()).ok())
+        .into_iter()
+        .flatten()
+        .filter_map(|id| u32::try_from(id.as_u64()?).ok())
+        .filter_map(|id| data.world_config("battlepass_task_group", id))
+}
+
+fn activity_window(config: &Value, anchor: u32) -> (Option<u32>, Option<u32>) {
+    let Some(time) = config
+        .get("time")
+        .and_then(|v| crate::player::gamedata::value_entries_from(v.clone()).ok())
+        .filter(|time| time.first().and_then(Value::as_str) == Some("timer"))
+    else {
+        return (None, None);
+    };
+    let timestamp = |idx| {
+        time.get(idx)
+            .cloned()
+            .and_then(|value| crate::island::config::timestamp(value, anchor))
+    };
+    (timestamp(1), timestamp(2))
 }
 
 pub(crate) fn task_open(ctx: &Ctx<'_>, activity: u32, task: u32) -> bool {
@@ -190,21 +317,9 @@ pub(crate) fn task_open(ctx: &Ctx<'_>, activity: u32, task: u32) -> bool {
     };
     let anchor = crate::login::monday_reference(snapshot.region());
     let now = ctx.clock.unix_seconds();
-    let time = config
-        .get("time")
-        .and_then(|v| crate::player::gamedata::value_entries_from(v.clone()).ok());
-    if let Some(time) = &time
-        && time.first().and_then(|v| v.as_str()) == Some("timer")
-    {
-        let start = time
-            .get(1)
-            .and_then(|v| crate::island::config::timestamp(v.clone(), anchor));
-        let end = time
-            .get(2)
-            .and_then(|v| crate::island::config::timestamp(v.clone(), anchor));
-        if start.is_some_and(|start| now < start) || end.is_some_and(|end| now >= end) {
-            return false;
-        }
+    let (start, end) = activity_window(config, anchor);
+    if start.is_some_and(|start| now < start) || end.is_some_and(|end| now >= end) {
+        return false;
     }
     let Some(ids) = config.get("config_data") else {
         return false;
@@ -213,26 +328,13 @@ pub(crate) fn task_open(ctx: &Ctx<'_>, activity: u32, task: u32) -> bool {
     if kind != Some(54) {
         return matches!(kind, Some(13 | 89 | 100 | 121 | 130 | 132)) && contains_id(ids, task);
     }
-    let start = time
-        .as_ref()
-        .and_then(|time| time.get(1))
-        .and_then(|time| crate::island::config::timestamp(time.clone(), anchor))
-        .unwrap_or(0);
-    crate::player::gamedata::value_entries_from(ids.clone())
-        .ok()
-        .is_some_and(|groups| {
-            groups
-                .iter()
-                .filter_map(|id| id.as_u64())
-                .filter_map(|id| u32::try_from(id).ok())
-                .filter_map(|id| data.world_config("battlepass_task_group", id))
-                .any(|group| group_open(group, task, start, ctx.clock.unix_seconds(), anchor))
-        })
+    cruise_groups(data, config)
+        .any(|group| group_open(group, task, start.unwrap_or(0), now, anchor))
 }
 
 pub fn update(ctx: &Ctx<'_>, commander: Commander, request: Cs20209) -> Option<Sc20210> {
-    let base = Sc20201::decode(ctx.snapshot?.payload(20201)?).ok()?;
     let data = ctx.gamedata?;
+    let base = base_tasks(ctx.snapshot?, data, ctx.clock.unix_seconds())?;
     if request
         .progressinfo
         .iter()
@@ -296,7 +398,7 @@ pub fn submit(ctx: &Ctx<'_>, commander: Commander, request: Cs20205) -> Option<R
             award_list: vec![],
         }));
     }
-    let base = Sc20201::decode(ctx.snapshot?.payload(20201)?).ok()?;
+    let base = base_tasks(ctx.snapshot?, data, ctx.clock.unix_seconds())?;
     let inventory =
         Inventory::from_login(ctx.snapshot?.payload(11003)?, ctx.snapshot?.payload(15001)?)?;
     let Some(activity) = base

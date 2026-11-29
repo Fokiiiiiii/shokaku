@@ -754,10 +754,17 @@ pub fn project_with_data(
             );
             payload = message.encode();
         }
-        if original.packet_id == 20201
-            && let Some(progress) = &doc.activity_task_progress
-        {
-            payload = crate::activity::task_progress::project(&payload, progress)?;
+        if original.packet_id == 20201 {
+            if let Some(data) = data {
+                payload = crate::activity::task_progress::login_tasks(
+                    snapshot,
+                    data,
+                    now,
+                    doc.activity_task_progress.as_ref(),
+                )?;
+            } else if let Some(progress) = &doc.activity_task_progress {
+                payload = crate::activity::task_progress::project(&payload, progress)?;
+            }
         }
         if original.packet_id == 11003
             && let Some(charge) = &doc.charge_state

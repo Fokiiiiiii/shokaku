@@ -1,4 +1,4 @@
-use crate::common;
+use crate::{common, support::LOGIN_TIMEOUT};
 
 use prost::Message;
 use shokaku::{
@@ -41,6 +41,8 @@ fn secondary_password_chat_reply_and_reflux_round_trip() {
     let (server, _, mut client) = common::launch(&path, &state_path, None);
     common::login(&mut client);
 
+    let previous_timeout = client.read_timeout().unwrap();
+    client.set_read_timeout(Some(LOGIN_TIMEOUT)).unwrap();
     for (password, expected) in [("000000", 9), ("123456", 0)] {
         common::send(
             &mut client,
@@ -51,13 +53,16 @@ fn secondary_password_chat_reply_and_reflux_round_trip() {
             }
             .encode_to_vec(),
         );
-        let frame = read_frame(&mut client).unwrap().unwrap();
+        let frame = read_frame(&mut client)
+            .unwrap_or_else(|error| panic!("11610 response (expected result {expected}): {error}"))
+            .expect("connection closed before 11610 response");
         assert_eq!(frame.packet_id, 11610);
         assert_eq!(
             Sc11610::decode(frame.payload.as_slice()).unwrap().result,
             expected
         );
     }
+    client.set_read_timeout(previous_timeout).unwrap();
 
     common::send(
         &mut client,
