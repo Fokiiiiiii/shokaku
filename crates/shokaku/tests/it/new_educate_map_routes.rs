@@ -1,0 +1,631 @@
+use prost::Message;
+use shokaku::{
+    login::Region,
+    network::router::{Commander, Ctx, FixedClock},
+    player::{commander_lookup::AuthenticatedProfile, state::PlayerState},
+    proto,
+};
+
+struct TempDir(std::path::PathBuf);
+
+impl TempDir {
+    fn new() -> Self {
+        let path = crate::support::temp_dir().join(format!(
+            "shokaku-new-educate-map-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        Self::create(path)
+    }
+
+    fn create(path: std::path::PathBuf) -> Self {
+        let mut attempt = 0_u64;
+        loop {
+            let candidate = path.with_extension(attempt.to_string());
+            match std::fs::create_dir(&candidate) {
+                Ok(()) => return Self(candidate),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => attempt += 1,
+                Err(err) => panic!("could not create {}: {err}", candidate.display()),
+            }
+        }
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn map_tests_with_the_same_timestamp_get_separate_save_directories() {
+    let parent = TempDir::new();
+    let path = parent.0.join("same-timestamp");
+    let first = TempDir::create(path.clone());
+    let second = TempDir::create(path);
+    assert_ne!(first.0, second.0);
+    std::fs::write(first.0.join("state.json"), b"first").unwrap();
+    assert!(!second.0.join("state.json").exists());
+}
+
+#[test]
+fn new_educate_map_actions_update_persisted_state() {
+    let temp = TempDir::new();
+    let path = temp.0.join("state.json");
+    std::fs::write(
+        &path,
+        r#"{"region":"JP","account_id":77,"commander_id":77,"exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]},"guild_membership":"not_joined"}"#,
+    )
+    .unwrap();
+    let player = PlayerState::load(
+        &path,
+        Region::Jp,
+        AuthenticatedProfile {
+            account_id: 77,
+            commander_id: 77,
+            level: 1,
+        },
+        &Default::default(),
+    )
+    .unwrap();
+    let clock = FixedClock(100);
+    let ctx = Ctx {
+        player_state: Some(&player),
+        grant: None,
+        snapshot: None,
+        gamedata: None,
+        clock: &clock,
+    };
+    let commander = Commander(77);
+    assert_eq!(
+        shokaku::educate::new_lifecycle::request(&ctx, commander, proto::Cs29001 { id: 1 })
+            .unwrap()
+            .result,
+        0
+    );
+    assert!(matches!(
+        player.write(Some(77), |doc| {
+            let character = doc
+                .new_educate
+                .as_mut()
+                .unwrap()
+                .characters
+                .get_mut(&1)
+                .unwrap();
+            let mut tb = proto::Tbinfo::decode(character.tb.as_slice()).unwrap();
+            tb.fsm.system_no = 3;
+            tb.fsm.current_node = 0;
+            tb.fsm.cache[0].cache_chat = vec![proto::Tbfsmcachechat {
+                finished: 1,
+                chats: Vec::new(),
+            }];
+            character.map_round = tb.round.round;
+            tb.fsm.cache[0].cache_site = vec![proto::Tbfsmcachesite {
+                events: vec![4101],
+                shops: vec![1],
+                buys: Vec::new(),
+                state: proto::Kvdata { key: 0, value: 0 },
+                character_this_round: Vec::new(),
+                refresh_count: 0,
+            }];
+            tb.site.characters = vec![1];
+            tb.site.works = vec![1, 4];
+            tb.res
+                .resource
+                .iter_mut()
+                .find(|v| v.key == 3)
+                .unwrap()
+                .value = 200;
+            character.tb = tb.encode_to_vec();
+            Ok::<_, ()>(())
+        }),
+        Some(Ok(()))
+    ));
+
+    let event = shokaku::educate::new_packets::map_event(
+        &ctx,
+        commander,
+        proto::Cs29064 { id: 1, event: 4101 },
+    )
+    .unwrap();
+    assert_eq!(event.result, 0);
+    assert_eq!(event.first_node, 4_101_001);
+    for (branch, next_node) in [
+        (Some(4_101_002), 4_101_002),
+        (None, 4_101_003),
+        (None, 4_101_004),
+        (None, 0),
+    ] {
+        let reply = shokaku::educate::new_flow::trigger_node(
+            &ctx,
+            commander,
+            proto::Cs29030 { id: 1, branch },
+        )
+        .unwrap();
+        assert_eq!((reply.result, reply.next_node), (0, next_node));
+    }
+    assert_eq!(
+        shokaku::educate::new_packets::shopping(
+            &ctx,
+            commander,
+            proto::Cs29066 {
+                id: 1,
+                shop: 1,
+                num: 1,
+            },
+        )
+        .unwrap()
+        .result,
+        0
+    );
+
+    assert!(matches!(
+        player.write(Some(77), |doc| {
+            let character = doc
+                .new_educate
+                .as_mut()
+                .unwrap()
+                .characters
+                .get_mut(&1)
+                .unwrap();
+            let mut tb = proto::Tbinfo::decode(character.tb.as_slice()).unwrap();
+            tb.fsm.current_node = 0;
+            tb.fsm.cache[0].cache_site[0].state = proto::Kvdata { key: 0, value: 0 };
+            character.tb = tb.encode_to_vec();
+            Ok::<_, ()>(())
+        }),
+        Some(Ok(()))
+    ));
+    assert_eq!(
+        shokaku::educate::new_packets::map_ship(
+            &ctx,
+            commander,
+            proto::Cs29068 {
+                id: 1,
+                character: 1,
+            },
+        )
+        .unwrap()
+        .result,
+        0
+    );
+
+    assert!(matches!(
+        player.write(Some(77), |doc| {
+            let character = doc
+                .new_educate
+                .as_mut()
+                .unwrap()
+                .characters
+                .get_mut(&1)
+                .unwrap();
+            let mut tb = proto::Tbinfo::decode(character.tb.as_slice()).unwrap();
+            tb.fsm.current_node = 0;
+            tb.fsm.cache[0].cache_site[0].state = proto::Kvdata { key: 0, value: 0 };
+            character.tb = tb.encode_to_vec();
+            Ok::<_, ()>(())
+        }),
+        Some(Ok(()))
+    ));
+    assert_eq!(
+        shokaku::educate::new_packets::upgrade_normal(
+            &ctx,
+            commander,
+            proto::Cs29070 { id: 1, work_id: 1 },
+        )
+        .unwrap()
+        .result,
+        0
+    );
+}
+
+#[test]
+fn finished_map_nodes_allow_another_visit_and_relogin_repairs_old_saves() {
+    use shokaku::educate::{new_flow, new_lifecycle, new_packets};
+
+    let temp = TempDir::new();
+    let path = temp.0.join("state.json");
+    std::fs::write(
+        &path,
+        r#"{"region":"JP","account_id":77,"commander_id":77,"exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]},"guild_membership":"not_joined"}"#,
+    )
+    .unwrap();
+    let profile = AuthenticatedProfile {
+        account_id: 77,
+        commander_id: 77,
+        level: 1,
+    };
+    let player = PlayerState::load(&path, Region::Jp, profile, &Default::default()).unwrap();
+    let ctx = Ctx {
+        player_state: Some(&player),
+        grant: None,
+        snapshot: None,
+        gamedata: None,
+        clock: &FixedClock(100),
+    };
+    let commander = Commander(77);
+    for (id, work_id, action_id) in [(1, 1, 3), (2, 7, 303)] {
+        assert_eq!(
+            new_lifecycle::request(&ctx, commander, proto::Cs29001 { id })
+                .unwrap()
+                .result,
+            0
+        );
+        assert_eq!(
+            new_packets::get_map(&ctx, commander, proto::Cs29060 { id })
+                .unwrap()
+                .result,
+            0
+        );
+        player
+            .write(Some(77), |doc| {
+                let character = doc
+                    .new_educate
+                    .as_mut()
+                    .unwrap()
+                    .characters
+                    .get_mut(&id)
+                    .unwrap();
+                let mut tb = proto::Tbinfo::decode(character.tb.as_slice()).unwrap();
+                tb.res
+                    .resource
+                    .iter_mut()
+                    .find(|r| r.key == action_id)
+                    .unwrap()
+                    .value = 3;
+                character.tb = tb.encode_to_vec();
+                Ok::<_, ()>(())
+            })
+            .unwrap()
+            .ok()
+            .unwrap();
+
+        let work =
+            || new_packets::map_normal(&ctx, commander, proto::Cs29062 { id, work_id }).unwrap();
+        assert_eq!(work().result, 0);
+        assert_ne!(work().result, 0);
+        let finish =
+            new_flow::trigger_node(&ctx, commander, proto::Cs29030 { id, branch: None }).unwrap();
+        assert_eq!((finish.result, finish.next_node), (0, 0));
+        assert_eq!(work().result, 0);
+        let clear = new_flow::clear_node_chain(&ctx, commander, proto::Cs29032 { id }).unwrap();
+        assert_eq!(clear.result, 0);
+        assert_eq!(clear.fsm.cache[0].cache_site[0].state.key, 0);
+
+        player
+            .write(Some(77), |doc| {
+                let character = doc
+                    .new_educate
+                    .as_mut()
+                    .unwrap()
+                    .characters
+                    .get_mut(&id)
+                    .unwrap();
+                let mut tb = proto::Tbinfo::decode(character.tb.as_slice()).unwrap();
+                tb.fsm.cache[0].cache_site[0].state = proto::Kvdata {
+                    key: 1,
+                    value: 4101,
+                };
+                character.tb = tb.encode_to_vec();
+                Ok::<_, ()>(())
+            })
+            .unwrap()
+            .ok()
+            .unwrap();
+        let reopened = new_lifecycle::request(&ctx, commander, proto::Cs29001 { id }).unwrap();
+        assert_eq!(reopened.tb.fsm.cache[0].cache_site[0].state.key, 0);
+        assert_eq!(reopened.tb.site.work_counter[0].value, 2);
+        assert_eq!(work().result, 0);
+    }
+}
+
+#[test]
+fn configured_map_rewards_and_shop_counters_survive_reopening_the_save() {
+    use shokaku::{
+        educate::{new_flow, new_lifecycle, new_packets},
+        player::gamedata::GameData,
+    };
+
+    let Some(data_path) = std::env::var_os("SHOKAKU_TEST_GAMEDATA") else {
+        return;
+    };
+    let data = GameData::load(data_path).unwrap();
+    let temp = TempDir::new();
+    let path = temp.0.join("state.json");
+    std::fs::write(
+        &path,
+        r#"{"region":"JP","account_id":77,"commander_id":77,"exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]},"guild_membership":"not_joined"}"#,
+    )
+    .unwrap();
+    let load = || {
+        PlayerState::load(
+            &path,
+            Region::Jp,
+            AuthenticatedProfile {
+                account_id: 77,
+                commander_id: 77,
+                level: 1,
+            },
+            &Default::default(),
+        )
+        .unwrap()
+    };
+    let player = load();
+    let clock = FixedClock(100);
+    let ctx = Ctx {
+        player_state: Some(&player),
+        grant: None,
+        snapshot: None,
+        gamedata: Some(&data),
+        clock: &clock,
+    };
+    let commander = Commander(77);
+    let id = 2;
+    let start = new_lifecycle::request(&ctx, commander, proto::Cs29001 { id }).unwrap();
+    assert_eq!(start.result, 0);
+    player
+        .write(Some(77), |doc| {
+            let character = doc
+                .new_educate
+                .as_mut()
+                .unwrap()
+                .characters
+                .get_mut(&id)
+                .unwrap();
+            let mut tb = proto::Tbinfo::decode(character.tb.as_slice()).unwrap();
+            tb.round.round = 8;
+            tb.fsm.system_no = 10;
+            tb.benefit.actives.push(proto::Tbbf {
+                id: 3810221,
+                round: 8,
+                is_pending: 0,
+            });
+            for resource in &mut tb.res.resource {
+                match resource.key {
+                    301 => resource.value = 500,
+                    303 => resource.value = 3,
+                    _ => (),
+                }
+            }
+            character.tb = tb.encode_to_vec();
+            Ok::<_, ()>(())
+        })
+        .unwrap()
+        .ok()
+        .unwrap();
+    let map = new_packets::get_map(&ctx, commander, proto::Cs29060 { id }).unwrap();
+    assert_eq!(map.result, 0);
+    assert_eq!(map.characters.len(), 2);
+    let site = map.fsm_site.unwrap();
+    assert_eq!(site.events.len(), 3);
+    assert_eq!(site.shops.len(), 6);
+    let work = new_packets::map_normal(&ctx, commander, proto::Cs29062 { id, work_id: 7 }).unwrap();
+    assert_eq!((work.result, work.first_node), (0, 3700801));
+    assert!(work.drop.base_drop.is_empty());
+
+    drop(player);
+    let reloaded = load();
+    let ctx = Ctx {
+        player_state: Some(&reloaded),
+        grant: None,
+        snapshot: None,
+        gamedata: Some(&data),
+        clock: &clock,
+    };
+    let resumed = new_lifecycle::request(&ctx, commander, proto::Cs29001 { id })
+        .unwrap()
+        .tb;
+    assert_eq!(resumed.fsm.current_node, work.first_node);
+    assert_eq!(resumed.fsm.cache[0].cache_site[0].state.value, 7);
+    let finish =
+        new_flow::trigger_node(&ctx, commander, proto::Cs29030 { id, branch: None }).unwrap();
+    assert_eq!((finish.result, finish.next_node), (0, 0));
+    assert_eq!(
+        finish.drop.base_drop,
+        vec![proto::Tbdrop {
+            r#type: 2,
+            id: 301,
+            number: 80
+        }]
+    );
+    assert_eq!(
+        finish.drop.benefit_drop,
+        [301, 303].map(|id| proto::Tbdrop {
+            r#type: 1,
+            id,
+            number: 50
+        })
+    );
+    let replayed =
+        new_flow::trigger_node(&ctx, commander, proto::Cs29030 { id, branch: None }).unwrap();
+    assert_ne!(replayed.result, 0);
+    let map_again = new_packets::get_map(&ctx, commander, proto::Cs29060 { id }).unwrap();
+    assert_eq!(map_again.fsm_site.unwrap(), site);
+    assert_eq!(map_again.characters, map.characters);
+
+    let refresh = || new_packets::refresh_shop(&ctx, commander, proto::Cs29072 { id }).unwrap();
+    assert_eq!(refresh().result, 0);
+    let ticket_refresh = new_lifecycle::request(&ctx, commander, proto::Cs29001 { id })
+        .unwrap()
+        .tb;
+    assert_eq!(ticket_refresh.fsm.cache[0].cache_site[0].refresh_count, 0);
+    assert_eq!(refresh().result, 0);
+    assert_ne!(refresh().result, 0);
+    let cash_refresh = new_lifecycle::request(&ctx, commander, proto::Cs29001 { id })
+        .unwrap()
+        .tb;
+    assert_eq!(cash_refresh.fsm.cache[0].cache_site[0].refresh_count, 1);
+    assert_eq!(
+        cash_refresh
+            .res
+            .resource
+            .iter()
+            .find(|v| v.key == 301)
+            .unwrap()
+            .value,
+        430
+    );
+}
+
+#[test]
+fn cached_map_accepts_normal_sites_after_a_finished_topic() {
+    let temp = TempDir::new();
+    let path = temp.0.join("state.json");
+    std::fs::write(
+        &path,
+        r#"{"region":"JP","account_id":77,"commander_id":77,"exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]},"guild_membership":"not_joined"}"#,
+    )
+    .unwrap();
+    let player = PlayerState::load(
+        &path,
+        Region::Jp,
+        AuthenticatedProfile {
+            account_id: 77,
+            commander_id: 77,
+            level: 1,
+        },
+        &Default::default(),
+    )
+    .unwrap();
+    let ctx = Ctx {
+        player_state: Some(&player),
+        grant: None,
+        snapshot: None,
+        gamedata: None,
+        clock: &FixedClock(100),
+    };
+    let commander = Commander(77);
+    for (id, work_id, action_id, node, reward) in [(1, 4, 3, 30004, 6), (2, 7, 303, 3700801, 80)] {
+        assert_eq!(
+            shokaku::educate::new_lifecycle::request(&ctx, commander, proto::Cs29001 { id })
+                .unwrap()
+                .result,
+            0
+        );
+        assert_eq!(
+            shokaku::educate::new_packets::get_map(&ctx, commander, proto::Cs29060 { id })
+                .unwrap()
+                .result,
+            0
+        );
+        player
+            .write(Some(77), |doc| {
+                let character = doc
+                    .new_educate
+                    .as_mut()
+                    .unwrap()
+                    .characters
+                    .get_mut(&id)
+                    .unwrap();
+                let mut tb = proto::Tbinfo::decode(character.tb.as_slice()).unwrap();
+                tb.fsm.system_no = 3;
+                tb.fsm.current_node = 0;
+                tb.fsm.cache[0].cache_chat = vec![proto::Tbfsmcachechat {
+                    finished: 1,
+                    chats: vec![],
+                }];
+                tb.res
+                    .resource
+                    .iter_mut()
+                    .find(|r| r.key == action_id)
+                    .unwrap()
+                    .value = 1;
+                character.tb = tb.encode_to_vec();
+                Ok::<_, ()>(())
+            })
+            .unwrap()
+            .ok()
+            .unwrap();
+        let response = shokaku::educate::new_packets::map_normal(
+            &ctx,
+            commander,
+            proto::Cs29062 { id, work_id },
+        )
+        .unwrap();
+        assert_eq!((response.result, response.first_node), (0, node));
+        assert_eq!(response.drop.base_drop[0].number, reward);
+        let saved = player
+            .read(Some(77), |doc| {
+                proto::Tbinfo::decode(
+                    doc.new_educate.as_ref().unwrap().characters[&id]
+                        .tb
+                        .as_slice(),
+                )
+                .unwrap()
+            })
+            .unwrap();
+        assert_eq!(saved.fsm.system_no, 4);
+        assert_eq!(
+            saved
+                .res
+                .resource
+                .iter()
+                .find(|r| r.key == action_id)
+                .unwrap()
+                .value,
+            0
+        );
+    }
+}
+
+#[test]
+fn captured_save_reopens_and_allows_both_followup_visits() {
+    use shokaku::educate::{new_flow, new_lifecycle, new_packets};
+    let (Some(copy), Some(data)) = (
+        std::env::var_os("SHOKAKU_TB_REPLAY_STATE"),
+        std::env::var_os("SHOKAKU_TEST_GAMEDATA"),
+    ) else {
+        return;
+    };
+    let data = shokaku::player::gamedata::GameData::load(data).unwrap();
+    let temp = TempDir::new();
+    let path = temp.0.join("state.json");
+    let bytes = std::fs::read(copy).unwrap();
+    let identity: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let profile = AuthenticatedProfile {
+        account_id: identity["account_id"].as_u64().unwrap().try_into().unwrap(),
+        commander_id: identity["commander_id"]
+            .as_u64()
+            .unwrap()
+            .try_into()
+            .unwrap(),
+        level: 1,
+    };
+    std::fs::write(&path, bytes).unwrap();
+    let state = PlayerState::load(&path, Region::Jp, profile, &Default::default()).unwrap();
+    let clock = FixedClock(100);
+    let ctx = Ctx {
+        player_state: Some(&state),
+        grant: None,
+        snapshot: None,
+        gamedata: Some(&data),
+        clock: &clock,
+    };
+    let commander = Commander(profile.commander_id);
+    let id = 1;
+    let resumed = new_lifecycle::request(&ctx, commander, proto::Cs29001 { id }).unwrap();
+    assert_eq!(resumed.result, 0);
+    assert_eq!(resumed.tb.fsm.current_node, 0);
+    assert_eq!(resumed.tb.fsm.cache[0].cache_site[0].state.key, 0);
+    for work_id in [4, 1] {
+        let visit =
+            new_packets::map_normal(&ctx, commander, proto::Cs29062 { id, work_id }).unwrap();
+        assert_eq!(visit.result, 0);
+        let mut node = visit.first_node;
+        assert_ne!(node, 0);
+        for _ in 0..32 {
+            if node == 0 {
+                break;
+            }
+            let finish =
+                new_flow::trigger_node(&ctx, commander, proto::Cs29030 { id, branch: None })
+                    .unwrap();
+            assert_eq!(finish.result, 0);
+            node = finish.next_node;
+        }
+        assert_eq!(node, 0);
+    }
+}
