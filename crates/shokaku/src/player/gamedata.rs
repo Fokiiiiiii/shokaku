@@ -67,6 +67,8 @@ pub struct ShipStatistics {
     pub star: Option<u32>,
     #[serde(default)]
     pub skin_id: Option<u32>,
+    #[serde(default)]
+    pub strategy_list: Vec<[u32; 2]>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -729,6 +731,7 @@ impl GameData {
             "strategy_data_template",
             "box_data_template",
             "technology_catchup_template",
+            "activity_event_blueprint_catchup",
         ] {
             if source.path(name).is_file() {
                 world_tables.insert(name.to_owned(), source.values(name)?);

@@ -1,6 +1,6 @@
 use crate::{
     fleet::technology_research::{
-        catchup_bucket, next_offers, refresh_list, seed_catchup, settle_rewards,
+        catchup_activity, catchup_bucket, next_offers, refresh_list, seed_catchup, settle_rewards,
     },
     inventory::ledger::Inventory,
     network::router::{Commander, Ctx},
@@ -142,10 +142,19 @@ pub fn finish_research_queue(
         let completed: Vec<_> = state.queue.drain(..ready).collect();
         seed_catchup(state, Some(snapshot));
         let data = ctx.gamedata.ok_or(())?;
+        let event = catchup_activity(data, now, &doc.region, snapshot);
         completed
             .into_iter()
             .map(|entry| {
-                settle_rewards(state, data, &inventory, ledger, entry.id, entry.finish_time)
+                settle_rewards(
+                    state,
+                    data,
+                    &inventory,
+                    ledger,
+                    entry.id,
+                    entry.finish_time,
+                    event.as_ref(),
+                )
             })
             .collect::<Result<Vec<_>, _>>()
     })?;

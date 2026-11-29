@@ -99,10 +99,24 @@ pub struct OpResponse {
     map_update: Vec<ChapterCell>,
     #[prost(message, repeated, tag = "5")]
     ship_update: Vec<ChapterShip>,
+    #[prost(message, repeated, tag = "7")]
+    ai_act_list: Vec<TacticAction>,
     #[prost(message, repeated, tag = "14")]
     cell_flag_list: Vec<CellFlag>,
     #[prost(uint32, optional, tag = "16")]
     auto_battle_time_update: Option<u32>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct TacticAction {
+    #[prost(message, required, tag = "1")]
+    ai_pos: ChapterPos,
+    #[prost(message, optional, tag = "3")]
+    target_pos: Option<ChapterPos>,
+    #[prost(message, repeated, tag = "5")]
+    map_update: Vec<ChapterCell>,
+    #[prost(uint32, optional, tag = "8")]
+    act_type: Option<u32>,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -1122,6 +1136,161 @@ fn consume_strategy(group: &mut ChapterGroup, id: u32) {
     }
 }
 
+fn apply_targeted_strategy(
+    chapter: &mut CurrentChapter,
+    template: &Value,
+    request: &OpRequest,
+    available: impl Fn(&ChapterGroup, u32) -> u32,
+) -> Option<TacticAction> {
+    let id = request.arg1?;
+    let support = matches!(id, 1000 | 1001);
+    let groups = if support {
+        &mut chapter.support_group_list
+    } else {
+        &mut chapter.main_group_list
+    };
+    let group = groups.iter_mut().find(|g| g.id == request.group_id)?;
+    let spent = group
+        .used_strategies
+        .iter()
+        .find(|row| row.id == id)
+        .map_or(0, |row| row.count);
+    if spent >= available(group, id) {
+        return None;
+    }
+    let walkable = |point: &ChapterPos| {
+        template
+            .get("grids")
+            .and_then(Value::as_array)
+            .is_some_and(|grids| {
+                grids.iter().any(|grid| {
+                    grid.get(0).and_then(Value::as_u64) == Some(u64::from(point.row))
+                        && grid.get(1).and_then(Value::as_u64) == Some(u64::from(point.column))
+                        && grid.get(2).and_then(Value::as_bool) != Some(false)
+                })
+            })
+    };
+    let target = pos(request.arg2?, request.arg3?);
+    if !walkable(&target) {
+        return None;
+    }
+    let mut action = TacticAction {
+        ai_pos: group.pos.clone(),
+        target_pos: Some(target.clone()),
+        act_type: Some(3),
+        ..Default::default()
+    };
+    match id {
+        18 | 1000 => {
+            for cell in &mut chapter.cell_list {
+                let in_area = cell.pos == target
+                    || (id == 1000
+                        && cell.pos.column == target.column
+                        && cell.pos.row.checked_add(1) == Some(target.row));
+                if in_area
+                    && cell.item_flag == Some(0)
+                    && matches!(cell.item_type, Some(ELITE | ENEMY))
+                {
+                    let previous = cell.item_data.unwrap_or(0);
+                    cell.item_data = Some(previous.saturating_add(2000).min(9000).max(previous));
+                    action.map_update.push(cell.clone());
+                }
+            }
+        }
+        1001 => {
+            let destination = pos(request.arg4?, request.arg5?);
+            if !walkable(&destination)
+                || target
+                    .row
+                    .abs_diff(destination.row)
+                    .saturating_add(target.column.abs_diff(destination.column))
+                    != 1
+                || chapter
+                    .main_group_list
+                    .iter()
+                    .chain(&chapter.submarine_group_list)
+                    .any(|g| g.pos == destination)
+            {
+                return None;
+            }
+            let source_index = chapter.cell_list.iter().position(|cell| {
+                cell.pos == target
+                    && cell.item_flag == Some(0)
+                    && matches!(cell.item_type, Some(ELITE | ENEMY))
+            })?;
+            let destination_index = chapter
+                .cell_list
+                .iter()
+                .position(|cell| cell.pos == destination && cell.item_type == Some(NONE))?;
+            let mut moved = chapter.cell_list[source_index].clone();
+            set_attachment(&mut chapter.cell_list[source_index], NONE, 0);
+            moved.pos = destination.clone();
+            chapter.cell_list[destination_index] = moved.clone();
+            action.act_type = Some(4);
+            action.target_pos = Some(destination);
+            action.map_update.push(moved);
+        }
+        _ => return None,
+    }
+    let groups = if support {
+        &mut chapter.support_group_list
+    } else {
+        &mut chapter.main_group_list
+    };
+    consume_strategy(groups.iter_mut().find(|g| g.id == request.group_id)?, id);
+    Some(action)
+}
+
+#[cfg(test)]
+#[test]
+fn targeted_tactics_use_the_correct_group_and_persist_the_map_and_uses() {
+    let fleet = |id| ChapterGroup {
+        id,
+        ..Default::default()
+    };
+    let cell = |row, column, kind| ChapterCell {
+        pos: pos(row, column),
+        item_type: Some(kind),
+        item_flag: Some(0),
+        ..Default::default()
+    };
+    let mut chapter = CurrentChapter {
+        main_group_list: vec![fleet(1)],
+        support_group_list: vec![fleet(2)],
+        cell_list: vec![cell(1, 0, ENEMY), cell(0, 0, ELITE), cell(1, 1, NONE)],
+        ..Default::default()
+    };
+    let template = serde_json::json!({"grids": [[1,0,true], [0,0,true], [1,1,true]]});
+    let available = |_: &ChapterGroup, _: u32| 1;
+    let mut request = OpRequest {
+        act: OP_STRATEGY,
+        group_id: 1,
+        arg1: Some(18),
+        arg2: Some(1),
+        arg3: Some(0),
+        ..Default::default()
+    };
+    let action = apply_targeted_strategy(&mut chapter, &template, &request, available).unwrap();
+    assert_eq!(action.act_type, Some(3));
+    assert_eq!(action.map_update.len(), 1);
+    assert_eq!(action.map_update[0].item_data, Some(2000));
+    let mut chapter = CurrentChapter::decode(chapter.encode_to_vec().as_slice()).unwrap();
+    assert!(apply_targeted_strategy(&mut chapter, &template, &request, available).is_none());
+    request.arg1 = Some(1000);
+    assert!(apply_targeted_strategy(&mut chapter, &template, &request, available).is_none());
+    request.group_id = 2;
+    let action = apply_targeted_strategy(&mut chapter, &template, &request, available).unwrap();
+    assert_eq!(action.map_update.len(), 2);
+    assert_eq!(chapter.cell_list[0].item_data, Some(4000));
+    request.arg1 = Some(1001);
+    request.arg4 = Some(1);
+    request.arg5 = Some(1);
+    let action = apply_targeted_strategy(&mut chapter, &template, &request, available).unwrap();
+    assert_eq!(action.act_type, Some(4));
+    assert_eq!(chapter.cell_list[0].item_type, Some(NONE));
+    assert_eq!(chapter.cell_list[2].item_data, Some(4000));
+}
+
 fn supply_group(chapter: &mut CurrentChapter, group_id: u32, max: u32) -> Option<()> {
     let group = chapter
         .main_group_list
@@ -1152,6 +1321,7 @@ pub fn operation(ctx: &Ctx<'_>, commander: Commander, request: OpRequest) -> Opt
             move_path: Vec::new(),
             map_update: Vec::new(),
             ship_update: Vec::new(),
+            ai_act_list: Vec::new(),
             cell_flag_list: Vec::new(),
             auto_battle_time_update: Some(0),
         };
@@ -1361,52 +1531,75 @@ pub fn operation(ctx: &Ctx<'_>, commander: Commander, request: OpRequest) -> Opt
                 let id = request.arg1.ok_or(())?;
                 let data = ctx.gamedata.ok_or(())?;
                 let strategy = data.world_config("strategy_data_template", id).ok_or(())?;
-                let index = chapter
-                    .main_group_list
-                    .iter()
-                    .position(|g| g.id == request.group_id)
-                    .ok_or(())?;
-                match (num(strategy, "type", 0), id) {
-                    (1, _) => {
-                        let group = &mut chapter.main_group_list[index];
-                        group.strategy_ids.retain(|id| {
-                            data.world_config("strategy_data_template", *id)
-                                .is_none_or(|row| num(row, "type", 0) != 1)
-                        });
-                        group.strategy_ids.push(id);
-                    }
-                    (2, 4) => {
-                        let percent = strategy
-                            .get("arg")
-                            .and_then(|arg| arg.get("2").or_else(|| arg.get(1)))
-                            .and_then(Value::as_u64)
-                            .unwrap_or(10) as u32;
-                        repair_group(
-                            &mut chapter.main_group_list[index],
-                            FULL_HP * percent.min(100) / 100,
-                            &mut response.ship_update,
-                        );
-                        if response.ship_update.is_empty() {
-                            return Err(());
+                let kind = num(strategy, "type", 0);
+                if matches!((kind, id), (2, 18) | (7, 1000 | 1001)) {
+                    let roster =
+                        crate::login::roster::Roster::new(ctx.snapshot.ok_or(())?, ctx.grant, doc)
+                            .with_ship_index();
+                    let template = data.chapter_templates.get(&chapter.id).ok_or(())?;
+                    response.ai_act_list.push(
+                        apply_targeted_strategy(&mut chapter, template, &request, |group, id| {
+                            group
+                                .ship_list
+                                .iter()
+                                .filter(|ship| ship.hp_rant > 0)
+                                .filter_map(|ship| {
+                                    data.ship_statistics(roster.ship(ship.id)?.template_id)
+                                })
+                                .flat_map(|ship| &ship.strategy_list)
+                                .filter(|entry| entry[0] == id)
+                                .fold(0u32, |sum, entry| sum.saturating_add(entry[1]))
+                        })
+                        .ok_or(())?,
+                    );
+                } else {
+                    let index = chapter
+                        .main_group_list
+                        .iter()
+                        .position(|g| g.id == request.group_id)
+                        .ok_or(())?;
+                    match (kind, id) {
+                        (1, _) => {
+                            let group = &mut chapter.main_group_list[index];
+                            group.strategy_ids.retain(|id| {
+                                data.world_config("strategy_data_template", *id)
+                                    .is_none_or(|row| num(row, "type", 0) != 1)
+                            });
+                            group.strategy_ids.push(id);
                         }
-                        consume_strategy(&mut chapter.main_group_list[index], id);
-                    }
-                    (2, 9) => {
-                        let other = chapter
-                            .main_group_list
-                            .iter()
-                            .position(|g| Some(g.id) == request.arg2)
-                            .ok_or(())?;
-                        let a = chapter.main_group_list[index].pos.clone();
-                        let b = chapter.main_group_list[other].pos.clone();
-                        if a.row.abs_diff(b.row) + a.column.abs_diff(b.column) != 1 {
-                            return Err(());
+                        (2, 4) => {
+                            let percent = strategy
+                                .get("arg")
+                                .and_then(|arg| arg.get("2").or_else(|| arg.get(1)))
+                                .and_then(Value::as_u64)
+                                .unwrap_or(10) as u32;
+                            repair_group(
+                                &mut chapter.main_group_list[index],
+                                FULL_HP * percent.min(100) / 100,
+                                &mut response.ship_update,
+                            );
+                            if response.ship_update.is_empty() {
+                                return Err(());
+                            }
+                            consume_strategy(&mut chapter.main_group_list[index], id);
                         }
-                        chapter.main_group_list[index].pos = b;
-                        chapter.main_group_list[other].pos = a;
-                        consume_strategy(&mut chapter.main_group_list[index], id);
+                        (2, 9) => {
+                            let other = chapter
+                                .main_group_list
+                                .iter()
+                                .position(|g| Some(g.id) == request.arg2)
+                                .ok_or(())?;
+                            let a = chapter.main_group_list[index].pos.clone();
+                            let b = chapter.main_group_list[other].pos.clone();
+                            if a.row.abs_diff(b.row) + a.column.abs_diff(b.column) != 1 {
+                                return Err(());
+                            }
+                            chapter.main_group_list[index].pos = b;
+                            chapter.main_group_list[other].pos = a;
+                            consume_strategy(&mut chapter.main_group_list[index], id);
+                        }
+                        _ => return Err(()),
                     }
-                    _ => return Err(()),
                 }
             }
             OP_STORY => {
@@ -1546,6 +1739,7 @@ pub fn operation(ctx: &Ctx<'_>, commander: Commander, request: OpRequest) -> Opt
             move_path: Vec::new(),
             map_update: Vec::new(),
             ship_update: Vec::new(),
+            ai_act_list: Vec::new(),
             cell_flag_list: Vec::new(),
             auto_battle_time_update: Some(0),
         }),

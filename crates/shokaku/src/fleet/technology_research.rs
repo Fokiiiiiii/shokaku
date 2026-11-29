@@ -85,6 +85,117 @@ fn uint(value: &serde_json::Value) -> Option<u32> {
     u32::try_from(value.as_u64()?).ok()
 }
 
+pub(crate) struct CatchupActivity {
+    id: u32,
+    end: u32,
+    item: u32,
+    cap: u32,
+    baseline: u32,
+}
+
+fn active_catchup(
+    data: &crate::player::gamedata::GameData,
+    now: u32,
+    region: &str,
+) -> Option<CatchupActivity> {
+    use crate::activity::permanent::timer_timestamp;
+    data.world_table("activity_template")?
+        .iter()
+        .rev()
+        .find_map(|(&id, row)| {
+            if row.get("type").and_then(uint) != Some(69) {
+                return None;
+            }
+            let timer = row.get("time")?.as_array()?;
+            if timer.first()?.as_str()? != "timer" {
+                return None;
+            }
+            let start = timer_timestamp(timer.get(1)?, region)?;
+            let end = timer_timestamp(timer.get(2)?, region)?;
+            if !(start..end).contains(&now) {
+                return None;
+            }
+            let config = data.world_config(
+                "activity_event_blueprint_catchup",
+                uint(row.get("config_id")?)?,
+            )?;
+            let item = uint(row.get("config_client")?.get("itemid")?)?;
+            if data.blueprint_strengthen_item(uint(config.get("char_choice")?)?) != Some(item) {
+                return None;
+            }
+            Some(CatchupActivity {
+                id,
+                end,
+                item,
+                cap: uint(config.get("obtain_max")?)?,
+                baseline: 0,
+            })
+        })
+}
+
+pub(crate) fn catchup_activity(
+    data: &crate::player::gamedata::GameData,
+    now: u32,
+    region: &str,
+    snapshot: &crate::login::snapshot::Snapshot,
+) -> Option<CatchupActivity> {
+    use prost::Message;
+    let mut event = active_catchup(data, now, region)?;
+    event.baseline = snapshot
+        .payload(11200)
+        .and_then(|bytes| crate::proto::Sc11200::decode(bytes).ok())
+        .and_then(|packet| {
+            packet
+                .activity_list
+                .into_iter()
+                .find(|row| row.id == event.id)
+        })
+        .and_then(|row| row.data1)
+        .unwrap_or_default();
+    Some(event)
+}
+
+pub(crate) fn project_catchup_activity(
+    packet: &mut crate::proto::Sc11200,
+    data: &crate::player::gamedata::GameData,
+    now: u32,
+    region: &str,
+    state: Option<&TechnologyResearchState>,
+) {
+    let event = active_catchup(data, now, region);
+    packet.activity_list.retain(|row| {
+        event.as_ref().is_some_and(|event| event.id == row.id)
+            || data
+                .activity_template(row.id)
+                .and_then(|row| row.get("type"))
+                .and_then(uint)
+                != Some(69)
+    });
+    let Some(event) = event else { return };
+    let index = packet
+        .activity_list
+        .iter()
+        .position(|row| row.id == event.id);
+    let row = if let Some(index) = index {
+        &mut packet.activity_list[index]
+    } else {
+        packet.activity_list.push(crate::proto::Activityinfo {
+            id: event.id,
+            ..Default::default()
+        });
+        packet.activity_list.last_mut().unwrap()
+    };
+    row.stop_time = event.end;
+    row.data1 = Some(
+        state
+            .and_then(|state| state.catchup_activity_counts.get(&event.id))
+            .copied()
+            .or(row.data1)
+            .unwrap_or_default()
+            .min(event.cap),
+    );
+}
+
 pub(crate) fn catchup_bucket(
     data: &crate::player::gamedata::GameData,
     version: u32,
@@ -139,6 +250,7 @@ pub(crate) fn settle_rewards(
     ledger: &mut Ledger,
     id: u32,
     seed: u32,
+    event: Option<&CatchupActivity>,
 ) -> Result<Technologydrop, ()> {
     let project = data
         .world_config("technology_data_template", id)
@@ -226,10 +338,26 @@ pub(crate) fn settle_rewards(
             });
         }
     }
+    if let Some(event) = event {
+        let count = state
+            .catchup_activity_counts
+            .entry(event.id)
+            .or_insert(event.baseline);
+        let gained = (time / 7200).max(1).min(event.cap.saturating_sub(*count));
+        if gained > 0 {
+            *count += gained;
+            reply.catchupact_list.push(Dropinfo {
+                r#type: 2,
+                id: event.item,
+                number: gained,
+            });
+        }
+    }
     let drops: Vec<_> = reply
         .common_list
         .iter()
         .chain(&reply.catchup_list)
+        .chain(&reply.catchupact_list)
         .map(|drop| Drop {
             kind: DropKind::from_lua(drop.r#type),
             id: drop.id,
@@ -257,13 +385,16 @@ pub fn finish(ctx: &Ctx<'_>, commander: Commander, req: Cs63003) -> Option<Sc630
         let inventory = Inventory::from_login(resources, items).ok_or(())?;
         let ledger = doc.inventory.get_or_insert_with(Default::default);
         seed_catchup(state, Some(snapshot));
+        let data = ctx.gamedata.ok_or(())?;
+        let event = catchup_activity(data, now, &doc.region, snapshot);
         let drops = settle_rewards(
             state,
-            ctx.gamedata.ok_or(())?,
+            data,
             &inventory,
             ledger,
             req.tech_id,
             now,
+            event.as_ref(),
         )?;
         state.tech_id = 0;
         state.refresh_id = 0;
@@ -386,7 +517,7 @@ mod tests {
             )]),
             ..Default::default()
         };
-        let first = settle_rewards(&mut state, &data, &inventory, &mut ledger, 1, 5).unwrap();
+        let first = settle_rewards(&mut state, &data, &inventory, &mut ledger, 1, 5, None).unwrap();
         assert!(
             first
                 .common_list
@@ -400,10 +531,74 @@ mod tests {
                 .any(|drop| (42001..=42006).contains(&drop.id))
         );
         assert_eq!(first.catchup_list[0].number, 1);
-        let second = settle_rewards(&mut state, &data, &inventory, &mut ledger, 11, 5).unwrap();
+        let second =
+            settle_rewards(&mut state, &data, &inventory, &mut ledger, 11, 5, None).unwrap();
         assert!(second.common_list.iter().all(|drop| drop.r#type != 1));
         assert!(second.catchup_list.is_empty());
         let packet = super::super::technology_queue_blueprint::catchup_projection(&state);
         assert_eq!(packet.pursuings[0].number, 300);
+    }
+
+    #[test]
+    fn event_catchup_caps_rewards_and_projects_saved_progress() {
+        let Ok(path) = std::env::var("SHOKAKU_TEST_GAMEDATA") else {
+            return;
+        };
+        let data = crate::player::gamedata::GameData::load(path).unwrap();
+        let config = data.activity_template(51688).unwrap();
+        let start = crate::activity::permanent::timer_timestamp(&config["time"][1], "JP").unwrap();
+        assert!(active_catchup(&data, start - 1, "JP").is_none());
+        let mut event = active_catchup(&data, start, "JP").unwrap();
+        assert_eq!((event.id, event.item, event.cap), (51688, 42065, 30));
+        assert!(active_catchup(&data, event.end, "JP").is_none());
+        let inventory = Inventory::default();
+        let mut ledger = Ledger::default();
+        let mut state = TechnologyResearchState::default();
+        event.baseline = 29;
+        let drops = settle_rewards(
+            &mut state,
+            &data,
+            &inventory,
+            &mut ledger,
+            1,
+            start,
+            Some(&event),
+        )
+        .unwrap();
+        assert_eq!(
+            drops.catchupact_list,
+            vec![Dropinfo {
+                r#type: 2,
+                id: 42065,
+                number: 1
+            }]
+        );
+        let mut state: TechnologyResearchState =
+            serde_json::from_value(serde_json::to_value(state).unwrap()).unwrap();
+        let before = ledger.clone();
+        let drops = settle_rewards(
+            &mut state,
+            &data,
+            &inventory,
+            &mut ledger,
+            1,
+            start,
+            Some(&event),
+        )
+        .unwrap();
+        assert!(drops.catchupact_list.is_empty());
+        assert_eq!(
+            inventory.effective(&before).balance(DropKind::Item, 42065),
+            1
+        );
+        assert_eq!(
+            inventory.effective(&ledger).balance(DropKind::Item, 42065),
+            1
+        );
+        let mut packet = crate::proto::Sc11200::default();
+        project_catchup_activity(&mut packet, &data, start, "JP", Some(&state));
+        assert_eq!(packet.activity_list[0].data1, Some(30));
+        project_catchup_activity(&mut packet, &data, event.end, "JP", Some(&state));
+        assert!(packet.activity_list.is_empty());
     }
 }

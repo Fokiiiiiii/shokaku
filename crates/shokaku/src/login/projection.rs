@@ -265,6 +265,13 @@ pub fn project_with_data(
         {
             let mut activities = crate::proto::Sc11200::decode(payload.as_slice()).ok()?;
             crate::activity::operations::add_meta_activity(&mut activities, data);
+            crate::fleet::technology_research::project_catchup_activity(
+                &mut activities,
+                data,
+                now,
+                &doc.region,
+                doc.technology_research.as_ref(),
+            );
             payload = activities.encode_to_vec();
         }
         if original.packet_id == 11200
