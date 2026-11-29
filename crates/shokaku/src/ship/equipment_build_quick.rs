@@ -203,7 +203,7 @@ pub fn route_equip(ctx: &Ctx<'_>, commander: Commander, request: Cs12006) -> Opt
         let mut slots = effective_slots(&roster, doc, request.ship_id).ok_or(())?;
         let slot = slots.get(&request.pos).copied().unwrap_or_default();
         if request.equip_id == 0 && slot.id == 0 {
-            return Err(());
+            return Ok(());
         }
         if request.equip_id != 0
             && !can_equip(ctx, ship.template_id, request.pos, request.equip_id, &slots)

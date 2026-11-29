@@ -13,6 +13,7 @@ use std::{
 };
 
 pub const LOGIN_TIMEOUT: Duration = Duration::from_secs(30);
+pub const TCP_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub fn fresh_dir(path: &Path) -> io::Result<PathBuf> {
     let mut candidate = path.to_path_buf();
@@ -118,9 +119,7 @@ pub fn accept(listener: &TcpListener, stop: &Receiver<()>) -> Option<TcpStream> 
         match listener.accept() {
             Ok((stream, _)) => {
                 stream.set_nonblocking(false).unwrap();
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(10)))
-                    .unwrap();
+                stream.set_read_timeout(Some(TCP_READ_TIMEOUT)).unwrap();
                 return Some(stream);
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {

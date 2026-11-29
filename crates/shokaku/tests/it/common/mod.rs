@@ -1,4 +1,4 @@
-use crate::support::{self, Server};
+use crate::support::{self, Server, TCP_READ_TIMEOUT};
 
 use argon2::{Argon2, PasswordHasher, password_hash::SaltString};
 use prost::Message;
@@ -59,7 +59,6 @@ pub fn send(stream: &mut TcpStream, id: u16, index: u16, payload: &[u8]) {
         .unwrap();
 }
 
-const READ_TIMEOUT: Duration = Duration::from_secs(10);
 const SILENCE_TIMEOUT: Duration = Duration::from_millis(500);
 
 pub fn rejection_or_silence(stream: &mut TcpStream, id: u16, payload: &[u8]) {
@@ -68,7 +67,7 @@ pub fn rejection_or_silence(stream: &mut TcpStream, id: u16, payload: &[u8]) {
         .set_read_timeout(Some(if silent {
             SILENCE_TIMEOUT
         } else {
-            READ_TIMEOUT
+            TCP_READ_TIMEOUT
         }))
         .unwrap();
     send(stream, id, 1, payload);
@@ -111,7 +110,7 @@ pub fn rejection_or_silence(stream: &mut TcpStream, id: u16, payload: &[u8]) {
         );
         assert_eq!(response.payload, if result { vec![8, 1] } else { vec![] });
     }
-    stream.set_read_timeout(Some(READ_TIMEOUT)).unwrap();
+    stream.set_read_timeout(Some(TCP_READ_TIMEOUT)).unwrap();
 }
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -186,7 +185,7 @@ pub fn launch_with_grant(
     let unauthenticated = TcpStream::connect(address).unwrap();
     let authenticated = TcpStream::connect(address).unwrap();
     for stream in [&unauthenticated, &authenticated] {
-        stream.set_read_timeout(Some(READ_TIMEOUT)).unwrap();
+        stream.set_read_timeout(Some(TCP_READ_TIMEOUT)).unwrap();
     }
     (server, unauthenticated, authenticated)
 }
