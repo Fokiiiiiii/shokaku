@@ -12,6 +12,108 @@ use std::{
 };
 
 #[test]
+fn equip_code_clear_repeats_normal_removal_before_clearing_special_weapon() {
+    use shokaku::login::new_account::{NewAccount, generate_created_without_data};
+
+    let now = 1_700_000_000;
+    let snapshot = generate_created_without_data(
+        NewAccount {
+            name: "Player".into(),
+            ship_id: 101171,
+            account_id: 190001,
+            now,
+        },
+        Region::Jp,
+    )
+    .unwrap();
+    let roster = Sc12001::decode(snapshot.payload(12001).unwrap()).unwrap();
+    let ship = roster
+        .shiplist
+        .iter()
+        .find(|ship| ship.spweapon.is_some())
+        .unwrap();
+    assert_eq!(ship.equip_info_list.len(), 5);
+    let special = ship.spweapon.as_ref().unwrap();
+    let mut bag = Sc14001::decode(snapshot.payload(14001).unwrap()).unwrap();
+    bag.spweapon_bag_size = 1;
+    let fixture = crate::support::temp_dir().join("equip-code-clear.frames");
+    let mut frames = Vec::new();
+    for frame in snapshot.frames() {
+        let payload = if frame.packet_id == 14001 {
+            bag.encode_to_vec()
+        } else {
+            frame.payload.clone()
+        };
+        frames.extend(encode_frame(frame.packet_id, frame.packet_index, &payload).unwrap());
+    }
+    fs::write(&fixture, frames).unwrap();
+    let snapshot = Snapshot::load(&fixture, Region::Jp, 190001).unwrap();
+    let (_server, state_path, _, mut stream) = common::start(&fixture, &snapshot);
+    common::login(&mut stream);
+
+    let mut clear_normal = |index, ship_id, pos, expected| {
+        common::send(
+            &mut stream,
+            12006,
+            index,
+            &Cs12006 {
+                ship_id,
+                pos,
+                equip_id: 0,
+                r#type: 0,
+            }
+            .encode_to_vec(),
+        );
+        let reply = read_frame(&mut stream).unwrap().unwrap();
+        assert_eq!(reply.packet_id, 12007);
+        assert_eq!(
+            Sc12007::decode(reply.payload.as_slice()).unwrap().result,
+            expected,
+            "request {index}, ship {ship_id}, slot {pos}",
+        );
+    };
+    for (index, pos) in (1..=10).zip((1..=5).chain(1..=5)) {
+        clear_normal(index, ship.id, pos, 0);
+    }
+    clear_normal(11, ship.id, 6, 1);
+    clear_normal(12, 999_999, 1, 1);
+    common::send(
+        &mut stream,
+        14201,
+        13,
+        &Cs14201 {
+            ship_id: ship.id,
+            spweapon_id: 0,
+        }
+        .encode_to_vec(),
+    );
+    let reply = read_frame(&mut stream).unwrap().unwrap();
+    assert_eq!(reply.packet_id, 14202);
+    assert_eq!(Sc14202::decode(reply.payload.as_slice()).unwrap().result, 0);
+
+    let document: shokaku::player::document::PlayerDocument =
+        serde_json::from_slice(&fs::read(state_path).unwrap()).unwrap();
+    let slots = &document.ship_equipment_build.unwrap().ships[&ship.id];
+    assert_eq!(slots.len(), 5);
+    assert!(slots.values().all(|slot| slot.id == 0));
+    let counts = document.equipment.unwrap().counts;
+    for equipment in &ship.equip_info_list {
+        let previous = bag
+            .equip_list
+            .iter()
+            .find(|item| item.id == equipment.id)
+            .map_or(0, |item| item.count);
+        let removed = ship
+            .equip_info_list
+            .iter()
+            .filter(|item| item.id == equipment.id)
+            .count() as u32;
+        assert_eq!(counts[&equipment.id], previous + removed);
+    }
+    assert_eq!(document.spweapons.unwrap().owners[&special.id], 0);
+}
+
+#[test]
 fn ship_equipment_and_quick_build_finish_persist() {
     let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
         eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");

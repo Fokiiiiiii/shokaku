@@ -1,3 +1,4 @@
+use crate::support::TCP_READ_TIMEOUT;
 use argon2::{Argon2, PasswordHasher, password_hash::SaltString};
 use shokaku::protocol::encode_frame;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -78,9 +79,7 @@ fn binary_rejects_local_account_with_non_loopback_listener() {
 fn connect_retry(address: SocketAddr) -> TcpStream {
     for _ in 0..100 {
         if let Ok(stream) = TcpStream::connect(address) {
-            stream
-                .set_read_timeout(Some(Duration::from_secs(10)))
-                .unwrap();
+            stream.set_read_timeout(Some(TCP_READ_TIMEOUT)).unwrap();
             return stream;
         }
         std::thread::sleep(Duration::from_millis(20));
