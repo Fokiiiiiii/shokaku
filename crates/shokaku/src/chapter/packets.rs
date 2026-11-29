@@ -55,9 +55,19 @@ pub struct FleetRequest {
     operation_item: Option<u32>,
     #[prost(uint32, optional, tag = "4")]
     loop_flag: Option<u32>,
+    #[prost(message, repeated, tag = "5")]
+    fleet_duties: Vec<FleetDuty>,
 }
 impl Required for FleetRequest {
     const REQUIRED: &'static [u32] = &[1, 2];
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct FleetDuty {
+    #[prost(uint32, required, tag = "1")]
+    key: u32,
+    #[prost(uint32, required, tag = "2")]
+    value: u32,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -303,6 +313,8 @@ struct CurrentChapter {
     init_ship_count: u32,
     #[prost(uint32, required, tag = "19")]
     continuous_kill_count: u32,
+    #[prost(message, repeated, tag = "21")]
+    fleet_duties: Vec<FleetDuty>,
     #[prost(uint32, required, tag = "22")]
     move_step_count: u32,
     #[prost(message, repeated, tag = "23")]
@@ -698,6 +710,7 @@ fn build_chapter(
         kill_count: 0,
         init_ship_count: ship_count,
         continuous_kill_count: 0,
+        fleet_duties: Vec::new(),
         move_step_count: 0,
         submarine_group_list,
         support_group_list,
@@ -1003,6 +1016,7 @@ pub fn tracking(
         if let Some(flag) = request.loop_flag {
             chapter.loop_flag = Some(flag);
         }
+        chapter.fleet_duties = request.fleet_duties;
         if !store_chapter(doc, &chapter) {
             return Err(());
         }
@@ -2085,6 +2099,7 @@ mod tests {
                 fleet: Some(fleet.encode_to_vec()),
                 operation_item: None,
                 loop_flag: None,
+                fleet_duties: vec![],
             },
         )
         .unwrap();
@@ -2244,6 +2259,7 @@ mod tests {
                 fleet: Some(fleet.encode_to_vec()),
                 operation_item: None,
                 loop_flag: None,
+                fleet_duties: vec![],
             },
         )
         .unwrap();
@@ -2598,35 +2614,42 @@ mod tests {
             .find(|updated| updated.skill_id == skill.skill_id)
             .unwrap();
         assert!((updated.skill_lv, updated.skill_exp) > (skill.skill_lv, skill.skill_exp));
-        let next = tracking(
-            &ctx,
-            Commander(77),
-            FleetRequest {
-                id: 102,
-                fleet: Some(
-                    proto::FleetInfo {
+        let mut request = FleetRequest {
+            id: 102,
+            fleet: Some(
+                proto::FleetInfo {
+                    id: 1,
+                    main_team: vec![proto::TeamInfo {
                         id: 1,
-                        main_team: vec![proto::TeamInfo {
-                            id: 1,
-                            ship_list: vec![1, 2],
-                            commander_main: None,
-                            commander_sub: None,
-                        }],
-                        submarine_team: vec![],
-                        support_team: vec![],
-                    }
-                    .encode_to_vec(),
-                ),
-                operation_item: Some(61001),
-                loop_flag: None,
-            },
-        )
-        .unwrap();
+                        ship_list: vec![1, 2],
+                        commander_main: None,
+                        commander_sub: None,
+                    }],
+                    submarine_team: vec![],
+                    support_team: vec![],
+                }
+                .encode_to_vec(),
+            ),
+            operation_item: Some(61001),
+            loop_flag: None,
+            fleet_duties: vec![],
+        }
+        .encode_to_vec();
+        request.extend_from_slice(&[0x2a, 4, 8, 1, 16, 1]);
+        let request = FleetRequest::decode(request.as_slice()).unwrap();
+        let next = tracking(&ctx, Commander(77), request).unwrap();
         assert_eq!(next.result, 0);
-        let active = CurrentChapter::decode(next.current_chapter.unwrap().as_slice()).unwrap();
+        let bytes = next.current_chapter.unwrap();
+        assert!(
+            bytes
+                .windows(7)
+                .any(|field| field == [0xaa, 1, 4, 8, 1, 16, 1])
+        );
+        let active = CurrentChapter::decode(bytes.as_slice()).unwrap();
         assert!(active.operation_buff.contains(&5));
         player
             .read(Some(77), |doc| {
+                assert_eq!(doc.chapter_session.as_deref(), Some(bytes.as_slice()));
                 let before = inventory.effective(&ledger_before);
                 let after = inventory.effective(doc.inventory.as_ref().unwrap());
                 assert_eq!(
@@ -2956,6 +2979,7 @@ mod tests {
             kill_count: 0,
             init_ship_count: 0,
             continuous_kill_count: 0,
+            fleet_duties: Vec::new(),
             move_step_count: 0,
             start_time: 0,
             operation_buff: Vec::new(),

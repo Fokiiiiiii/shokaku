@@ -119,20 +119,18 @@ pub fn report_ship_discussion(
     commander: Commander,
     request: Cs17109,
 ) -> Option<Sc17110> {
-    let known = if request.ship_group_id == 0 || request.discuss_id == 0 {
-        false
-    } else {
-        ctx.player_state?.read(Some(commander.0), |document| {
-            document.ship_collection.as_ref().is_some_and(|collection| {
+    let timestamp = ctx.clock.unix_seconds();
+    let result = ctx.player_state?.write(Some(commander.0), |document| {
+        let known = document
+            .ship_discussions
+            .get(&request.ship_group_id)
+            .is_some_and(|items| items.iter().any(|item| item.id == request.discuss_id))
+            || document.ship_collection.as_ref().is_some_and(|collection| {
                 collection.discussions.iter().any(|discussion| {
                     discussion.id == request.discuss_id
                         && discussion.ship_group_id == request.ship_group_id
                 })
-            })
-        })?
-    };
-    let timestamp = ctx.clock.unix_seconds();
-    let result = ctx.player_state?.write(Some(commander.0), |document| {
+            });
         let state = document
             .p17_social
             .get_or_insert_with(P17SocialState::default);
@@ -209,6 +207,72 @@ pub fn project(payload: &[u8], state: &P17SocialState) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reports_comments_from_the_dockyard() {
+        let path =
+            std::env::temp_dir().join(format!("shokaku-ship-report-{}.json", std::process::id()));
+        std::fs::write(&path, r#"{"region":"JP","account_id":1,"commander_id":1,"exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]},"guild_membership":"not_joined"}"#).unwrap();
+        let player = crate::player::state::PlayerState::load(
+            &path,
+            crate::login::Region::Jp,
+            crate::player::commander_lookup::AuthenticatedProfile {
+                account_id: 1,
+                commander_id: 1,
+                level: 100,
+            },
+            &Default::default(),
+        )
+        .unwrap();
+        assert!(
+            player
+                .write(Some(1), |doc| {
+                    doc.ship_discussions.insert(
+                        20707,
+                        vec![crate::ship::collection::Discussion {
+                            id: 1,
+                            context: "A comment".into(),
+                            posted_at: 101,
+                            good_count: 0,
+                            reviewed: false,
+                            bad_count: 0,
+                        }],
+                    );
+                    Ok::<_, ()>(())
+                })
+                .is_some_and(|result| result.is_ok())
+        );
+        let ctx = Ctx {
+            player_state: Some(&player),
+            grant: None,
+            snapshot: None,
+            gamedata: None,
+            clock: &crate::network::router::FixedClock(123),
+        };
+        for (group, expected) in [(20708, 20), (20707, 0), (20707, 1)] {
+            let reply = report_ship_discussion(
+                &ctx,
+                Commander(1),
+                Cs17109 {
+                    ship_group_id: group,
+                    discuss_id: 1,
+                    reason: "spam".into(),
+                },
+            )
+            .unwrap();
+            assert_eq!(reply.result, expected);
+        }
+        player
+            .read(Some(1), |doc| {
+                let reports = &doc.p17_social.as_ref().unwrap().reports;
+                assert_eq!(reports.len(), 1);
+                assert_eq!(reports[0].ship_group_id, 20707);
+            })
+            .unwrap();
+        drop(player);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{}.lock", path.display()));
+    }
 
     #[test]
     fn persisted_social_state_checks_report_and_claim_records() {
