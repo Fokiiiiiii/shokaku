@@ -150,7 +150,14 @@ pub fn route(
                     &data.island,
                     ctx.clock.unix_seconds(),
                 );
+                super::order_ops::refresh_firm(
+                    &mut snapshot,
+                    &data.island,
+                    ctx.clock.unix_seconds(),
+                    &doc.region,
+                );
             }
+            super::order_submit::refresh_period(&mut snapshot, doc, ctx.clock.unix_seconds());
             let day = crate::island::trade::day_end(ctx.clock.unix_seconds(), &doc.region);
             if doc.island_restaurant_day != day {
                 snapshot.island.public_data.trade_sys.today_num.clear();

@@ -26,12 +26,15 @@ pub struct PeriodState {
 
 fn period_starts(now: u32, region: &str) -> (u32, u32) {
     let anchor = i64::from(crate::island::tasks::anchor(region));
-    let day_start = (i64::from(now) - anchor).div_euclid(i64::from(DAY)) * i64::from(DAY) + anchor;
-    let weekday = (day_start - anchor)
-        .div_euclid(i64::from(DAY))
-        .rem_euclid(7);
-    let week_start = day_start - (weekday + 3).rem_euclid(7) * i64::from(DAY);
-    (day_start as u32, week_start as u32)
+    let day = i64::from(DAY);
+    let offset = (anchor + day / 2).rem_euclid(day) - day / 2;
+    let local_day = (i64::from(now) - offset).div_euclid(day);
+    let day_start = local_day * day + offset;
+    let week_start = day_start - (local_day + 3).rem_euclid(7) * day;
+    (
+        u32::try_from(day_start).unwrap_or(0),
+        u32::try_from(week_start).unwrap_or(0),
+    )
 }
 
 fn rollover(snapshot: &mut Sc21201, now: u32, region: &str, state: &mut PeriodState) {
@@ -42,6 +45,8 @@ fn rollover(snapshot: &mut Sc21201, now: u32, region: &str, state: &mut PeriodSt
         }
         if state.weekly_start != weekly_start {
             private.order_system.time_slot_num = 0;
+            private.order_system.favor = 0;
+            private.order_system.get_favor.clear();
         }
     }
     state.daily_start = daily_start;
@@ -60,8 +65,37 @@ fn daily_limit(snapshot: &Sc21201, config: &IslandConfig) -> u32 {
         .fold(0u32, u32::saturating_add);
     config
         .number("order_daily_limit_num")
-        .unwrap_or(5)
+        .unwrap_or(DEFAULT_DAILY_LIMIT)
         .saturating_add(extra)
+}
+
+pub(crate) fn refresh_period(
+    snapshot: &mut Sc21201,
+    doc: &mut crate::player::document::PlayerDocument,
+    now: u32,
+) {
+    let period = doc.island_order_period.get_or_insert_with(|| {
+        let (daily_start, weekly_start) = period_starts(now, &doc.region);
+        let day = crate::island::trade::day_end(now, &doc.region);
+        let legacy_anchor = crate::island::shop::anchor(&doc.region);
+        let adjusted = now.saturating_sub(legacy_anchor) / DAY;
+        let legacy_week = adjusted.saturating_sub((adjusted + 3) % 7);
+        PeriodState {
+            daily_start: if doc.island_restaurant_day == day {
+                daily_start
+            } else {
+                0
+            },
+            weekly_start: if doc.island_order_week == 0
+                || (doc.island_order_week >= DAY && doc.island_order_week / DAY == legacy_week)
+            {
+                weekly_start
+            } else {
+                0
+            },
+        }
+    });
+    rollover(snapshot, now, &doc.region, period);
 }
 
 macro_rules! packet {
@@ -80,7 +114,7 @@ packet!(Submit, Cs21401, Sc21402, 21401);
 packet!(Replace, Cs21403, Sc21404, 21403);
 packet!(SubmitUrgent, Cs21405, Sc21406, 21405);
 
-fn transaction<T>(
+pub(crate) fn transaction<T>(
     ctx: &Ctx<'_>,
     commander: Commander,
     f: impl FnOnce(&mut Sc21201, &IslandConfig, u32) -> Option<T>,
@@ -93,34 +127,13 @@ fn transaction<T>(
             None => crate::island::snapshot::initial(commander.0, ctx.gamedata),
         };
         let now = ctx.clock.unix_seconds();
-        let day = crate::island::trade::day_end(now, &doc.region);
-        let adjusted = now.saturating_sub(crate::island::shop::anchor(&doc.region));
-        let week = adjusted.saturating_sub((adjusted / 86_400 + 3) % 7 * 86_400);
-        if doc.island_order_week != week {
-            if doc.island_order_week != 0 {
-                let order_system = &mut snapshot
-                    .island
-                    .private_data
-                    .as_mut()
-                    .ok_or(())?
-                    .order_system;
-                order_system.time_slot_num = 0;
-                order_system.favor = 0;
-                order_system.get_favor.clear();
-            }
-            doc.island_order_week = week;
-        }
-        if doc.island_restaurant_day != day {
+        refresh_period(&mut snapshot, doc, now);
+        let restaurant_day = super::trade::day_end(now, &doc.region);
+        if doc.island_restaurant_day != restaurant_day {
             snapshot.island.public_data.trade_sys.today_num.clear();
-            snapshot
-                .island
-                .private_data
-                .as_mut()
-                .ok_or(())?
-                .order_system
-                .daily_slot_num = 0;
-            doc.island_restaurant_day = day;
+            doc.island_restaurant_day = restaurant_day;
         }
+        super::order_ops::refresh_firm(&mut snapshot, config, now, &doc.region);
         let result = f(&mut snapshot, config, now).ok_or(())?;
         let saved = crate::island::snapshot::IslandState {
             snapshot: snapshot.encode_to_vec(),
@@ -403,6 +416,7 @@ fn submit_common(
     id: u32,
     random: &mut impl FnMut() -> u32,
 ) -> Option<(PbIslandOrderSlot, Vec<Dropinfo>, Option<PbIslandOrderSlot>)> {
+    let limit = daily_limit(snapshot, config);
     let private = snapshot.island.private_data.as_mut()?;
     let index = private
         .order_system
@@ -410,12 +424,7 @@ fn submit_common(
         .iter()
         .position(|slot| slot.id == id && slot.r#type == NORMAL)?;
     let old = private.order_system.slot_list[index].clone();
-    if !visible(&old, now)
-        || private.order_system.daily_slot_num
-            >= config
-                .number("order_daily_limit_num")
-                .unwrap_or(DEFAULT_DAILY_LIMIT)
-    {
+    if !visible(&old, now) || private.order_system.daily_slot_num >= limit {
         return None;
     }
     consume(&mut private.item_list, &old.cost)?;
@@ -562,6 +571,106 @@ pub fn submit_urgent_route(ctx: &Ctx<'_>, commander: Commander, req: Cs21405) ->
             drop_list: vec![],
         },
     })
+}
+
+#[cfg(test)]
+mod registered_tests {
+    use super::*;
+    use crate::player::document::PlayerDocument;
+
+    #[test]
+    fn urgent_orders_accumulate_until_monday_and_preserve_rewards() {
+        let mut doc = PlayerDocument {
+            region: "JP".into(),
+            ..Default::default()
+        };
+        let mut snapshot = super::super::snapshot::initial(1, None);
+        let monday = 1_799_593_200;
+        let private = snapshot.island.private_data.as_mut().unwrap();
+        private.item_list.push(PbIslandItem { id: 2, num: 2 });
+        for id in [201, 202] {
+            private.order_system.slot_list.push(PbIslandOrderSlot {
+                id,
+                r#type: URGENT,
+                submit_time: monday + DAY,
+                cost: vec![PbIslandItem { id: 2, num: 1 }],
+                ..Default::default()
+            });
+        }
+        let config = IslandConfig::default();
+        for (offset, id) in [(1, 201), (2, 202)] {
+            refresh_period(&mut snapshot, &mut doc, monday + offset);
+            let drops = submit_urgent(&mut snapshot, &config, monday + offset, id).unwrap();
+            assert_eq!((drops[0].id, drops[0].number), (1, 300));
+        }
+        let private = snapshot.island.private_data.as_mut().unwrap();
+        assert_eq!(snapshot.island.public_data.exp, 40);
+        assert_eq!(
+            private
+                .item_list
+                .iter()
+                .find(|item| item.id == 1)
+                .unwrap()
+                .num,
+            600
+        );
+        assert_eq!(
+            private
+                .item_list
+                .iter()
+                .find(|item| item.id == 2)
+                .unwrap()
+                .num,
+            0
+        );
+        private.order_system.get_favor.push(1);
+        refresh_period(&mut snapshot, &mut doc, monday + 7 * DAY - 1);
+        let orders = &snapshot.island.private_data.as_ref().unwrap().order_system;
+        assert_eq!((orders.time_slot_num, orders.favor), (2, 40));
+        assert_eq!(orders.get_favor, [1]);
+        refresh_period(&mut snapshot, &mut doc, monday + 7 * DAY);
+        let orders = &snapshot.island.private_data.as_ref().unwrap().order_system;
+        assert_eq!((orders.time_slot_num, orders.favor), (0, 0));
+        assert!(orders.get_favor.is_empty());
+    }
+
+    #[test]
+    fn normal_orders_use_the_ability_bonus_and_reset_at_midnight() {
+        let mut doc = PlayerDocument {
+            region: "JP".into(),
+            ..Default::default()
+        };
+        let mut snapshot = super::super::snapshot::initial(1, None);
+        let midnight = 1_799_938_800;
+        refresh_period(&mut snapshot, &mut doc, midnight);
+        let mut config = IslandConfig::default();
+        config.abilities.insert(
+            20001,
+            super::super::config::Ability {
+                r#type: 20,
+                effect: 1,
+            },
+        );
+        let orders = &mut snapshot.island.private_data.as_mut().unwrap().order_system;
+        orders.daily_slot_num = 5;
+        for id in [101, 102] {
+            orders.slot_list.push(PbIslandOrderSlot {
+                id,
+                r#type: NORMAL,
+                ..Default::default()
+            });
+        }
+        assert!(submit_common(&mut snapshot, &config, midnight, 101, &mut || 0).is_none());
+        snapshot.island.public_data.ability_list.push(20001);
+        assert!(submit_common(&mut snapshot, &config, midnight, 101, &mut || 0).is_some());
+        assert!(submit_common(&mut snapshot, &config, midnight, 102, &mut || 0).is_none());
+        refresh_period(&mut snapshot, &mut doc, midnight + DAY - 1);
+        assert!(
+            submit_common(&mut snapshot, &config, midnight + DAY - 1, 102, &mut || 0).is_none()
+        );
+        refresh_period(&mut snapshot, &mut doc, midnight + DAY);
+        assert!(submit_common(&mut snapshot, &config, midnight + DAY, 102, &mut || 0).is_some());
+    }
 }
 
 pub mod alternate_order {
@@ -838,10 +947,7 @@ pub mod alternate_order {
             };
             let region = doc.region.clone();
             let now = ctx.clock.unix_seconds();
-            let period = doc
-                .island_order_period
-                .get_or_insert_with(PeriodState::default);
-            rollover(&mut snapshot, now, &region, period);
+            refresh_period(&mut snapshot, doc, now);
             let value = f(&mut snapshot, config, now, &region).ok_or(())?;
             let saved = crate::island::snapshot::IslandState {
                 snapshot: snapshot.encode_to_vec(),
