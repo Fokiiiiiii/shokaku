@@ -71,7 +71,7 @@ pub(crate) fn clear(
         .snapshot
         .and_then(|snapshot| snapshot.payload(13001))
         .ok_or(unavailable)?;
-    let payload = crate::chapter::packets::project_campaign_extras(
+    let payload = crate::chapter::campaign::progress::project_campaign_extras(
         payload.to_vec(),
         doc,
         ctx.clock.unix_seconds(),

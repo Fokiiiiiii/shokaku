@@ -434,7 +434,9 @@ pub fn project_with_data(
             if doc.chapter_repairs.is_some() {
                 message.set_varint(
                     1,
-                    u64::from(crate::chapter::packets::repair_count(doc, now, None)),
+                    u64::from(crate::chapter::campaign::fleet_supply::repair_count(
+                        doc, now, None,
+                    )),
                 );
             }
             payload = message.encode();
@@ -462,7 +464,8 @@ pub fn project_with_data(
             payload = message.encode();
         }
         if original.packet_id == 13001 {
-            payload = crate::chapter::packets::project_campaign_extras(payload, doc, now)?;
+            payload =
+                crate::chapter::campaign::progress::project_campaign_extras(payload, doc, now)?;
         }
         if original.packet_id == 13002
             && (!doc.commission_cancellations.is_empty()
@@ -656,7 +659,7 @@ pub fn project_with_data(
         if original.packet_id == 13201
             && (doc.chapter_daily.is_some() || !doc.chapter_clear_days.is_empty())
         {
-            payload = crate::chapter::packets::project_hard_daily(&payload, doc, now)?;
+            payload = crate::chapter::campaign::progress::project_hard_daily(&payload, doc, now)?;
         }
         if original.packet_id == 19001 {
             if let Some(backyard) = &doc.backyard {

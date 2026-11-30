@@ -31,11 +31,17 @@ pub(crate) fn register(router: Router) -> Router {
         .authed::<crate::chapter::auto::End, _>(crate::chapter::auto::end)
         .authed::<crate::chapter::auto::StartWorld, _>(crate::chapter::auto::start_world)
         .authed::<crate::chapter::elite::RemoveShip, _>(crate::chapter::elite::route)
-        .authed::<crate::chapter::packets::Tracking, _>(crate::chapter::packets::tracking)
-        .authed::<crate::chapter::packets::ChapterOp, _>(crate::chapter::packets::operation)
-        .authed::<crate::chapter::packets::BattleResult, _>(crate::chapter::packets::battle_result)
-        .authed::<crate::chapter::packets::UpdateCustomFleet, _>(
-            crate::chapter::packets::update_custom_fleet,
+        .authed::<crate::chapter::campaign::fleet_selection::Tracking, _>(
+            crate::chapter::campaign::fleet_selection::tracking,
+        )
+        .authed::<crate::chapter::campaign::operations::ChapterOp, _>(
+            crate::chapter::campaign::operations::operation,
+        )
+        .authed::<crate::chapter::campaign::engagement::BattleResult, _>(
+            crate::chapter::campaign::engagement::battle_result,
+        )
+        .authed::<crate::chapter::campaign::fleet_selection::UpdateCustomFleet, _>(
+            crate::chapter::campaign::fleet_selection::update_custom_fleet,
         )
         .authed_with_pushes::<crate::chapter::remaster_award::Receive, _>(
             crate::chapter::remaster_award::route,

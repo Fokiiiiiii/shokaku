@@ -16,7 +16,7 @@ pub struct BattlePacketState {
     #[serde(default)]
     pub quick_periods: std::collections::BTreeMap<u32, u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    scenario_started: Option<crate::chapter::packets::ScenarioBattle>,
+    scenario_started: Option<crate::chapter::campaign::engagement::ScenarioBattle>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) cooperative_started: Option<super::cooperative::Battle>,
     #[serde(
@@ -268,10 +268,14 @@ fn scenario_oil(
     doc: &crate::player::document::PlayerDocument,
     enemy_id: u32,
     ids: &[u32],
-) -> Option<(crate::chapter::packets::ScenarioBattle, u64, u64)> {
+) -> Option<(
+    crate::chapter::campaign::engagement::ScenarioBattle,
+    u64,
+    u64,
+)> {
     let config = ctx.gamedata?;
     let roster = crate::login::roster::Roster::new(ctx.snapshot?, ctx.grant, doc);
-    crate::chapter::packets::battle_oil(doc, enemy_id, ids, config, |id| {
+    crate::chapter::campaign::engagement::battle_oil(doc, enemy_id, ids, config, |id| {
         let cost = || {
             let base = roster.ship_bytes(id)?;
             let ship = shokaku_core::wire::WireMessage::parse(&base)?;
@@ -550,14 +554,15 @@ pub(crate) fn battle_finish_with_tasks(
                     .iter()
                     .map(|stat| stat.ship_id)
                     .collect::<Vec<_>>();
-                if !crate::chapter::packets::battle_fleet(doc, request.data, &ids) {
+                if !crate::chapter::campaign::engagement::battle_fleet(doc, request.data, &ids) {
                     return Err(());
                 }
-                let boss = crate::chapter::packets::battle_is_boss(doc, request.data);
+                let boss = crate::chapter::campaign::engagement::battle_is_boss(doc, request.data);
                 let mut rewards = scenario_gold(request.score.unwrap_or_default(), boss);
-                let chapter_id = crate::chapter::packets::active_chapter_id(doc);
+                let chapter_id = crate::chapter::campaign::session::active_chapter_id(doc);
                 let snapshot = ctx.snapshot.ok_or(())?;
-                let flagship = crate::chapter::packets::battle_flagship(doc, request.data);
+                let flagship =
+                    crate::chapter::campaign::engagement::battle_flagship(doc, request.data);
                 let config = ctx.gamedata.ok_or(())?;
                 let base_exp = config
                     .expedition(request.data)
@@ -623,7 +628,7 @@ pub(crate) fn battle_finish_with_tasks(
                     .grant(&doc.inventory.clone().unwrap_or_default(), &grants)
                     .map_err(|_| ())?;
                 let ledger = spend_oil(&inventory, &ledger, oil).map_err(|_| ())?;
-                valid = crate::chapter::packets::settle_battle(
+                valid = crate::chapter::campaign::engagement::settle_battle(
                     doc,
                     request.data,
                     request.score.unwrap_or_default(),

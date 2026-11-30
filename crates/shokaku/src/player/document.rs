@@ -130,7 +130,7 @@ pub struct PlayerDocument {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chapter_elite: Option<crate::chapter::elite::EliteFleets>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[serde(deserialize_with = "crate::chapter::packets::deserialize_session")]
+    #[serde(deserialize_with = "crate::chapter::campaign::session::deserialize_session")]
     pub chapter_session: Option<Vec<u8>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chapter_battle_update: Vec<u8>,
