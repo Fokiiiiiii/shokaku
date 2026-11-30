@@ -2,9 +2,9 @@ use crate::common;
 
 use prost::Message;
 use shokaku::{
-    educate::actions as educate_actions,
     educate::lifecycle as educate_lifecycle,
-    educate::packets as educate_packets,
+    educate::plans_and_site_progress as educate_actions,
+    educate::{child_preferences, child_shop, random_site_options, target_progress},
     login::{Region, snapshot::Snapshot},
     network::router::{Commander, Ctx, FixedClock},
     operations::challenge_requests,
@@ -56,7 +56,7 @@ fn educate_profile_shop_target_award_and_task_progress_persist() {
         0
     );
     assert_eq!(
-        educate_packets::set_call_name(
+        child_preferences::set_call_name(
             &ctx,
             commander,
             Cs27031 {
@@ -69,13 +69,13 @@ fn educate_profile_shop_target_award_and_task_progress_persist() {
     );
     for name in ["TB", "あいうえおかきく", "TB\n1"] {
         assert_eq!(
-            educate_packets::set_call_name(&ctx, commander, Cs27031 { name: name.into() })
+            child_preferences::set_call_name(&ctx, commander, Cs27031 { name: name.into() })
                 .unwrap()
                 .result,
             1
         );
     }
-    let shopping = educate_packets::shopping(
+    let shopping = child_shop::shopping(
         &ctx,
         commander,
         Cs27033 {
@@ -87,7 +87,7 @@ fn educate_profile_shop_target_award_and_task_progress_persist() {
     assert_eq!(shopping.result, 0);
     assert_eq!(shopping.drops[0].id, 2);
     assert_eq!(
-        educate_packets::get_target_award(&ctx, commander, Cs27035 { r#type: 0 })
+        target_progress::get_target_award(&ctx, commander, Cs27035 { r#type: 0 })
             .unwrap()
             .result,
         0
@@ -106,7 +106,7 @@ fn educate_profile_shop_target_award_and_task_progress_persist() {
             .is_some_and(|result| result.is_ok())
     );
     assert_eq!(
-        educate_packets::add_task_progress(
+        target_progress::add_task_progress(
             &ctx,
             commander,
             Cs27037 {
@@ -137,7 +137,7 @@ fn educate_profile_shop_target_award_and_task_progress_persist() {
     }
     assert_eq!(child.had_target_stage_award, 1);
     assert_eq!(
-        educate_packets::get_target_award(&ctx, commander, Cs27035 { r#type: 0 })
+        target_progress::get_target_award(&ctx, commander, Cs27035 { r#type: 0 })
             .unwrap()
             .result,
         1
@@ -195,24 +195,24 @@ fn educate_extra_attr_character_shop_data_and_options_work() {
     );
     for (attr_id, expected) in [(101, 1), (201, 0), (202, 1)] {
         assert_eq!(
-            educate_packets::add_extra_attr(&ctx, commander, Cs27039 { attr_id })
+            target_progress::add_extra_attr(&ctx, commander, Cs27039 { attr_id })
                 .unwrap()
                 .result,
             expected
         );
     }
     assert_eq!(
-        educate_packets::change_character(&ctx, commander, Cs27041 { ending_id: 9001 })
+        child_preferences::change_character(&ctx, commander, Cs27041 { ending_id: 9001 })
             .unwrap()
             .result,
         0
     );
-    let shop = educate_packets::get_shop_data(&ctx, commander, Cs27043 { shop_id: 2 }).unwrap();
+    let shop = child_shop::get_shop_data(&ctx, commander, Cs27043 { shop_id: 2 }).unwrap();
     assert_eq!(shop.result, 0);
     assert_eq!(shop.shop_data.shop_id, 2);
     assert_eq!(shop.shop_data.goods.len(), 5);
     let options =
-        educate_packets::get_random_options(&ctx, commander, Cs27045 { r#type: 1 }).unwrap();
+        random_site_options::get_random_options(&ctx, commander, Cs27045 { r#type: 1 }).unwrap();
     assert_eq!(options.result, 0);
     assert_eq!(options.opts.len(), 2);
     let (character, child) = state
@@ -322,7 +322,7 @@ fn educate_shop_relogin_and_weekly_restock() {
         .and_then(Result::ok)
         .unwrap();
     let buy = |shop_id, ids: &[u32]| {
-        educate_packets::shopping(
+        child_shop::shopping(
             &ctx,
             commander,
             Cs27033 {
@@ -337,7 +337,7 @@ fn educate_shop_relogin_and_weekly_restock() {
         .result
     };
     let stock = |shop_id| {
-        educate_packets::get_shop_data(&ctx, commander, Cs27043 { shop_id })
+        child_shop::get_shop_data(&ctx, commander, Cs27043 { shop_id })
             .unwrap()
             .shop_data
     };

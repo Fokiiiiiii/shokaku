@@ -220,7 +220,7 @@ pub fn route(
                 super::tasks::anchor(&doc.region),
                 crate::island::config::DAY,
             );
-            super::extra::record_login(&mut snapshot, &mut doc.island_login_day, login_day);
+            super::achievements::record_login(&mut snapshot, &mut doc.island_login_day, login_day);
             crate::island::greeting::refresh(
                 &mut snapshot,
                 &mut doc.island_feedback_day,
@@ -228,7 +228,7 @@ pub fn route(
             );
             crate::island::trade::refresh(&mut snapshot, ctx.clock.unix_seconds(), &doc.region);
             crate::island::social::refresh(&mut snapshot, ctx.clock.unix_seconds());
-            super::actions::reset_invite_day(
+            super::action_flags_and_invites::reset_invite_day(
                 &mut snapshot,
                 ctx.clock.unix_seconds(),
                 &doc.region,

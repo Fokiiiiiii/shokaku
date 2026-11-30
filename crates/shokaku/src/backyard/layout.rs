@@ -74,9 +74,9 @@ pub fn remove_ship(
                 .ok_or(())?;
             let (exp, consumed_food) = if dorm.ship_list[index].floor == 1 {
                 let (exp, food, _, _) =
-                    super::extra::settlement_for(ctx, &dorm, ctx.clock.unix_seconds());
+                    super::ship_experience::settlement_for(ctx, &dorm, ctx.clock.unix_seconds());
                 let training = dorm.ship_list.iter().filter(|ship| ship.floor == 1).count() as u32;
-                let awarded = super::extra::award_exp(ctx, doc, request.ship_id, exp)?;
+                let awarded = super::ship_experience::award_exp(ctx, doc, request.ship_id, exp)?;
                 (awarded, food / training)
             } else {
                 (0, 0)
@@ -89,7 +89,7 @@ pub fn remove_ship(
             if consumed_food > 0
                 && let Some(data) = ctx.gamedata
             {
-                crate::backyard::ops::add_starter_furniture(&mut dorm, data);
+                crate::backyard::dorm_state::add_starter_furniture(&mut dorm, data);
             }
             save_dorm(doc, &dorm);
             Ok::<_, ()>((exp, (consumed_food > 0).then_some(dorm)))
@@ -121,7 +121,7 @@ pub fn put_furniture(
     let outcome = ctx.player_state?.write(Some(commander.0), |doc| {
         let mut dorm = read_dorm(ctx, doc).ok_or(())?;
         if let Some(data) = ctx.gamedata {
-            crate::backyard::ops::add_starter_furniture(&mut dorm, data);
+            crate::backyard::dorm_state::add_starter_furniture(&mut dorm, data);
         }
         if !valid_furniture_layout(&dorm, &request) {
             return Err(());
@@ -262,7 +262,7 @@ fn read_dorm(ctx: &Ctx<'_>, doc: &PlayerDocument) -> Option<proto::Sc19001> {
 }
 
 fn save_dorm(doc: &mut PlayerDocument, dorm: &proto::Sc19001) {
-    doc.backyard = Some(crate::backyard::ops::BackyardState {
+    doc.backyard = Some(crate::backyard::dorm_state::BackyardState {
         snapshot: dorm.encode_to_vec(),
         ship_intimacy: doc
             .backyard

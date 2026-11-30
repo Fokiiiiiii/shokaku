@@ -72,8 +72,8 @@ pub fn send(ctx: &Ctx<'_>, commander: Commander, request: Cs60007) -> Option<Sc6
         return None;
     }
     let result = state.write(Some(commander.0), |document| {
-        let id = super::packets::guild_id(document).ok_or(())?;
-        let sender_name = super::packets::commander_name(ctx, document);
+        let id = super::guild_profile::guild_id(document).ok_or(())?;
+        let sender_name = super::guild_profile::commander_name(ctx, document);
         let messages = if let Some(guild) = document.guild.as_mut() {
             &mut guild.chat
         } else {
@@ -109,7 +109,7 @@ pub fn list(ctx: &Ctx<'_>, commander: Commander, request: Cs60100) -> Option<Sc6
     };
     let messages = state
         .read(Some(commander.0), |document| {
-            let Some(id) = super::packets::guild_id(document) else {
+            let Some(id) = super::guild_profile::guild_id(document) else {
                 return Vec::new();
             };
             let count = if request.count == 0 {

@@ -9,7 +9,7 @@ pub(crate) fn register(router: Router) -> Router {
         .authed::<crate::mail::lists::Inbox, _>(crate::mail::lists::inbox)
         .authed::<crate::mail::lists::Archive, _>(crate::mail::lists::archive)
         .authed::<crate::mail::lists::Titles, _>(crate::mail::lists::titles)
-        .authed::<crate::mail::operations::Deal, _>(crate::mail::operations::deal)
+        .authed::<crate::mail::mailbox_processing::Deal, _>(crate::mail::mailbox_processing::deal)
         .authed::<crate::mail::storage::DeleteArchivedMail, _>(
             crate::mail::storage::delete_archived,
         )

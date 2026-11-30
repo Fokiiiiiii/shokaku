@@ -2,10 +2,10 @@ use crate::common;
 
 use prost::Message;
 use shokaku::{
-    educate::actions as educate_actions,
+    educate::ending_collection,
     educate::lifecycle as educate_lifecycle,
-    educate::packets as educate_packets,
-    educate::queries as educate_queries,
+    educate::plans_and_site_progress as educate_actions,
+    educate::{child_preferences, collection_shop},
     inventory::ledger::{Delta, DropKind, Ledger},
     login::{Region, snapshot::Snapshot},
     network::router::{Commander, Ctx, FixedClock},
@@ -43,13 +43,13 @@ fn educate_refresh_and_collect_purchases_persist() {
     };
     let commander = Commander(190001);
     assert_eq!(
-        educate_packets::refresh(&ctx, commander, Cs27047 { r#type: 1 })
+        child_preferences::refresh(&ctx, commander, Cs27047 { r#type: 1 })
             .unwrap()
             .result,
         0
     );
     assert_eq!(
-        educate_packets::refresh(&ctx, commander, Cs27047 { r#type: 0 })
+        child_preferences::refresh(&ctx, commander, Cs27047 { r#type: 0 })
             .unwrap()
             .result,
         1
@@ -82,14 +82,14 @@ fn educate_refresh_and_collect_purchases_persist() {
     ));
     for (r#type, ids) in [(1, 1), (2, 101), (3, 1)] {
         assert_eq!(
-            educate_packets::buy_collect(&ctx, commander, Cs27049 { r#type, ids })
+            collection_shop::buy_collect(&ctx, commander, Cs27049 { r#type, ids })
                 .unwrap()
                 .result,
             0
         );
     }
     assert_eq!(
-        educate_packets::buy_collect(
+        collection_shop::buy_collect(
             &ctx,
             commander,
             Cs27049 {
@@ -121,7 +121,7 @@ fn educate_refresh_and_collect_purchases_persist() {
         .and_then(Result::ok)
         .unwrap();
     assert_eq!(
-        educate_packets::refresh(&ctx, commander, Cs27047 { r#type: 1 })
+        child_preferences::refresh(&ctx, commander, Cs27047 { r#type: 1 })
             .unwrap()
             .result,
         0
@@ -144,7 +144,8 @@ fn educate_refresh_and_collect_purchases_persist() {
     );
     assert_eq!(restarted.memorys, before_restart.memorys);
     assert_eq!(restarted.polaroids, before_restart.polaroids);
-    let endings = || educate_queries::get_endings(&ctx, commander, Cs27010 { r#type: 0 }).unwrap();
+    let endings =
+        || ending_collection::get_endings(&ctx, commander, Cs27010 { r#type: 0 }).unwrap();
     assert!(endings().endings.is_empty());
     assert_eq!(endings().qualifieds, vec![1]);
     state.read(Some(commander.0), |document| {
@@ -238,7 +239,7 @@ fn educate_refresh_and_collect_purchases_persist() {
         ),
         (1, 1, 1)
     );
-    let persisted = educate_queries::get_endings(&ctx, commander, Cs27010 { r#type: 0 }).unwrap();
+    let persisted = ending_collection::get_endings(&ctx, commander, Cs27010 { r#type: 0 }).unwrap();
     assert_eq!(persisted.endings, vec![11]);
     assert_eq!(persisted.qualifieds, vec![1, 10, 11]);
     std::fs::remove_file(state_path).unwrap();

@@ -334,7 +334,7 @@ fn shop_buy(ctx: &Ctx<'_>, commander: Commander, req: Cs26152) -> Option<Sc26153
                     count: u64::from(count),
                 });
             } else if kind == 5 {
-                let mut dorm = crate::backyard::ops::read_snapshot(ctx, doc).ok_or(())?;
+                let mut dorm = crate::backyard::dorm_state::read_snapshot(ctx, doc).ok_or(())?;
                 if let Some(item) = dorm.furniture_id_list.iter_mut().find(|item| item.id == id) {
                     item.count = item.count.checked_add(count).ok_or(())?;
                 } else {
@@ -344,7 +344,7 @@ fn shop_buy(ctx: &Ctx<'_>, commander: Commander, req: Cs26152) -> Option<Sc26153
                         get_time: Some(ctx.clock.unix_seconds()),
                     });
                 }
-                crate::backyard::ops::save_snapshot(doc, &dorm);
+                crate::backyard::dorm_state::save_snapshot(doc, &dorm);
             } else if kind == 7 {
                 state.skin_rewards.insert(id);
             } else if kind == 14 {

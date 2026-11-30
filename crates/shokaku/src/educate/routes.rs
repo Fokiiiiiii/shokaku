@@ -20,14 +20,30 @@ pub(crate) fn register(router: Router) -> Router {
         .authed::<crate::operations::challenge_requests::EducateRequest, _>(
             crate::operations::challenge_requests::educate_request,
         )
-        .authed::<crate::educate::actions::ExecutePlans, _>(crate::educate::actions::execute_plans)
-        .authed::<crate::educate::actions::MapSite, _>(crate::educate::actions::map_site)
-        .authed::<crate::educate::actions::UpgradeFavor, _>(crate::educate::actions::upgrade_favor)
-        .authed::<crate::educate::actions::TriggerEnd, _>(crate::educate::actions::trigger_end)
-        .authed::<crate::educate::queries::GetEndings, _>(crate::educate::queries::get_endings)
-        .authed::<crate::educate::queries::SubmitPlans, _>(crate::educate::queries::submit_plans)
-        .authed::<crate::educate::queries::GetEvents, _>(crate::educate::queries::get_events)
-        .authed::<crate::educate::queries::TriggerEvent, _>(crate::educate::queries::trigger_event)
+        .authed::<crate::educate::plans_and_site_progress::ExecutePlans, _>(
+            crate::educate::plans_and_site_progress::execute_plans,
+        )
+        .authed::<crate::educate::plans_and_site_progress::MapSite, _>(
+            crate::educate::plans_and_site_progress::map_site,
+        )
+        .authed::<crate::educate::plans_and_site_progress::UpgradeFavor, _>(
+            crate::educate::plans_and_site_progress::upgrade_favor,
+        )
+        .authed::<crate::educate::plans_and_site_progress::TriggerEnd, _>(
+            crate::educate::plans_and_site_progress::trigger_end,
+        )
+        .authed::<crate::educate::ending_collection::GetEndings, _>(
+            crate::educate::ending_collection::get_endings,
+        )
+        .authed::<crate::educate::plan_submission::SubmitPlans, _>(
+            crate::educate::plan_submission::submit_plans,
+        )
+        .authed::<crate::educate::home_events::GetEvents, _>(
+            crate::educate::home_events::get_events,
+        )
+        .authed::<crate::educate::home_events::TriggerEvent, _>(
+            crate::educate::home_events::trigger_event,
+        )
         .authed_with_pushes::<crate::educate::lifecycle::SetTarget, _>(
             crate::educate::lifecycle::set_target_with_pushes,
         )
@@ -36,24 +52,34 @@ pub(crate) fn register(router: Router) -> Router {
             crate::educate::lifecycle::trigger_spec_event,
         )
         .authed::<crate::educate::lifecycle::Reset, _>(crate::educate::lifecycle::reset)
-        .authed::<crate::educate::packets::SetCallName, _>(crate::educate::packets::set_call_name)
-        .authed::<crate::educate::packets::Shopping, _>(crate::educate::packets::shopping)
-        .authed::<crate::educate::packets::GetTargetAward, _>(
-            crate::educate::packets::get_target_award,
+        .authed::<crate::educate::child_preferences::SetCallName, _>(
+            crate::educate::child_preferences::set_call_name,
         )
-        .authed::<crate::educate::packets::AddTaskProgress, _>(
-            crate::educate::packets::add_task_progress,
+        .authed::<crate::educate::child_shop::Shopping, _>(crate::educate::child_shop::shopping)
+        .authed::<crate::educate::target_progress::GetTargetAward, _>(
+            crate::educate::target_progress::get_target_award,
         )
-        .authed::<crate::educate::packets::AddExtraAttr, _>(crate::educate::packets::add_extra_attr)
-        .authed::<crate::educate::packets::ChangeCharacter, _>(
-            crate::educate::packets::change_character,
+        .authed::<crate::educate::target_progress::AddTaskProgress, _>(
+            crate::educate::target_progress::add_task_progress,
         )
-        .authed::<crate::educate::packets::GetShopData, _>(crate::educate::packets::get_shop_data)
-        .authed::<crate::educate::packets::GetRandomOptions, _>(
-            crate::educate::packets::get_random_options,
+        .authed::<crate::educate::target_progress::AddExtraAttr, _>(
+            crate::educate::target_progress::add_extra_attr,
         )
-        .authed::<crate::educate::packets::Refresh, _>(crate::educate::packets::refresh)
-        .authed::<crate::educate::packets::BuyCollect, _>(crate::educate::packets::buy_collect)
+        .authed::<crate::educate::child_preferences::ChangeCharacter, _>(
+            crate::educate::child_preferences::change_character,
+        )
+        .authed::<crate::educate::child_shop::GetShopData, _>(
+            crate::educate::child_shop::get_shop_data,
+        )
+        .authed::<crate::educate::random_site_options::GetRandomOptions, _>(
+            crate::educate::random_site_options::get_random_options,
+        )
+        .authed::<crate::educate::child_preferences::Refresh, _>(
+            crate::educate::child_preferences::refresh,
+        )
+        .authed::<crate::educate::collection_shop::BuyCollect, _>(
+            crate::educate::collection_shop::buy_collect,
+        )
         .authed::<crate::educate::new_lifecycle::Request, _>(crate::educate::new_lifecycle::request)
         .authed::<crate::educate::new_lifecycle::GetEndings, _>(
             crate::educate::new_lifecycle::get_endings,
@@ -79,18 +105,22 @@ pub(crate) fn register(router: Router) -> Router {
             crate::educate::new_final::give_up_entry_upgrade,
         )
         .authed::<crate::educate::new_final::GetChoose, _>(crate::educate::new_final::get_choose)
-        .authed::<NewEducateExtraDrop, _>(crate::educate::new_packets::extra_drop)
-        .authed::<NewEducateEnterAssess, _>(crate::educate::new_packets::enter_assess)
-        .authed::<NewEducateMap, _>(crate::educate::new_packets::get_map)
-        .authed::<NewEducateMapNormal, _>(crate::educate::new_packets::map_normal)
-        .authed::<NewEducateMapEvent, _>(crate::educate::new_packets::map_event)
-        .authed::<NewEducateShopping, _>(crate::educate::new_packets::shopping)
-        .authed::<NewEducateMapShip, _>(crate::educate::new_packets::map_ship)
-        .authed::<NewEducateUpgradeNormal, _>(crate::educate::new_packets::upgrade_normal)
-        .authed::<NewEducateRefreshShop, _>(crate::educate::new_packets::refresh_shop)
-        .authed::<NewEducateSelectMind, _>(crate::educate::new_packets::select_mind)
-        .authed::<NewEducateRefresh, _>(crate::educate::new_packets::refresh)
-        .authed::<NewEducateGiveUpChoice, _>(crate::educate::new_packets::give_up_choice)
+        .authed::<NewEducateExtraDrop, _>(crate::educate::new_map_and_interactions::extra_drop)
+        .authed::<NewEducateEnterAssess, _>(crate::educate::new_map_and_interactions::enter_assess)
+        .authed::<NewEducateMap, _>(crate::educate::new_map_and_interactions::get_map)
+        .authed::<NewEducateMapNormal, _>(crate::educate::new_map_and_interactions::map_normal)
+        .authed::<NewEducateMapEvent, _>(crate::educate::new_map_and_interactions::map_event)
+        .authed::<NewEducateShopping, _>(crate::educate::new_map_and_interactions::shopping)
+        .authed::<NewEducateMapShip, _>(crate::educate::new_map_and_interactions::map_ship)
+        .authed::<NewEducateUpgradeNormal, _>(
+            crate::educate::new_map_and_interactions::upgrade_normal,
+        )
+        .authed::<NewEducateRefreshShop, _>(crate::educate::new_map_and_interactions::refresh_shop)
+        .authed::<NewEducateSelectMind, _>(crate::educate::new_map_and_interactions::select_mind)
+        .authed::<NewEducateRefresh, _>(crate::educate::new_map_and_interactions::refresh)
+        .authed::<NewEducateGiveUpChoice, _>(
+            crate::educate::new_map_and_interactions::give_up_choice,
+        )
         .authed::<crate::educate::new_choices::SelectTopic, _>(
             crate::educate::new_choices::select_topic,
         )

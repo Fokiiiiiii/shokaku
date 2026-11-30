@@ -150,7 +150,7 @@ pub fn search(ctx: &Ctx<'_>, commander: Commander, req: Cs50001) -> Option<Sc500
             player: Some(player),
         });
     }
-    if let Some(friend) = super::friend_social_extra::social_state(ctx, commander)?
+    if let Some(friend) = super::friend_directory::social_state(ctx, commander)?
         .friends
         .iter()
         .filter_map(|bytes| FriendInfo::decode(bytes.as_slice()).ok())

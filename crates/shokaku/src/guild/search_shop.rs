@@ -283,7 +283,7 @@ pub(crate) fn directory(ctx: &Ctx<'_>, doc: &PlayerDocument) -> Vec<proto::Guild
             doc.guild
                 .as_ref()
                 .filter(|_| doc.guild_info.is_none())
-                .map(super::packets::created_guild_info),
+                .map(super::creation::created_guild_info),
         )
     {
         let guild = info.guild;
@@ -300,7 +300,7 @@ pub(crate) fn directory(ctx: &Ctx<'_>, doc: &PlayerDocument) -> Vec<proto::Guild
             .find(|tech| (1000..=1020).contains(&tech.id))
             .map_or(0, |tech| tech.id - 1000);
         let display = if leader.id == doc.commander_id {
-            super::packets::profile_display(ctx.snapshot).or(leader.display)
+            super::guild_profile::profile_display(ctx.snapshot).or(leader.display)
         } else {
             leader.display
         };

@@ -151,7 +151,7 @@ pub fn enter(ctx: &Ctx<'_>, commander: Commander, req: Cs21202) -> Option<Sc2120
             if code.is_some() && req.island_id != 0 {
                 return Err(());
             }
-            let allowed = |id: u32, peer: &crate::social::friend_social_extra::LocalPeer| {
+            let allowed = |id: u32, peer: &crate::social::friend_directory::LocalPeer| {
                 let island = peer.island()?;
                 let private = island.island.private_data?;
                 let flags = island.island.public_data.flag_list;

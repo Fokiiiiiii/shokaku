@@ -212,7 +212,7 @@ pub fn add_ship(
             dorm.next_timestamp = ctx
                 .clock
                 .unix_seconds()
-                .saturating_add(super::extra::settlement_interval(ctx, dorm.lv));
+                .saturating_add(super::ship_experience::settlement_interval(ctx, dorm.lv));
         }
         super::pop::seed_ticks(doc, &dorm, ctx.clock.unix_seconds().max(1));
         save_snapshot(doc, &dorm);

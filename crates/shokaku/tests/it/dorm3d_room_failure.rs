@@ -1,5 +1,5 @@
 use shokaku::{
-    dorm3d::actions as dorm3d_actions,
+    dorm3d::room_and_favor_progress as dorm3d_actions,
     network::router::{Commander, Ctx, FixedClock},
     proto::Cs28001,
 };

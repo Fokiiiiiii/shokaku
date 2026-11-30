@@ -124,7 +124,7 @@ pub(crate) fn claim(ctx: &Ctx<'_>, state: &mut Dorm3dState) -> Option<Vec<Dropin
         if drop.r#type != 27 || drop.id == 0 || drop.number == 0 {
             return None;
         }
-        super::actions::grant_gift(ctx, state, drop.id, drop.number)?;
+        super::room_and_favor_progress::grant_gift(ctx, state, drop.id, drop.number)?;
     }
     task.submitted = ctx.clock.unix_seconds().max(1);
     state.weekly_task = Some(task);

@@ -63,7 +63,7 @@ pub fn quit(ctx: &Ctx<'_>, commander: Commander, request: Cs60018) -> Option<Sc6
         remove_member(&mut info.guild, commander.0)?;
         document.guild_directory.insert(
             info.guild.base.id,
-            super::packets::encode_saved(&info, document.guild_info.as_deref()),
+            super::guild_profile::encode_saved(&info, document.guild_info.as_deref()),
         );
         document.guild_info = None;
         document.guild_membership = Membership::NotJoined;
@@ -105,7 +105,7 @@ pub fn accept_request(
                 document
                     .guild
                     .as_ref()
-                    .map(super::packets::created_guild_info)
+                    .map(super::creation::created_guild_info)
             })
             .ok_or(INVALID)?;
         let guild = &mut envelope.guild;
@@ -155,7 +155,7 @@ pub fn accept_request(
         guild.member.push(member.clone());
         guild.log.push(log.clone());
         guild.base.member_count = guild.member.len() as u32;
-        document.guild_info = Some(super::packets::encode_saved(
+        document.guild_info = Some(super::guild_profile::encode_saved(
             &envelope,
             document.guild_info.as_deref(),
         ));
@@ -196,7 +196,7 @@ pub fn reject_request(ctx: &Ctx<'_>, commander: Commander, request: Cs60022) -> 
                 document
                     .guild
                     .as_ref()
-                    .map(super::packets::created_guild_info)
+                    .map(super::creation::created_guild_info)
             })
             .ok_or(INVALID)?;
         if !info

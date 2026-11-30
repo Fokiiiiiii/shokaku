@@ -3,7 +3,7 @@ use crate::common;
 use prost::Message;
 use serde_json::Value;
 use shokaku::{
-    educate::{new_choices, new_final, new_flow, new_lifecycle, new_packets},
+    educate::{new_choices, new_final, new_flow, new_lifecycle, new_map_and_interactions},
     login::{Region, snapshot::Snapshot},
     network::router::{Commander, Ctx, FixedClock},
     player::{gamedata::GameData, state::PlayerState},
@@ -257,7 +257,7 @@ fn jp_new_educate_playthroughs_persist_through_endings() {
                         .any(|active| active.id == options.selects[0].id)
                 );
             }
-            let map = new_packets::get_map(&ctx, commander, Cs29060 { id }).unwrap();
+            let map = new_map_and_interactions::get_map(&ctx, commander, Cs29060 { id }).unwrap();
             assert_eq!(map.result, 0);
             let site = map.fsm_site.unwrap();
             if turn == 8 {
@@ -276,13 +276,13 @@ fn jp_new_educate_playthroughs_persist_through_endings() {
                     }
                 });
                 let request = || Cs29066 { id, shop, num: 1 };
-                let reply = new_packets::shopping(&ctx, commander, request()).unwrap();
+                let reply = new_map_and_interactions::shopping(&ctx, commander, request()).unwrap();
                 assert_eq!(reply.result, 0, "character {id}, shop {shop}");
                 assert!(!reply.drop.base_drop.is_empty());
                 drop(state);
                 state = load();
                 let ctx = context!(&state);
-                let reopened = new_packets::get_map(&ctx, commander, Cs29060 { id })
+                let reopened = new_map_and_interactions::get_map(&ctx, commander, Cs29060 { id })
                     .unwrap()
                     .fsm_site
                     .unwrap();
@@ -295,7 +295,7 @@ fn jp_new_educate_playthroughs_persist_through_endings() {
                     }]
                 );
                 assert_ne!(
-                    new_packets::shopping(&ctx, commander, request())
+                    new_map_and_interactions::shopping(&ctx, commander, request())
                         .unwrap()
                         .result,
                     0
@@ -304,8 +304,12 @@ fn jp_new_educate_playthroughs_persist_through_endings() {
             let ctx = context!(&state);
             if turn == 2 || turn == 3 {
                 for work_id in [travel, travel, normal] {
-                    let visit =
-                        new_packets::map_normal(&ctx, commander, Cs29062 { id, work_id }).unwrap();
+                    let visit = new_map_and_interactions::map_normal(
+                        &ctx,
+                        commander,
+                        Cs29062 { id, work_id },
+                    )
+                    .unwrap();
                     assert_eq!(
                         visit.result, 0,
                         "character {id}, turn {turn}, work {work_id}"
@@ -325,14 +329,15 @@ fn jp_new_educate_playthroughs_persist_through_endings() {
                     id,
                     event: branch_event,
                 };
-                let visit = new_packets::map_event(&ctx, commander, request()).unwrap();
+                let visit =
+                    new_map_and_interactions::map_event(&ctx, commander, request()).unwrap();
                 assert_eq!(visit.result, 0, "character {id}, event {branch_event}");
                 let node = events[&branch_event]["node_id"].as_u64().unwrap() as u32;
                 assert_eq!(visit.first_node, node);
                 assert_eq!(nodes[&node]["next_type"].as_u64(), Some(2));
                 finish(&ctx, node);
                 assert_ne!(
-                    new_packets::map_event(&ctx, commander, request())
+                    new_map_and_interactions::map_event(&ctx, commander, request())
                         .unwrap()
                         .result,
                     0
@@ -341,7 +346,8 @@ fn jp_new_educate_playthroughs_persist_through_endings() {
             if turn == 12 {
                 let character = map.characters[0];
                 let visit =
-                    new_packets::map_ship(&ctx, commander, Cs29068 { id, character }).unwrap();
+                    new_map_and_interactions::map_ship(&ctx, commander, Cs29068 { id, character })
+                        .unwrap();
                 assert_eq!(visit.result, 0);
                 finish(&ctx, visit.first_node);
             }
@@ -365,13 +371,13 @@ fn jp_new_educate_playthroughs_persist_through_endings() {
             assert_eq!(step.result, 0);
             finish(&ctx, step.first_node);
             assert_eq!(
-                new_packets::extra_drop(&ctx, commander, Cs29048 { id })
+                new_map_and_interactions::extra_drop(&ctx, commander, Cs29048 { id })
                     .unwrap()
                     .result,
                 0
             );
             assert_eq!(
-                new_packets::enter_assess(&ctx, commander, Cs29050 { id })
+                new_map_and_interactions::enter_assess(&ctx, commander, Cs29050 { id })
                     .unwrap()
                     .result,
                 0

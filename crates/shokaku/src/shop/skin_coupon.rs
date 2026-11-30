@@ -16,7 +16,7 @@ pub(crate) fn voucher_discount(args: &Value, usage: &str, shop_id: u32) -> Optio
     let eligible = entry(args, 0);
     let allowed = match usage {
         "usage_skin_discount" => {
-            let shops = super::misc::sequence(eligible);
+            let shops = super::shop_config::sequence(eligible);
             (shops.len() == 1 && shops[0].as_u64() == Some(0))
                 || shops
                     .iter()
@@ -121,7 +121,7 @@ pub(crate) fn open_pack(
     if let Some(gm) = &doc.gm {
         owned.extend(&gm.skins);
     }
-    let pool = super::misc::sequence(entry(args, 2));
+    let pool = super::shop_config::sequence(entry(args, 2));
     if pool.is_empty() {
         return Err(());
     }

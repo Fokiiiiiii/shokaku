@@ -3,7 +3,7 @@ use crate::{
     network::router::{Commander, Ctx},
     packet::Packet,
     player::{document::GuildState, store::StoreError},
-    proto::{self, Cs60001, Cs60003, Sc60002, Sc60004},
+    proto::{self, Cs60001, Sc60002},
 };
 use prost::Message;
 
@@ -20,15 +20,6 @@ impl Packet for CreateGuild {
     const RESPONSE: u16 = 60002;
     type Request = Cs60001;
     type Response = Sc60002;
-}
-
-pub struct GuildRequests;
-
-impl Packet for GuildRequests {
-    const REQUEST: u16 = 60003;
-    const RESPONSE: u16 = 60004;
-    type Request = Cs60003;
-    type Response = Sc60004;
 }
 
 pub fn create(ctx: &Ctx<'_>, commander: Commander, request: Cs60001) -> Option<Sc60002> {
@@ -99,140 +90,6 @@ pub fn create(ctx: &Ctx<'_>, commander: Commander, request: Cs60001) -> Option<S
     };
     Some(Sc60002 { result, id })
 }
-
-pub fn requests(ctx: &Ctx<'_>, commander: Commander, request: Cs60003) -> Option<Sc60004> {
-    if request.id == 0 {
-        return None;
-    }
-    let request_list = ctx
-        .player_state
-        .and_then(|state| {
-            state.read(Some(commander.0), |doc| {
-                if guild_id(doc) != Some(request.id) {
-                    return Vec::new();
-                }
-                doc.guild_incoming
-                    .get(&request.id)
-                    .into_iter()
-                    .flat_map(|incoming| incoming.iter())
-                    .filter_map(|(id, bytes)| {
-                        proto::MsgInfo::decode(bytes.as_slice())
-                            .ok()
-                            .filter(|msg| msg.player.id == *id)
-                    })
-                    .collect()
-            })
-        })
-        .unwrap_or_default();
-    Some(Sc60004 { request_list })
-}
-
-pub(crate) fn profile_display(
-    snapshot: Option<&crate::login::snapshot::Snapshot>,
-) -> Option<proto::Displayinfo> {
-    let snapshot = snapshot?;
-    let profile = proto::Sc11003::decode(snapshot.payload(11003)?).ok()?;
-    profile
-        .display
-        .filter(|display| display.icon != 0)
-        .or_else(|| {
-            let ships = proto::Sc12001::decode(snapshot.payload(12001)?).ok()?;
-            let ship = ships
-                .shiplist
-                .into_iter()
-                .find(|ship| ship.template_id != 0)?;
-            Some(proto::Displayinfo {
-                icon: ship.template_id,
-                ..Default::default()
-            })
-        })
-}
-
-pub(crate) fn guild_id(doc: &crate::player::document::PlayerDocument) -> Option<u32> {
-    if !matches!(
-        doc.guild_membership,
-        crate::player::document::Membership::Joined
-    ) {
-        return None;
-    }
-    doc.guild.as_ref().map(|guild| guild.id).or_else(|| {
-        let info = proto::Sc60000::decode(doc.guild_info.as_deref()?).ok()?;
-        (info.guild.base.id != 0).then_some(info.guild.base.id)
-    })
-}
-
-pub(crate) fn encode_saved(info: &proto::Sc60000, original: Option<&[u8]>) -> Vec<u8> {
-    use crate::wire::WireMessage;
-    let encoded = info.encode_to_vec();
-    let expansion = original
-        .and_then(WireMessage::parse)
-        .and_then(|wire| WireMessage::parse(wire.length_delimited(1)?))
-        .and_then(|guild| guild.length_delimited(4).map(<[u8]>::to_vec));
-    if let Some(expansion) = expansion
-        && let Some(mut wire) = WireMessage::parse(&encoded)
-        && let Some(mut guild) = wire.length_delimited(1).and_then(WireMessage::parse)
-    {
-        guild.set_length_delimited(4, expansion);
-        wire.set_length_delimited(1, guild.encode());
-        return wire.encode();
-    }
-    encoded
-}
-
-pub(crate) fn member_liveness(doc: &crate::player::document::PlayerDocument) -> u32 {
-    let base = doc
-        .guild_info
-        .as_deref()
-        .and_then(|bytes| {
-            proto::Sc60000::decode(bytes)
-                .ok()?
-                .guild
-                .member
-                .into_iter()
-                .find(|member| member.id == doc.commander_id)
-                .map(|member| member.liveness)
-        })
-        .unwrap_or_default();
-    base.saturating_add(
-        doc.guild_logistics
-            .as_ref()
-            .map_or(0, |logistics| logistics.liveness),
-    )
-    .saturating_add(
-        doc.guild_requests
-            .as_ref()
-            .map_or(0, |requests| requests.member_liveness),
-    )
-}
-
-pub(crate) fn commander_name(
-    ctx: &Ctx<'_>,
-    doc: &crate::player::document::PlayerDocument,
-) -> String {
-    doc.commander
-        .as_ref()
-        .and_then(|state| state.name.clone())
-        .or_else(|| {
-            ctx.snapshot.and_then(|snapshot| {
-                let profile = proto::Sc11003::decode(snapshot.payload(11003)?).ok()?;
-                (profile.id == doc.commander_id).then_some(profile.name)
-            })
-        })
-        .or_else(|| doc.guild.as_ref().map(|guild| guild.commander_name.clone()))
-        .or_else(|| {
-            doc.guild_info.as_deref().and_then(|bytes| {
-                proto::Sc60000::decode(bytes)
-                    .ok()?
-                    .guild
-                    .member
-                    .into_iter()
-                    .find(|member| member.id == doc.commander_id)
-                    .map(|member| member.name)
-            })
-        })
-        .unwrap_or_default()
-}
-
 fn valid_name(value: &str) -> bool {
     let length = value.chars().count();
     (1..=20).contains(&length) && !value.trim().is_empty() && !value.chars().any(char::is_control)
@@ -301,9 +158,7 @@ pub fn created_guild_info(state: &GuildState) -> proto::Sc60000 {
 
 #[cfg(test)]
 mod tests {
-    use super::{created_guild_info, requests, valid_manifesto, valid_name};
-    use crate::network::router::{Commander, Ctx, FixedClock};
-    use crate::player::document::GuildState;
+    use super::*;
 
     #[test]
     fn creation_input_matches_client_name_bounds_and_requires_a_manifesto() {
@@ -336,20 +191,5 @@ mod tests {
         assert_eq!(info.guild.base.name, "Fleet");
         assert_eq!(info.guild.guild_ex.capital, 20_000);
         assert_eq!(info.guild.guild_ex.technologys[0].id, 1_000);
-    }
-
-    #[test]
-    fn guild_request_lookup_returns_the_empty_list_for_a_valid_guild() {
-        let clock = FixedClock(0);
-        let ctx = Ctx {
-            player_state: None,
-            grant: None,
-            snapshot: None,
-            gamedata: None,
-            clock: &clock,
-        };
-        let response = requests(&ctx, Commander(1), crate::proto::Cs60003 { id: 1 }).unwrap();
-        assert!(response.request_list.is_empty());
-        assert!(requests(&ctx, Commander(1), crate::proto::Cs60003 { id: 0 }).is_none());
     }
 }

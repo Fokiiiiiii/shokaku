@@ -52,7 +52,7 @@ pub fn visitor(
     }
     let dorm = match ctx.player_state {
         Some(state) => state.read(Some(commander.0), |doc| {
-            crate::backyard::ops::read_snapshot(ctx, doc)
+            crate::backyard::dorm_state::read_snapshot(ctx, doc)
         })??,
         None => proto::Sc19001::decode(ctx.snapshot?.payload(19001)?).ok()?,
     };

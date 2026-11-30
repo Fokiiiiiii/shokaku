@@ -1,10 +1,12 @@
 pub mod advancement;
 pub mod build;
 pub mod build_exchange;
+pub mod build_queue;
 pub mod build_retire;
 pub mod collection;
 pub mod count;
 pub mod development;
+pub mod discussion_reports_and_trophies;
 pub mod dockyard;
 pub mod equipment_build_quick;
 pub mod equipment_transform;
@@ -17,8 +19,6 @@ pub mod meta_character;
 pub mod meta_character_unlock;
 pub mod meta_repair;
 pub mod oath;
-pub mod p17_social;
-pub mod packets;
 pub mod phantom;
 pub mod preference;
 pub mod random_flagship;
@@ -27,3 +27,6 @@ pub mod routes;
 pub mod skin;
 pub mod social;
 pub mod ur_exchange_tracking;
+
+pub(crate) use build_queue as packets;
+pub(crate) use discussion_reports_and_trophies as p17_social;

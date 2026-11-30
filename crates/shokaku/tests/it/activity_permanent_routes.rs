@@ -1,7 +1,8 @@
 use prost::Message;
 use shokaku::{
     activity::{
-        coloring_packets, event_packet_data, feast_data, packets, permanent, queries, vote_packets,
+        coloring_overview, coloring_packets, commander_summary, event_packet_data, feast_data,
+        permanent, vote_packets,
     },
     inventory::ledger::{DropKind, Inventory},
     login::{Region, projection, snapshot::Snapshot},
@@ -226,7 +227,7 @@ fn summary_projects_persisted_guild_world_furniture_and_collection_data() {
                 ..Default::default()
             }];
             doc.world = Some(world);
-            doc.backyard = Some(shokaku::backyard::ops::BackyardState {
+            doc.backyard = Some(shokaku::backyard::dorm_state::BackyardState {
                 snapshot: stored_dorm.encode_to_vec(),
                 ship_intimacy: Default::default(),
             });
@@ -261,7 +262,7 @@ fn summary_projects_persisted_guild_world_furniture_and_collection_data() {
         },
     );
     let ctx = fixture.context(&state);
-    let response = packets::summary(
+    let response = commander_summary::summary(
         &ctx,
         ACCOUNT,
         Cs26021 {
@@ -598,7 +599,8 @@ fn coloring_awards_completed_picture_once_and_restores_exact_drops() {
     drop(state);
     let state = fixture.load();
     let progress =
-        queries::coloring(&fixture.context(&state), ACCOUNT, Cs26008 { act_id: 50414 }).unwrap();
+        coloring_overview::coloring(&fixture.context(&state), ACCOUNT, Cs26008 { act_id: 50414 })
+            .unwrap();
     assert_eq!(progress.id, 114);
     assert_eq!(
         progress.award_list,

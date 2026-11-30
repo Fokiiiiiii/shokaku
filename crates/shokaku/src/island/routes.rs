@@ -8,13 +8,13 @@ pub(crate) fn register(router: Router) -> Router {
         .authed_with_pushes::<crate::island::social::SignIn, _>(
             crate::island::social::sign_in_route,
         )
-        .authed::<crate::island::social_extra::Invite, _>(crate::island::social_extra::invite)
-        .authed::<crate::island::social_extra::Tags, _>(crate::island::social_extra::tags)
-        .authed::<crate::island::social_extra::SaveTheme, _>(
-            crate::island::social_extra::save_theme,
+        .authed::<crate::island::theme_sharing::Invite, _>(crate::island::theme_sharing::invite)
+        .authed::<crate::island::theme_sharing::Tags, _>(crate::island::theme_sharing::tags)
+        .authed::<crate::island::theme_sharing::SaveTheme, _>(
+            crate::island::theme_sharing::save_theme,
         )
-        .authed::<crate::island::social_extra::DeleteTheme, _>(
-            crate::island::social_extra::delete_theme,
+        .authed::<crate::island::theme_sharing::DeleteTheme, _>(
+            crate::island::theme_sharing::delete_theme,
         )
         .authed::<crate::island::card_chat::Themes, _>(crate::island::card_chat::themes)
         .authed_with_pushes::<crate::island::card_chat::Chat, _>(crate::island::card_chat::chat)
@@ -37,14 +37,25 @@ pub(crate) fn register(router: Router) -> Router {
         .authed_with_pushes::<crate::island::tasks::Submit, _>(|ctx, commander, req| {
             super::buildings::with_pushes(ctx, commander, req, super::tasks::submit)
         })
-        .authed_with_pushes::<crate::island::extra::SubmitAll, _>(|ctx, commander, req| {
-            super::buildings::with_pushes(ctx, commander, req, super::extra::submit_all)
-        })
-        .authed_with_pushes::<crate::island::extra::AchievementAward, _>(|ctx, commander, req| {
-            super::buildings::with_pushes(ctx, commander, req, super::extra::award)
-        })
-        .authed_silent::<crate::island::extra::AchievementUpdate, _>(crate::island::extra::update)
-        .authed::<crate::island::extra::Fishing, _>(crate::island::extra::fishing)
+        .authed_with_pushes::<crate::island::batch_task_submission::SubmitAll, _>(
+            |ctx, commander, req| {
+                super::buildings::with_pushes(
+                    ctx,
+                    commander,
+                    req,
+                    super::batch_task_submission::submit_all,
+                )
+            },
+        )
+        .authed_with_pushes::<crate::island::achievements::AchievementAward, _>(
+            |ctx, commander, req| {
+                super::buildings::with_pushes(ctx, commander, req, super::achievements::award)
+            },
+        )
+        .authed_silent::<crate::island::achievements::AchievementUpdate, _>(
+            crate::island::achievements::update,
+        )
+        .authed::<crate::island::fishing_cast::Fishing, _>(crate::island::fishing_cast::fishing)
         .authed::<crate::island::fishing_exchange::Finish, _>(
             crate::island::fishing_exchange::finish,
         )
@@ -53,19 +64,27 @@ pub(crate) fn register(router: Router) -> Router {
             crate::island::fishing_exchange::exchange,
         )
         .authed::<crate::island::fishing_exchange::Enter, _>(crate::island::fishing_exchange::enter)
-        .authed::<crate::island::actions::Flags, _>(crate::island::actions::flags)
-        .authed::<crate::island::actions::Invite, _>(crate::island::actions::invite)
+        .authed::<crate::island::action_flags_and_invites::Flags, _>(
+            crate::island::action_flags_and_invites::flags,
+        )
+        .authed::<crate::island::action_flags_and_invites::Invite, _>(
+            crate::island::action_flags_and_invites::invite,
+        )
         .authed::<crate::island::overflow::IslandOverflow, _>(crate::island::overflow::route)
         .authed::<crate::island::name::IslandName, _>(crate::island::name::route)
         .authed::<crate::island::shop::IslandShop, _>(crate::island::shop::route)
         .authed::<crate::island::shop_ops::Convert, _>(crate::island::shop_ops::convert)
         .authed_with_pushes::<crate::island::shop_ops::Buy, _>(crate::island::shop_ops::buy)
         .authed::<crate::island::shop_ops::Refresh, _>(crate::island::shop_ops::refresh)
-        .authed::<crate::island::packets::SeasonOrOrderSync, _>(
-            crate::island::packets::season_or_order_sync,
+        .authed::<crate::island::season_sync::SeasonOrOrderSync, _>(
+            crate::island::season_sync::season_or_order_sync,
         )
-        .authed::<crate::island::packets::UseItem, _>(crate::island::packets::use_item)
-        .authed::<crate::island::packets::RefreshTasks, _>(crate::island::packets::refresh_tasks)
+        .authed::<crate::island::warehouse_item_use::UseItem, _>(
+            crate::island::warehouse_item_use::use_item,
+        )
+        .authed::<crate::island::random_task_offers::RefreshTasks, _>(
+            crate::island::random_task_offers::refresh_tasks,
+        )
         .authed::<crate::island::scene::EnterMap, _>(crate::island::scene::enter_map)
         .authed_push::<crate::island::greeting::Animation, _>(crate::island::greeting::animation)
         .authed::<crate::island::greeting::Award, _>(crate::island::greeting::award)

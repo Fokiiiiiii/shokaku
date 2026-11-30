@@ -17,7 +17,7 @@ const MAX_BATCH_IDS: usize = 1000;
 pub struct LocalPeer {
     pub profile: Vec<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub backyard: Option<crate::backyard::ops::BackyardState>,
+    pub backyard: Option<crate::backyard::dorm_state::BackyardState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub island: Option<crate::island::snapshot::IslandState>,
 }

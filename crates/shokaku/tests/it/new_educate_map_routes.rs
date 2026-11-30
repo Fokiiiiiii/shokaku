@@ -418,7 +418,7 @@ fn new_educate_audit_benefits_are_applied_and_archived() {
 #[test]
 fn new_educate_audit_shop_choices_and_exhaustion_persist() {
     use shokaku::{
-        educate::{new_choices, new_lifecycle, new_packets},
+        educate::{new_choices, new_lifecycle, new_map_and_interactions},
         player::gamedata::GameData,
     };
     let Some(data_path) = std::env::var_os("SHOKAKU_TEST_GAMEDATA") else {
@@ -465,7 +465,7 @@ fn new_educate_audit_shop_choices_and_exhaustion_persist() {
             })
             .collect();
     });
-    let bought = new_packets::shopping(
+    let bought = new_map_and_interactions::shopping(
         &ctx,
         commander,
         proto::Cs29066 {
@@ -549,7 +549,7 @@ fn new_educate_audit_shop_choices_and_exhaustion_persist() {
 #[test]
 fn lucky_coupon_grants_and_persists_the_rolled_shop_reward() {
     use shokaku::{
-        educate::{new_lifecycle, new_packets},
+        educate::{new_lifecycle, new_map_and_interactions},
         player::gamedata::GameData,
     };
 
@@ -592,8 +592,10 @@ fn lucky_coupon_grants_and_persists_the_rolled_shop_reward() {
             .value = 200;
     });
 
-    let buy =
-        |shop| new_packets::shopping(&ctx, commander, proto::Cs29066 { id, shop, num: 1 }).unwrap();
+    let buy = |shop| {
+        new_map_and_interactions::shopping(&ctx, commander, proto::Cs29066 { id, shop, num: 1 })
+            .unwrap()
+    };
     let fixed = buy(1);
     assert_eq!(fixed.result, 0);
     assert_eq!(fixed.drop.benefit_drop[0].number, 10);
@@ -712,7 +714,7 @@ fn new_educate_map_actions_update_persisted_state() {
         Some(Ok(()))
     ));
 
-    let event = shokaku::educate::new_packets::map_event(
+    let event = shokaku::educate::new_map_and_interactions::map_event(
         &ctx,
         commander,
         proto::Cs29064 { id: 1, event: 4101 },
@@ -735,7 +737,7 @@ fn new_educate_map_actions_update_persisted_state() {
         assert_eq!((reply.result, reply.next_node), (0, next_node));
     }
     assert_eq!(
-        shokaku::educate::new_packets::shopping(
+        shokaku::educate::new_map_and_interactions::shopping(
             &ctx,
             commander,
             proto::Cs29066 {
@@ -767,7 +769,7 @@ fn new_educate_map_actions_update_persisted_state() {
         Some(Ok(()))
     ));
     assert_eq!(
-        shokaku::educate::new_packets::map_ship(
+        shokaku::educate::new_map_and_interactions::map_ship(
             &ctx,
             commander,
             proto::Cs29068 {
@@ -798,7 +800,7 @@ fn new_educate_map_actions_update_persisted_state() {
         Some(Ok(()))
     ));
     assert_eq!(
-        shokaku::educate::new_packets::upgrade_normal(
+        shokaku::educate::new_map_and_interactions::upgrade_normal(
             &ctx,
             commander,
             proto::Cs29070 { id: 1, work_id: 1 },
@@ -811,7 +813,7 @@ fn new_educate_map_actions_update_persisted_state() {
 
 #[test]
 fn finished_map_nodes_allow_another_visit_and_relogin_repairs_old_saves() {
-    use shokaku::educate::{new_flow, new_lifecycle, new_packets};
+    use shokaku::educate::{new_flow, new_lifecycle, new_map_and_interactions};
 
     let temp = TempDir::new();
     let path = temp.0.join("state.json");
@@ -842,7 +844,7 @@ fn finished_map_nodes_allow_another_visit_and_relogin_repairs_old_saves() {
             0
         );
         assert_eq!(
-            new_packets::get_map(&ctx, commander, proto::Cs29060 { id })
+            new_map_and_interactions::get_map(&ctx, commander, proto::Cs29060 { id })
                 .unwrap()
                 .result,
             0
@@ -870,8 +872,10 @@ fn finished_map_nodes_allow_another_visit_and_relogin_repairs_old_saves() {
             .ok()
             .unwrap();
 
-        let work =
-            || new_packets::map_normal(&ctx, commander, proto::Cs29062 { id, work_id }).unwrap();
+        let work = || {
+            new_map_and_interactions::map_normal(&ctx, commander, proto::Cs29062 { id, work_id })
+                .unwrap()
+        };
         assert_eq!(work().result, 0);
         assert_ne!(work().result, 0);
         let finish =
@@ -912,7 +916,7 @@ fn finished_map_nodes_allow_another_visit_and_relogin_repairs_old_saves() {
 #[test]
 fn configured_map_rewards_and_shop_counters_survive_reopening_the_save() {
     use shokaku::{
-        educate::{new_flow, new_lifecycle, new_packets},
+        educate::{new_flow, new_lifecycle, new_map_and_interactions},
         player::gamedata::GameData,
     };
 
@@ -983,13 +987,15 @@ fn configured_map_rewards_and_shop_counters_survive_reopening_the_save() {
         .unwrap()
         .ok()
         .unwrap();
-    let map = new_packets::get_map(&ctx, commander, proto::Cs29060 { id }).unwrap();
+    let map = new_map_and_interactions::get_map(&ctx, commander, proto::Cs29060 { id }).unwrap();
     assert_eq!(map.result, 0);
     assert_eq!(map.characters.len(), 2);
     let site = map.fsm_site.unwrap();
     assert_eq!(site.events.len(), 3);
     assert_eq!(site.shops.len(), 6);
-    let work = new_packets::map_normal(&ctx, commander, proto::Cs29062 { id, work_id: 7 }).unwrap();
+    let work =
+        new_map_and_interactions::map_normal(&ctx, commander, proto::Cs29062 { id, work_id: 7 })
+            .unwrap();
     assert_eq!((work.result, work.first_node), (0, 3700801));
     assert!(work.drop.base_drop.is_empty());
 
@@ -1029,11 +1035,13 @@ fn configured_map_rewards_and_shop_counters_survive_reopening_the_save() {
     let replayed =
         new_flow::trigger_node(&ctx, commander, proto::Cs29030 { id, branch: None }).unwrap();
     assert_ne!(replayed.result, 0);
-    let map_again = new_packets::get_map(&ctx, commander, proto::Cs29060 { id }).unwrap();
+    let map_again =
+        new_map_and_interactions::get_map(&ctx, commander, proto::Cs29060 { id }).unwrap();
     assert_eq!(map_again.fsm_site.unwrap(), site);
     assert_eq!(map_again.characters, map.characters);
 
-    let refresh = || new_packets::refresh_shop(&ctx, commander, proto::Cs29072 { id }).unwrap();
+    let refresh =
+        || new_map_and_interactions::refresh_shop(&ctx, commander, proto::Cs29072 { id }).unwrap();
     assert_eq!(refresh().result, 0);
     let ticket_refresh = new_lifecycle::request(&ctx, commander, proto::Cs29001 { id })
         .unwrap()
@@ -1093,9 +1101,13 @@ fn cached_map_accepts_normal_sites_after_a_finished_topic() {
             0
         );
         assert_eq!(
-            shokaku::educate::new_packets::get_map(&ctx, commander, proto::Cs29060 { id })
-                .unwrap()
-                .result,
+            shokaku::educate::new_map_and_interactions::get_map(
+                &ctx,
+                commander,
+                proto::Cs29060 { id }
+            )
+            .unwrap()
+            .result,
             0
         );
         player
@@ -1126,7 +1138,7 @@ fn cached_map_accepts_normal_sites_after_a_finished_topic() {
             .unwrap()
             .ok()
             .unwrap();
-        let response = shokaku::educate::new_packets::map_normal(
+        let response = shokaku::educate::new_map_and_interactions::map_normal(
             &ctx,
             commander,
             proto::Cs29062 { id, work_id },
@@ -1160,7 +1172,7 @@ fn cached_map_accepts_normal_sites_after_a_finished_topic() {
 
 #[test]
 fn captured_save_reopens_and_allows_both_followup_visits() {
-    use shokaku::educate::{new_flow, new_lifecycle, new_packets};
+    use shokaku::educate::{new_flow, new_lifecycle, new_map_and_interactions};
     let (Some(copy), Some(data)) = (
         std::env::var_os("SHOKAKU_TB_REPLAY_STATE"),
         std::env::var_os("SHOKAKU_TEST_GAMEDATA"),
@@ -1199,7 +1211,8 @@ fn captured_save_reopens_and_allows_both_followup_visits() {
     assert_eq!(resumed.tb.fsm.cache[0].cache_site[0].state.key, 0);
     for work_id in [4, 1] {
         let visit =
-            new_packets::map_normal(&ctx, commander, proto::Cs29062 { id, work_id }).unwrap();
+            new_map_and_interactions::map_normal(&ctx, commander, proto::Cs29062 { id, work_id })
+                .unwrap();
         assert_eq!(visit.result, 0);
         let mut node = visit.first_node;
         assert_ne!(node, 0);

@@ -92,7 +92,7 @@ pub(crate) fn unlock(
     let Some(rows) = data.dorm3d_rows("ins_unlock") else {
         return vec![];
     };
-    let Some(ship) = super::actions::owned_ship(ctx, state, group) else {
+    let Some(ship) = super::room_and_favor_progress::owned_ship(ctx, state, group) else {
         return vec![];
     };
     let now = ctx.clock.unix_seconds();
@@ -134,7 +134,7 @@ pub(crate) fn unlock(
                 .copied()
                 .unwrap_or(u32::from(ship.visit_time != 0)),
             153 => room
-                .and_then(|id| super::actions::owned_room(ctx, state, id))
+                .and_then(|id| super::room_and_favor_progress::owned_room(ctx, state, id))
                 .map_or(0, |room| room.collections.len() as u32),
             157 => state.gifts_given.get(&group).copied().unwrap_or_default(),
             _ => event
@@ -178,7 +178,8 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, req: Cs28023) -> Option<Reply<
                         1
                     }
                 || !seen.insert((event.ship_id, event.event_type))
-                || crate::dorm3d::actions::owned_ship(ctx, &state, event.ship_id).is_none()
+                || crate::dorm3d::room_and_favor_progress::owned_ship(ctx, &state, event.ship_id)
+                    .is_none()
             {
                 return Err(());
             }

@@ -19,7 +19,7 @@ const SUPPLY_DURATION: u32 = 1_209_600;
 const SUPPLY_MAX_CLAIMS: u32 = 3;
 const SUPPLY_REWARD_RESOURCE: u32 = 8;
 const SUPPLY_REWARD_COUNT: u32 = 30;
-const INITIAL_CAPITAL: u32 = crate::guild::packets::BASE_CAPITAL;
+const INITIAL_CAPITAL: u32 = crate::guild::creation::BASE_CAPITAL;
 const LOG_LIMIT: usize = 64;
 const DAY: u32 = 86_400;
 const JP_OFFSET: u32 = 9 * 3_600;
@@ -112,11 +112,11 @@ impl Packet for CapitalLog {
 #[serde(deny_unknown_fields)]
 pub struct GuildLogisticsState {
     #[serde(default)]
-    pub donation_rank: crate::guild::reads::DonationRank,
+    pub donation_rank: crate::guild::contribution_ranking::DonationRank,
     #[serde(default)]
-    pub task_rank: crate::guild::reads::DonationRank,
+    pub task_rank: crate::guild::contribution_ranking::DonationRank,
     #[serde(default)]
-    pub operation_rank: crate::guild::reads::DonationRank,
+    pub operation_rank: crate::guild::contribution_ranking::DonationRank,
     #[serde(default)]
     pub liveness: u32,
     pub donate_day: u32,
@@ -287,7 +287,7 @@ pub fn donate(ctx: &Ctx<'_>, commander: Commander, req: Cs62002) -> Option<Reply
     let result = state.write(Some(commander.0), |doc| {
         let membership = doc.guild_membership;
         let region = doc.region.clone();
-        let name = super::packets::commander_name(ctx, doc);
+        let name = super::guild_profile::commander_name(ctx, doc);
         let guild = doc
             .guild_logistics
             .get_or_insert_with(GuildLogisticsState::default);
@@ -372,7 +372,7 @@ pub fn buy_supply(ctx: &Ctx<'_>, commander: Commander, req: Cs62007) -> Option<R
         if req.r#type != 0 || !matches!(doc.guild_membership, Membership::Joined) {
             return Err(());
         }
-        let name = super::packets::commander_name(ctx, doc);
+        let name = super::guild_profile::commander_name(ctx, doc);
         let guild = doc
             .guild_logistics
             .get_or_insert_with(GuildLogisticsState::default);

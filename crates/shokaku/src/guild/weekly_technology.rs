@@ -385,7 +385,7 @@ pub fn upgrade_technology(ctx: &Ctx<'_>, commander: Commander, req: Cs62015) -> 
         if matches!(doc.guild_membership, Membership::Unknown) {
             return Err(());
         }
-        let liveness = super::packets::member_liveness(doc);
+        let liveness = super::guild_profile::member_liveness(doc);
         let joined = matches!(doc.guild_membership, Membership::Joined);
         let previous_ledger = doc.inventory.clone().unwrap_or_default();
         let guild = saved_research(doc);

@@ -12,13 +12,17 @@ pub(crate) fn register(router: Router, gm_enabled: bool) -> Router {
         .authed::<crate::world::boss::CheckState, _>(crate::world::boss::check_state)
         .authed::<crate::world::boss::CacheHp, _>(crate::world::boss::cache_hp)
         .authed::<crate::world::boss::SwitchArchives, _>(crate::world::boss::switch_archives)
-        .authed::<crate::world::boss_extra::OtherFormation, _>(
-            crate::world::boss_extra::other_formation,
+        .authed::<crate::world::boss_activation_and_auto_battle::OtherFormation, _>(
+            crate::world::boss_activation_and_auto_battle::other_formation,
         )
-        .authed::<crate::world::boss_extra::Activate, _>(crate::world::boss_extra::activate)
-        .authed::<crate::world::boss_extra::AutoBattle, _>(crate::world::boss_extra::auto_battle)
-        .authed::<crate::world::boss_extra::StopAutoBattle, _>(
-            crate::world::boss_extra::stop_auto_battle,
+        .authed::<crate::world::boss_activation_and_auto_battle::Activate, _>(
+            crate::world::boss_activation_and_auto_battle::activate,
+        )
+        .authed::<crate::world::boss_activation_and_auto_battle::AutoBattle, _>(
+            crate::world::boss_activation_and_auto_battle::auto_battle,
+        )
+        .authed::<crate::world::boss_activation_and_auto_battle::StopAutoBattle, _>(
+            crate::world::boss_activation_and_auto_battle::stop_auto_battle,
         )
         .authed::<crate::world::economy::WorldItemUse, _>(crate::world::economy::use_item)
         .authed::<crate::world::economy::WorldPortRequest, _>(crate::world::economy::port_request)

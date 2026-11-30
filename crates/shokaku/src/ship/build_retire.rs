@@ -159,7 +159,7 @@ fn queue_build(
         return Some(response.into());
     };
     let ticket_activity = if request.costtype == 1 {
-        let Some(activity) = crate::activity::packets::build_ticket_activity(ctx, request.id)
+        let Some(activity) = crate::activity::event_shop::build_ticket_activity(ctx, request.id)
         else {
             return Some(response.into());
         };
@@ -204,7 +204,8 @@ fn queue_build(
             return Err(());
         }
         if let Some(activity) = &ticket_activity {
-            crate::activity::packets::spend_build_tickets(doc, activity, request.count).ok_or(())?;
+            crate::activity::event_shop::spend_build_tickets(doc, activity, request.count)
+                .ok_or(())?;
         } else {
             let total = |key| {
                 pool.get(key)?

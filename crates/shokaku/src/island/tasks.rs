@@ -455,7 +455,7 @@ pub(crate) fn grant_ticket(
 pub fn submit(ctx: &Ctx<'_>, commander: Commander, req: Cs21038) -> Option<Sc21039> {
     let result = transaction_document(ctx, commander, |s, c, now, region, doc| {
         submit_task(s, c, req.task_id, now, region, doc, |doc, item, count| {
-            crate::activity::packets::grant_island_virtual_item(ctx, doc, item, count)
+            crate::activity::event_shop::grant_island_virtual_item(ctx, doc, item, count)
         })
     })?;
     Some(match result {

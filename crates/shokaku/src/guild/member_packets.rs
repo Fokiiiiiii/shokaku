@@ -274,7 +274,7 @@ pub(crate) fn settle_impeachment(doc: &mut crate::player::document::PlayerDocume
     }
     guild.base.kick_leader_cd = 0;
     doc.guild_impeacher = None;
-    doc.guild_info = Some(super::packets::encode_saved(
+    doc.guild_info = Some(super::guild_profile::encode_saved(
         &info,
         doc.guild_info.as_deref(),
     ));
@@ -307,7 +307,7 @@ fn mutate_guild(
         if envelope.guild.base.kick_leader_cd > previous_deadline {
             document.guild_impeacher = Some(commander.0);
         }
-        document.guild_info = Some(super::packets::encode_saved(
+        document.guild_info = Some(super::guild_profile::encode_saved(
             &envelope,
             document.guild_info.as_deref(),
         ));

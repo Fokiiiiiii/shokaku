@@ -57,7 +57,7 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs60026) -> Option<Re
                 document
                     .guild
                     .as_ref()
-                    .map(super::packets::created_guild_info)
+                    .map(super::creation::created_guild_info)
             })
             .ok_or(ModifyError::NoGuild)?;
         if saved.guild.base.id == 0
@@ -127,7 +127,7 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs60026) -> Option<Re
             created.change_faction_cd = guild.change_faction_cd;
         }
         if document.guild_info.is_some() {
-            document.guild_info = Some(super::packets::encode_saved(
+            document.guild_info = Some(super::guild_profile::encode_saved(
                 &saved,
                 document.guild_info.as_deref(),
             ));

@@ -1,21 +1,4 @@
 use crate::{network::router::Commander, packet::Packet, proto::*};
-
-pub struct ChapterDropShips;
-impl Packet for ChapterDropShips {
-    const REQUEST: u16 = 13109;
-    const RESPONSE: u16 = 13110;
-    type Request = Cs13109;
-    type Response = Sc13110;
-}
-
-pub struct EscortInfo;
-impl Packet for EscortInfo {
-    const REQUEST: u16 = 13301;
-    const RESPONSE: u16 = 13302;
-    type Request = Cs13301;
-    type Response = Sc13302;
-}
-
 pub struct RemasterActivation;
 impl Packet for RemasterActivation {
     const REQUEST: u16 = 13501;
@@ -31,36 +14,6 @@ impl Packet for RemasterInfo {
     type Request = Cs13505;
     type Response = Sc13506;
 }
-
-pub fn chapter_drop_ships(
-    ctx: &crate::network::router::Ctx<'_>,
-    commander: Commander,
-    request: Cs13109,
-) -> Option<Sc13110> {
-    let drop_ship_list = ctx
-        .player_state
-        .and_then(|state| {
-            state.read(Some(commander.0), |doc| {
-                doc.chapter_dropped_ships
-                    .get(&request.id)
-                    .into_iter()
-                    .flatten()
-                    .copied()
-                    .collect()
-            })
-        })
-        .unwrap_or_default();
-    Some(Sc13110 { drop_ship_list })
-}
-
-pub fn escort_info(
-    _ctx: &crate::network::router::Ctx<'_>,
-    _commander: Commander,
-    _request: Cs13301,
-) -> Option<Sc13302> {
-    Some(Sc13302::default())
-}
-
 pub fn remaster_activation(
     _ctx: &crate::network::router::Ctx<'_>,
     _commander: Commander,
@@ -88,9 +41,9 @@ pub fn remaster_info(
         .unwrap_or_default();
     Some(Sc13506 { remap_count_list })
 }
-
 #[cfg(test)]
 mod tests {
+    use super::super::{drop_ship_history::chapter_drop_ships, escort_info::escort_info};
     use super::*;
     use prost::Message;
 

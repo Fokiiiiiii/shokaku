@@ -376,7 +376,7 @@ pub fn educate_request(ctx: &Ctx<'_>, commander: Commander, _request: Cs27000) -
         child.site_number = child.site_number.min(4);
         crate::educate::preserve_legacy_endings(document, std::mem::take(&mut child.realized_wish));
         document.educate = Some(child.encode_to_vec());
-        child.shop = crate::educate::packets::shop_stock_for_login(&child);
+        child.shop = crate::educate::child_shop::shop_stock_for_login(&child);
         Ok(child)
     })?;
     Some(match info {

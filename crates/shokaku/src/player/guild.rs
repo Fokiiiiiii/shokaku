@@ -110,7 +110,7 @@ pub fn handle_created(
     if Request::decode(frame.payload.as_slice()).ok()?.kind? != 0 {
         return None;
     }
-    let mut response = crate::guild::packets::created_guild_info(state);
+    let mut response = crate::guild::creation::created_guild_info(state);
     if let Some((state, _)) = operations {
         response.guild.member[0].liveness = state.member_liveness;
         response.guild.guild_ex.active_event_cnt = state

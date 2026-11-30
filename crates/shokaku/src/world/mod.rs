@@ -1,5 +1,5 @@
 pub mod boss;
-pub mod boss_extra;
+pub mod boss_activation_and_auto_battle;
 pub mod economy;
 pub(crate) mod intro;
 pub mod meta;
