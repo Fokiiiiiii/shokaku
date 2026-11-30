@@ -113,7 +113,23 @@ fn chat_skin_validates_and_survives_restart() {
             break;
         }
     }
-    assert!(collection.unwrap().transform_list.contains(&group));
+    let collection = collection.unwrap();
+    assert_eq!(
+        collection
+            .transform_list
+            .iter()
+            .filter(|&&id| id == group)
+            .count(),
+        1
+    );
+    assert_eq!(
+        collection
+            .ship_info_list
+            .iter()
+            .filter(|entry| entry.id == group)
+            .count(),
+        1
+    );
     common::send(
         &mut client,
         11710,
