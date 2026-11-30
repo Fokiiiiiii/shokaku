@@ -386,6 +386,34 @@ fn row_number(row: &serde_json::Value, key: &str) -> u32 {
         .unwrap_or(0)
 }
 
+pub(super) fn is_cruise(data: &GameData, activity: u32) -> bool {
+    data.activity_template(activity)
+        .is_some_and(|row| row_number(row, "type") == 54)
+}
+
+pub(super) fn grant_cruise_points(
+    data: &GameData,
+    doc: &mut crate::player::document::PlayerDocument,
+    activity: u32,
+    awards: &[Dropinfo],
+) -> Result<(), ()> {
+    if let Some(id) = is_cruise(data, activity)
+        .then(|| data.world_config("battlepass_event_pt", activity))
+        .flatten()
+        .map(|row| row_number(row, "pt"))
+        .filter(|&id| id != 0)
+    {
+        for drop in awards
+            .iter()
+            .filter(|drop| drop.r#type == 8 && drop.id == id)
+        {
+            let points = doc.shop_activity_points.entry(activity).or_default();
+            *points = points.checked_add(drop.number).ok_or(())?;
+        }
+    }
+    Ok(())
+}
+
 pub fn submit(ctx: &Ctx<'_>, commander: Commander, request: Cs20205) -> Option<Reply<Sc20206>> {
     let data = ctx.gamedata?;
     if request
@@ -479,6 +507,7 @@ pub fn submit(ctx: &Ctx<'_>, commander: Commander, request: Cs20205) -> Option<R
         }
         doc.activity_task_progress = Some(progress);
         doc.inventory = Some(ledger);
+        grant_cruise_points(data, doc, request.act_id, &awards)?;
         Ok::<_, ()>(removed)
     })?;
     match result {
