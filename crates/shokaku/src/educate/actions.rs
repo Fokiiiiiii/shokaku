@@ -336,6 +336,7 @@ pub fn execute_plans(ctx: &Ctx<'_>, commander: Commander, request: Cs27002) -> O
             result.plan_drops = drops;
         }
         child.spec_events.extend(planned_specials);
+        super::packets::refresh_shop_stock(&mut child, &next);
         child.cur_time = next;
         child.site_number = site_number(&child.cur_time);
         child.plans.clear();
@@ -396,6 +397,7 @@ pub fn map_site(ctx: &Ctx<'_>, commander: Commander, request: Cs27004) -> Option
 }
 
 pub fn upgrade_favor(ctx: &Ctx<'_>, commander: Commander, request: Cs27006) -> Option<Sc27007> {
+    let mut drops = Vec::new();
     let result = ctx.player_state?.write(Some(commander.0), |document| {
         if request.r#type != UPGRADE_FAVOR {
             return Err(INVALID);
@@ -411,15 +413,24 @@ pub fn upgrade_favor(ctx: &Ctx<'_>, commander: Commander, request: Cs27006) -> O
         if level >= FAVOR_MAX_LEVEL || child.favor.exp < *threshold {
             return Err(INVALID);
         }
+        let cost = FAVOR_EXP.get(level as usize).copied().unwrap_or(999_999);
+        let shortfall = cost.saturating_sub(child.favor.exp);
+        if shortfall > 0 {
+            drops.push(ChildDrop {
+                r#type: DROP_RESOURCE,
+                id: RES_FAVOR,
+                number: shortfall as i32,
+            });
+        }
         child.favor.lv += 1;
-        child.favor.exp -= *threshold;
+        child.favor.exp = child.favor.exp.saturating_sub(cost);
         document.educate = Some(child.encode_to_vec());
         Ok(())
     })?;
     let result = store_result(result);
     Some(Sc27007 {
         result,
-        drops: Vec::new(),
+        drops: if result == 0 { drops } else { Vec::new() },
     })
 }
 
@@ -440,9 +451,12 @@ pub fn trigger_end(ctx: &Ctx<'_>, commander: Commander, request: Cs27008) -> Opt
             return Err(INVALID);
         }
         child.is_ending = 1;
-        child.realized_wish.extend(qualified);
-        child.realized_wish.sort_unstable();
-        child.realized_wish.dedup();
+        super::preserve_legacy_endings(document, std::mem::take(&mut child.realized_wish));
+        let endings = document
+            .educate_endings
+            .get_or_insert_with(Default::default);
+        endings.completed.insert(request.ending_id);
+        endings.unlocked.extend(qualified);
         document.educate = Some(child.encode_to_vec());
         Ok(())
     })?;

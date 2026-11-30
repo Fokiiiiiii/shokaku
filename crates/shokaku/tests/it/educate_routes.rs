@@ -11,8 +11,8 @@ use shokaku::{
     player::gamedata::GameData,
     player::state::PlayerState,
     proto::{
-        ChildInfo, ChildPlanCell, ChildPlanVal, ChildTime, Cs27000, Cs27002, Cs27004, Cs27008,
-        Cs27010, Cs27012, Cs27014, Cs27016, Cs27027,
+        ChildInfo, ChildPlanCell, ChildPlanVal, ChildTime, Cs27000, Cs27002, Cs27004, Cs27006,
+        Cs27008, Cs27010, Cs27012, Cs27014, Cs27016, Cs27027,
     },
 };
 
@@ -88,6 +88,41 @@ fn educate_actions_progress_and_persist_a_playthrough() {
             .val,
         3
     );
+
+    for (experience, result, expected) in [(49, 1, 49), (75, 0, 0), (125, 0, 25), (200, 0, 0)] {
+        let level: u32 = if experience == 200 { 6 } else { 3 };
+        state
+            .write(Some(commander.0), |document| {
+                let mut child = ChildInfo::decode(document.educate.as_deref().unwrap()).unwrap();
+                child.favor.lv = level;
+                child.favor.exp = experience;
+                document.educate = Some(child.encode_to_vec());
+                Ok::<_, ()>(())
+            })
+            .and_then(Result::ok)
+            .unwrap();
+        let upgrade =
+            educate_actions::upgrade_favor(&ctx, commander, Cs27006 { r#type: 0 }).unwrap();
+        assert_eq!(upgrade.result, result);
+        let child = challenge_requests::educate_request(&ctx, commander, Cs27000 { r#type: 1 })
+            .unwrap()
+            .child;
+        assert_eq!(
+            (child.favor.lv, child.favor.exp),
+            (level + u32::from(result == 0), expected)
+        );
+        if result == 0 {
+            assert!(
+                upgrade
+                    .drops
+                    .iter()
+                    .all(|drop| (drop.r#type, drop.id) == (2, 4))
+            );
+            let adjustment = upgrade.drops.iter().map(|drop| drop.number).sum::<i32>();
+            let lua_cost = if level == 6 { 999_999 } else { 100 };
+            assert_eq!(experience as i32 + adjustment - lua_cost, expected as i32);
+        }
+    }
 
     while state
         .read(Some(commander.0), |document| {
@@ -259,12 +294,13 @@ fn educate_special_and_home_events_follow_reference_state_rules() {
                 week: 2,
                 day: 6,
             };
-            child
+            for attr in child
                 .attrs
                 .iter_mut()
-                .find(|attr| attr.id == 201)
-                .unwrap()
-                .val = 10;
+                .filter(|attr| matches!(attr.id, 201 | 202))
+            {
+                attr.val = 10;
+            }
             document.educate = Some(child.encode_to_vec());
             Ok::<_, ()>(())
         }),
@@ -443,7 +479,7 @@ fn educate_queries_save_schedule_and_consume_home_event() {
 
     let endings = educate_queries::get_endings(&ctx, commander, Cs27010 { r#type: 0 }).unwrap();
     assert!(endings.endings.is_empty());
-    assert!(endings.qualifieds.contains(&11));
+    assert!(endings.qualifieds.is_empty());
     let schedule = vec![ChildPlanCell {
         day: 1,
         index: 1,

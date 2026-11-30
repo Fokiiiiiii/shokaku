@@ -14,7 +14,6 @@ use prost::Message;
 const INVALID: u32 = 1;
 const MIN_NAME_WIDTH: usize = 4;
 const MAX_NAME_WIDTH: usize = 14;
-const SHOP_IDS: &[u32] = &[2, 3, 4, 6, 22, 23, 42, 43];
 const SHOP_GOODS: &[(u32, u32, u32, u32)] = &[
     (1, 30, 1, 1),
     (2, 15, 2, 1),
@@ -55,15 +54,15 @@ const SHOP_GOODS: &[(u32, u32, u32, u32)] = &[
     (55, 90, 55, 1),
     (56, 90, 56, 1),
 ];
-const SHOP_STOCKS: &[(u32, &[u32])] = &[
-    (2, &[11, 2, 3, 4, 5]),
-    (3, &[21, 22, 23, 24, 25, 26]),
-    (4, &[31, 32, 33]),
-    (6, &[51, 52, 53, 54, 55, 56]),
-    (22, &[12, 13, 14, 1]),
-    (23, &[15, 16, 17, 6]),
-    (42, &[34, 35, 36, 41, 42]),
-    (43, &[43, 44, 45, 46, 47]),
+const SHOP_STOCKS: &[(u32, bool, &[u32])] = &[
+    (2, true, &[11, 2, 3, 4, 5]),
+    (3, false, &[21, 22, 23, 24, 25, 26]),
+    (4, false, &[31, 32, 33]),
+    (6, false, &[51, 52, 53, 54, 55, 56]),
+    (22, true, &[12, 13, 14, 1]),
+    (23, true, &[15, 16, 17, 6]),
+    (42, false, &[34, 35, 36, 41, 42]),
+    (43, false, &[43, 44, 45, 46, 47]),
 ];
 const SHOP_GOODS_COUNT: u32 = 1;
 const EXTRA_ATTR_AMOUNT: u32 = 5;
@@ -306,7 +305,12 @@ pub fn buy_collect(ctx: &Ctx<'_>, commander: Commander, request: Cs27049) -> Opt
         };
         let (count, price) = match request.r#type {
             COLLECTION_ENDING if ENDING_IDS.contains(&request.ids) => {
-                if child.realized_wish.contains(&request.ids) {
+                if child.realized_wish.contains(&request.ids)
+                    || document
+                        .educate_endings
+                        .as_ref()
+                        .is_some_and(|endings| endings.unlocked.contains(&request.ids))
+                {
                     return Err(INVALID);
                 }
                 let count = child.ending_buy_count;
@@ -354,7 +358,12 @@ pub fn buy_collect(ctx: &Ctx<'_>, commander: Commander, request: Cs27049) -> Opt
             .map_err(|_| INVALID)?;
         match request.r#type {
             COLLECTION_ENDING => {
-                child.realized_wish.push(request.ids);
+                super::preserve_legacy_endings(document, std::mem::take(&mut child.realized_wish));
+                document
+                    .educate_endings
+                    .get_or_insert_with(Default::default)
+                    .unlocked
+                    .insert(request.ids);
                 child.ending_buy_count = child.ending_buy_count.saturating_add(1);
             }
             COLLECTION_MEMORY => {
@@ -423,10 +432,11 @@ pub fn shopping(ctx: &Ctx<'_>, commander: Commander, request: Cs27033) -> Option
         drops: Vec::new(),
     };
     let result = ctx.player_state?.write(Some(commander.0), |document| {
-        if !SHOP_IDS.contains(&request.shop_id) || request.goods.is_empty() {
+        if request.goods.is_empty() {
             return Err(INVALID);
         }
         let mut child = decode_child(document.educate.as_deref())?;
+        let mut stock = shop_stock(&child, request.shop_id).ok_or(INVALID)?;
         let mut purchases = Vec::with_capacity(request.goods.len());
         let mut total_cost = 0u32;
         for requested in &request.goods {
@@ -438,19 +448,16 @@ pub fn shopping(ctx: &Ctx<'_>, commander: Commander, request: Cs27033) -> Option
             if requested.num == 0 {
                 return Err(INVALID);
             }
-            let already_bought = child
-                .shop
-                .iter()
-                .find(|shop| shop.shop_id == request.shop_id)
-                .and_then(|shop| shop.goods.iter().find(|goods| goods.id == requested.id))
-                .map_or(0, |goods| goods.num);
-            let stock = 1u32;
-            if already_bought.saturating_add(requested.num) > stock {
-                return Err(INVALID);
-            }
+            let remaining = stock
+                .goods
+                .iter_mut()
+                .find(|goods| goods.id == requested.id)
+                .ok_or(INVALID)?;
+            remaining.num = remaining.num.checked_sub(requested.num).ok_or(INVALID)?;
             total_cost = total_cost.saturating_add(cost.saturating_mul(requested.num));
             purchases.push((
                 requested.id,
+                requested.num,
                 *item_id,
                 buy_num.saturating_mul(requested.num),
             ));
@@ -459,7 +466,7 @@ pub fn shopping(ctx: &Ctx<'_>, commander: Commander, request: Cs27033) -> Option
             return Err(INVALID);
         }
         child.money -= total_cost;
-        for (goods_id, item_id, amount) in purchases {
+        for (goods_id, quantity, item_id, amount) in purchases {
             if let Some(item) = child.items.iter_mut().find(|item| item.id == item_id) {
                 item.num = item.num.saturating_add(amount);
             } else {
@@ -487,11 +494,11 @@ pub fn shopping(ctx: &Ctx<'_>, commander: Commander, request: Cs27033) -> Option
                 child.shop.last_mut().expect("shop inserted")
             };
             if let Some(goods) = shop.goods.iter_mut().find(|goods| goods.id == goods_id) {
-                goods.num = goods.num.saturating_add(amount);
+                goods.num = goods.num.saturating_add(quantity);
             } else {
                 shop.goods.push(crate::proto::ChildShopGoods {
                     id: goods_id,
-                    num: amount,
+                    num: quantity,
                 });
             }
         }
@@ -603,41 +610,69 @@ pub fn change_character(ctx: &Ctx<'_>, commander: Commander, request: Cs27041) -
 }
 
 pub fn get_shop_data(ctx: &Ctx<'_>, commander: Commander, request: Cs27043) -> Option<Sc27044> {
-    let mut response = Sc27044 {
-        result: INVALID,
-        shop_data: ChildShopData {
-            shop_id: request.shop_id,
-            goods: Vec::new(),
-        },
-    };
-    let result = ctx.player_state?.write(Some(commander.0), |document| {
-        let Some((_, stock_ids)) = SHOP_STOCKS.iter().find(|(id, _)| *id == request.shop_id) else {
-            return Err(INVALID);
-        };
-        let child = decode_child(document.educate.as_deref())?;
-        let bought = child
-            .shop
-            .iter()
-            .find(|shop| shop.shop_id == request.shop_id);
-        response.shop_data.goods = stock_ids
-            .iter()
-            .map(|id| {
-                let used = bought
-                    .and_then(|shop| shop.goods.iter().find(|goods| goods.id == *id))
-                    .map_or(0, |goods| goods.num);
-                ChildShopGoods {
-                    id: *id,
-                    num: SHOP_GOODS_COUNT.saturating_sub(used),
-                }
-            })
-            .collect();
-        Ok(())
+    let stock = ctx.player_state?.read(Some(commander.0), |document| {
+        let child = decode_child(document.educate.as_deref()).ok()?;
+        shop_stock(&child, request.shop_id)
     })?;
-    response.result = store_result(result);
-    if response.result != 0 {
-        response.shop_data.goods.clear();
+    Some(match stock {
+        Some(shop_data) => Sc27044 {
+            result: 0,
+            shop_data,
+        },
+        None => Sc27044 {
+            result: INVALID,
+            shop_data: ChildShopData {
+                shop_id: request.shop_id,
+                goods: Vec::new(),
+            },
+        },
+    })
+}
+
+pub(crate) fn shop_stock_for_login(child: &ChildInfo) -> Vec<ChildShopData> {
+    SHOP_STOCKS
+        .iter()
+        .map(|&(id, _, goods)| remaining_stock(child, id, goods))
+        .collect()
+}
+
+fn shop_stock(child: &ChildInfo, shop_id: u32) -> Option<ChildShopData> {
+    let &(_, _, goods) = SHOP_STOCKS.iter().find(|(id, _, _)| *id == shop_id)?;
+    Some(remaining_stock(child, shop_id, goods))
+}
+
+fn remaining_stock(child: &ChildInfo, shop_id: u32, stock_ids: &[u32]) -> ChildShopData {
+    let bought = child.shop.iter().find(|shop| shop.shop_id == shop_id);
+    let goods = stock_ids
+        .iter()
+        .map(|&id| {
+            let used = bought
+                .and_then(|shop| shop.goods.iter().find(|goods| goods.id == id))
+                .map_or(0, |goods| goods.num);
+            ChildShopGoods {
+                id,
+                num: SHOP_GOODS_COUNT.saturating_sub(used),
+            }
+        })
+        .collect();
+    ChildShopData { shop_id, goods }
+}
+
+pub(super) fn refresh_shop_stock(child: &mut ChildInfo, next: &crate::proto::ChildTime) {
+    let week = next
+        .month
+        .saturating_sub(1)
+        .saturating_mul(4)
+        .saturating_add(next.week);
+    if (9..=60).contains(&week)
+        && (child.cur_time.month, child.cur_time.week) != (next.month, next.week)
+    {
+        child.shop.retain(|shop| {
+            !SHOP_STOCKS
+                .iter()
+                .any(|&(id, weekly, _)| weekly && id == shop.shop_id)
+        });
     }
-    Some(response)
 }
 
 pub fn get_random_options(

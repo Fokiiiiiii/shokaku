@@ -430,6 +430,8 @@ pub struct PlayerDocument {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub educate: Option<Vec<u8>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub educate_endings: Option<crate::educate::EndingCollection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub educate_character: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub game_room_push: Option<Vec<u8>>,
@@ -819,6 +821,7 @@ impl Default for PlayerDocument {
             challenge2: None,
             limit_challenge: None,
             educate: None,
+            educate_endings: None,
             educate_character: None,
             game_room_push: None,
             game_room_month: None,
