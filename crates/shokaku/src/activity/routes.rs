@@ -58,7 +58,9 @@ pub(crate) fn register(router: Router) -> Router {
         .authed::<crate::activity::tasks::Event, _>(crate::activity::tasks::event)
         .authed::<crate::activity::tasks::WeeklySubmit, _>(crate::activity::tasks::weekly_submit)
         .authed::<crate::activity::tasks::WeeklyBatch, _>(crate::activity::tasks::weekly_batch)
-        .authed::<crate::activity::tasks::WeeklyReward, _>(crate::activity::tasks::weekly_reward)
+        .authed_with_pushes::<crate::activity::tasks::WeeklyReward, _>(
+            crate::activity::tasks::weekly_reward,
+        )
         .authed::<crate::activity::tasks::Trigger, _>(crate::activity::tasks::trigger)
         .authed::<crate::activity::tasks::Update, _>(crate::activity::tasks::update)
         .authed_with_pushes::<crate::activity::tasks::SubmitOne, _>(

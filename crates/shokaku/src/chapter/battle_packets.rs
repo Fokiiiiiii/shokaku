@@ -357,10 +357,12 @@ pub(crate) fn battle_finish_with_tasks(
     let mut ship_exps = Vec::new();
     let mut mvp = 0;
     let mut daily_task = None;
+    let mut weekly_task = None;
     let mut event_update = None;
     let mut dropped_ship = None;
     if let Some(state) = ctx.player_state {
         let outcome = state.write(Some(commander.0), |doc| {
+            let mut weekly_oil = 0;
             if request.system == 1 {
                 let ids = request
                     .statistics
@@ -391,6 +393,7 @@ pub(crate) fn battle_finish_with_tasks(
                 } else {
                     0
                 };
+                weekly_oil = oil;
                 let mut updated = Vec::new();
                 for stat in &request.statistics {
                     let bytes = roster.ship_bytes(stat.ship_id).ok_or(())?;
@@ -521,7 +524,22 @@ pub(crate) fn battle_finish_with_tasks(
                     },
                 );
             }
-            Ok::<_, ()>(task)
+            let weekly = if request.system == 1 || settles_daily {
+                crate::activity::tasks::record_weekly_progress(
+                    ctx,
+                    doc,
+                    &[
+                        (11, request.kill_id_list.len() as u32),
+                        (20, u32::from(won)),
+                        (23, u32::from(request.score.unwrap_or_default() >= 3)),
+                        (26, u32::from(settles_daily)),
+                        (121, weekly_oil.min(u64::from(u32::MAX)) as u32),
+                    ],
+                )
+            } else {
+                None
+            };
+            Ok::<_, ()>((task, weekly))
         });
         if request.system == 1 || settles_daily {
             valid = matches!(outcome, Some(Ok(_)));
@@ -533,7 +551,10 @@ pub(crate) fn battle_finish_with_tasks(
                 dropped_ship = None;
             }
         }
-        daily_task = outcome.and_then(Result::ok).flatten();
+        if let Some(Ok((daily, weekly))) = outcome {
+            daily_task = daily;
+            weekly_task = weekly;
+        }
     }
     let mut reply = crate::network::router::Reply::from(Sc40004 {
         result: u32::from(!valid),
@@ -555,6 +576,9 @@ pub(crate) fn battle_finish_with_tasks(
                 ship_list: vec![ship],
             },
         );
+    }
+    if let Some(push) = weekly_task {
+        reply.pushes.push(push);
     }
     Some(match daily_task {
         Some(task) => task.with_pushes(reply),

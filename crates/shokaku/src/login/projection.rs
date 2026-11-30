@@ -785,17 +785,16 @@ pub fn project_with_data(
         {
             payload = crate::shop::charge::project_passes(&payload, charge, now)?;
         }
-        if original.packet_id == 20101
-            && let Some(tasks) = &doc.tasks
-        {
+        if original.packet_id == 20101 && (doc.tasks.is_some() || data.is_some()) {
             payload = crate::activity::tasks::project_weekly(
                 &payload,
-                tasks,
+                doc.tasks.as_ref(),
                 now,
                 snapshot.region,
                 crate::proto::Sc11003::decode(snapshot.payload(11003)?)
                     .ok()?
                     .level,
+                data,
             )?;
         }
         if original.packet_id == 20001 {
@@ -1088,6 +1087,17 @@ pub fn project_with_data(
             if let Some(state) = &doc.ship_collection {
                 payload = collection_awards(&payload, &state.awards)?;
             }
+        }
+        if original.packet_id == 15001
+            && let Some(data) = data
+        {
+            payload = crate::activity::tasks::project_reward_limits(
+                &payload,
+                snapshot,
+                doc.tasks.as_ref(),
+                data,
+                now,
+            )?;
         }
         if original.packet_id == 15001
             && let Some(inv) = &inventory

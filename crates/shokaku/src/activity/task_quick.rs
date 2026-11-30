@@ -53,14 +53,7 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs20207) -> Option<Re
     let cost = number(row, "quick_finish")?;
     let target = number(row, "target_num")?;
     let award_list = awards(row)?;
-    let cruise = data
-        .activity_template(request.act_id)
-        .and_then(|row| number(row, "type"))
-        == Some(54);
-    let cruise_pt = cruise
-        .then(|| data.world_config("battlepass_event_pt", request.act_id))
-        .flatten()
-        .and_then(|row| number(row, "pt"));
+    let cruise = super::task_progress::is_cruise(data, request.act_id);
     let target_activity = base
         .info
         .iter()
@@ -106,12 +99,7 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs20207) -> Option<Re
         if !progress.valid() {
             return Err(());
         }
-        for drop in &award_list {
-            if drop.r#type == 8 && cruise_pt == Some(drop.id) {
-                let points = doc.shop_activity_points.entry(request.act_id).or_default();
-                *points = points.checked_add(drop.number).ok_or(())?;
-            }
-        }
+        super::task_progress::grant_cruise_points(data, doc, request.act_id, &award_list)?;
         doc.activity_task_progress = Some(progress);
         doc.inventory = Some(ledger);
         Ok::<_, ()>(())

@@ -14659,6 +14659,12 @@ impl crate::packet::Required for Sc20101 {
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
+pub struct Sc20102 {
+    #[prost(message, repeated, tag = "1")]
+    pub task: Vec<WeeklyTask>,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
 pub struct Sc20107 {
     #[prost(uint32, required, tag = "1")]
     pub result: u32,

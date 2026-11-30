@@ -56,7 +56,7 @@ fn tcp_cruise_tasks_fill_missing_login_rows_and_keep_quick_completion() {
         ),
         (
             "task_data_template.json",
-            r#"{"43701":{"target_num":60,"quick_finish":1,"award_display":[[8,59599,60]]},"43702":{"target_num":9},"43703":{"target_num":1},"43704":{"target_num":1,"quick_finish":1,"award_display":[[8,59599,60]]}}"#,
+            r#"{"43701":{"target_num":60,"quick_finish":1,"award_display":[[8,59599,60]]},"43702":{"target_num":7,"award_display":[[8,59599,60]]},"43703":{"target_num":1},"43704":{"target_num":1,"quick_finish":1,"award_display":[[8,59599,60]]}}"#,
         ),
         ("battlepass_event_pt.json", r#"{"7031":{"pt":59599}}"#),
     ] {
@@ -124,16 +124,35 @@ fn tcp_cruise_tasks_fill_missing_login_rows_and_keep_quick_completion() {
     );
     assert_ne!(quick(&mut auth, 43701).result, 0);
 
+    let submit = |auth: &mut std::net::TcpStream| {
+        common::send(
+            auth,
+            20205,
+            5,
+            &Cs20205 {
+                act_id: 7031,
+                task_ids: vec![43702],
+            }
+            .encode_to_vec(),
+        );
+        let frame = read_frame(auth).unwrap().unwrap();
+        assert_eq!(frame.packet_id, 20206);
+        Sc20206::decode(frame.payload.as_slice()).unwrap()
+    };
+    assert_eq!(
+        submit(&mut auth),
+        Sc20206 {
+            result: 0,
+            award_list: response.award_list
+        }
+    );
+    assert_eq!(read_frame(&mut auth).unwrap().unwrap().packet_id, 20204);
+    assert_ne!(submit(&mut auth).result, 0);
+
     let login = sync(&mut auth);
     let tasks = Sc20201::decode(login[&20201].as_slice()).unwrap();
-    assert_eq!(tasks.info[0].finish_ids, [43703, 43701]);
-    assert_eq!(
-        tasks.info[0].tasks,
-        [ActTask {
-            id: 43702,
-            progress: 7
-        }]
-    );
+    assert_eq!(tasks.info[0].finish_ids, [43703, 43701, 43702]);
+    assert!(tasks.info[0].tasks.is_empty());
     let activities = Sc11200::decode(login[&11200].as_slice()).unwrap();
     assert_eq!(
         activities
@@ -142,7 +161,7 @@ fn tcp_cruise_tasks_fill_missing_login_rows_and_keep_quick_completion() {
             .find(|a| a.id == 7031)
             .unwrap()
             .data1,
-        Some(70)
+        Some(130)
     );
     let bag = Sc15001::decode(login[&15001].as_slice()).unwrap();
     assert_eq!(

@@ -60,36 +60,7 @@ pub(super) fn grant(
             3 => {
                 crate::ship::dockyard::adjust_equipment(doc, id, i64::from(count)).ok_or(())?;
             }
-            4 if count <= 100 => {
-                let data = ctx.gamedata.ok_or(())?;
-                let snapshot = ctx.snapshot.ok_or(())?;
-                for _ in 0..count {
-                    let next = crate::login::roster::Roster::new(snapshot, ctx.grant, doc)
-                        .owned_ids()
-                        .iter()
-                        .chain(snapshot.owned_ship_ids())
-                        .chain(&doc.retired_ships)
-                        .chain(&doc.ship_advancement_removed)
-                        .max()
-                        .copied()
-                        .unwrap_or_default()
-                        .checked_add(1)
-                        .ok_or(())?;
-                    let template = data.ship_template(id).ok_or(())?;
-                    let ship = crate::shop::protocols::build_ship(
-                        data,
-                        id,
-                        next.max(template.group_type),
-                        ctx.clock.unix_seconds(),
-                    )
-                    .ok_or(())?;
-                    doc.support_shop
-                        .get_or_insert_with(Default::default)
-                        .ships
-                        .insert(ship.id, ship.encode_to_vec());
-                    ships.push(ship);
-                }
-            }
+            4 => ships.extend(grant_reward_ships(ctx, doc, id, count)?),
             8 => {
                 let data = ctx.gamedata.ok_or(())?;
                 let row = data
@@ -122,6 +93,54 @@ pub(super) fn grant(
                 .grant(&doc.inventory.clone().unwrap_or_default(), &drops)
                 .map_err(|_| ())?,
         );
+    }
+    Ok(ships)
+}
+
+pub(super) fn grant_reward_ships(
+    ctx: &Ctx<'_>,
+    doc: &mut PlayerDocument,
+    id: u32,
+    count: u32,
+) -> Result<Vec<Shipinfo>, ()> {
+    if id == 0 || !(1..=100).contains(&count) {
+        return Err(());
+    }
+    let mut ships = Vec::new();
+    let data = ctx.gamedata.ok_or(())?;
+    let snapshot = ctx.snapshot.ok_or(())?;
+    for _ in 0..count {
+        let next = crate::login::roster::Roster::new(snapshot, ctx.grant, doc)
+            .owned_ids()
+            .iter()
+            .chain(snapshot.owned_ship_ids())
+            .chain(&doc.retired_ships)
+            .chain(&doc.ship_advancement_removed)
+            .max()
+            .copied()
+            .unwrap_or_default()
+            .checked_add(1)
+            .ok_or(())?;
+        let template = data.ship_template(id).ok_or(())?;
+        let ship = crate::shop::protocols::build_ship(
+            data,
+            id,
+            next.max(template.group_type),
+            ctx.clock.unix_seconds(),
+        )
+        .ok_or(())?;
+        if doc
+            .support_shop
+            .as_ref()
+            .is_some_and(|shop| shop.ships.len() >= 4096)
+        {
+            return Err(());
+        }
+        doc.support_shop
+            .get_or_insert_with(Default::default)
+            .ships
+            .insert(ship.id, ship.encode_to_vec());
+        ships.push(ship);
     }
     Ok(ships)
 }
