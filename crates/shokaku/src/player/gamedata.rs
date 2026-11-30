@@ -69,6 +69,8 @@ pub struct ShipStatistics {
     pub skin_id: Option<u32>,
     #[serde(default)]
     pub strategy_list: Vec<[u32; 2]>,
+    #[serde(default)]
+    pub ammo: u32,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -385,6 +387,8 @@ pub(crate) struct Expedition {
     pub(crate) kind: Option<u64>,
     #[serde(default, deserialize_with = "present_value")]
     pub(crate) award_display: Option<Value>,
+    #[serde(default, deserialize_with = "unsigned_value")]
+    pub(crate) dungeon_id: Option<u64>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -733,6 +737,10 @@ impl GameData {
             "activity_task_permanent",
             "strategy_data_template",
             "box_data_template",
+            "player_assists",
+            "map_event_list",
+            "map_event_template",
+            "skill_benefit_template",
             "technology_catchup_template",
             "activity_event_blueprint_catchup",
         ] {

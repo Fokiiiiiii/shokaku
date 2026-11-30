@@ -17,6 +17,48 @@ use shokaku::{
 };
 use std::{fs, path::Path};
 
+#[test]
+fn assist_lookup_preserves_request_order_and_mode() {
+    let dir = common::gamedata_dir();
+    let snapshot = fixture(&dir);
+    let state = load_state(&dir, &snapshot);
+    fs::write(
+        dir.join("ship_data_statistics.json"),
+        r#"{"101171":{"name":"Ship","nationality":1}}"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("player_assists.json"),
+        r#"{"8":{
+        "sham":{"id":81,"template_id":101171,"level":65},
+        "guild":{"id":82,"template_id":101171,"level":72,"equipment":[20]}
+    }}"#,
+    )
+    .unwrap();
+    let data = GameData::load(&dir).unwrap();
+    let ctx = ctx(&snapshot, &state, &data);
+    let request = |kind| {
+        shokaku::player::assist::route(
+            &ctx,
+            COMMANDER,
+            Cs12301 {
+                r#type: kind,
+                id_list: vec![99, 8, 8, 97],
+            },
+        )
+        .unwrap()
+        .ship_list
+    };
+    let guild = request(1);
+    assert_eq!(
+        guild.iter().map(|ship| ship.id).collect::<Vec<_>>(),
+        [0, 82, 82, 0]
+    );
+    assert_eq!(guild[1].level, 72);
+    assert_eq!(guild[1].equip_info_list[0].id, 20);
+    assert_eq!(request(0)[1].id, 81);
+}
+
 const COMMANDER: Commander = Commander(190001);
 const CLOCK: FixedClock = FixedClock(1_700_000_000);
 
