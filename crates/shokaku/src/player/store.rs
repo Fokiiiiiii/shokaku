@@ -152,7 +152,7 @@ fn persist_once(
 
 fn retry_persist(mut attempt: impl FnMut() -> io::Result<()>) -> io::Result<()> {
     #[cfg(windows)]
-    for delay_ms in [10, 20, 40, 80, 160] {
+    for delay_ms in [10, 20, 40, 80, 160, 320, 640] {
         match attempt() {
             Err(error) if matches!(error.raw_os_error(), Some(5 | 32 | 33)) => {
                 std::thread::sleep(std::time::Duration::from_millis(delay_ms));
@@ -187,12 +187,16 @@ mod tests {
                 .unwrap(),
         );
 
+        let mut blocked_attempts = 0;
         retry_persist(|| {
             let result = persist_once(&path, Some(&permissions), b"updated");
-            if let Some(lock) = locked.take() {
+            if locked.is_some() {
                 assert!(result.is_err());
                 assert_eq!(fs::read(&path).unwrap(), b"previous");
-                drop(lock);
+                blocked_attempts += 1;
+                if blocked_attempts == 6 {
+                    drop(locked.take());
+                }
             }
             result
         })
