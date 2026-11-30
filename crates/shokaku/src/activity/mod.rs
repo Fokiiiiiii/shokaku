@@ -6,6 +6,7 @@ pub mod coloring_packets;
 pub mod event_packet_data;
 pub mod extra_packets;
 pub mod feast_data;
+pub(crate) mod love_letter;
 pub mod new_server_shop;
 pub(crate) mod operations;
 pub mod packets;

@@ -8,13 +8,14 @@ use crate::{
     packet::Packet,
     player::gamedata::{GameData, ShipStatistics, list_entry},
     proto::{
-        Cs18201, Cs18203, Displayinfo, RankInfoP18, Sc11003, Sc17001, Sc18202, Sc18204, Sc21201,
-        Shipinfo,
+        Cs18201, Cs18203, Displayinfo, RankInfoP18, Sc11003, Sc11200, Sc17001, Sc18202, Sc18204,
+        Sc21201, Shipinfo,
     },
 };
 
 const COLLECTION_RANK_TYPE: u32 = 2;
 const POWER_RANK_TYPE: u32 = 1;
+const BOSS_RUSH_RANK_TYPE: u32 = 10;
 const ISLAND_SEASON_RANK_TYPE: u32 = 11;
 const PAGE_SIZE: usize = 20;
 
@@ -54,6 +55,41 @@ fn rank_row(
             season_points(island.private_data.as_ref()?, act_id?)?
         } else if kind == POWER_RANK_TYPE {
             bay_power(ctx.gamedata, &roster)
+        } else if kind == BOSS_RUSH_RANK_TYPE {
+            let data = ctx.gamedata?;
+            let now = ctx.clock.unix_seconds();
+            let activities = Sc11200::decode(snapshot.payload(11200)?).ok()?;
+            let open = |id| {
+                let template = data.activity_template(id)?;
+                if template["type"].as_u64() != Some(94) {
+                    return None;
+                }
+                let entry = activities
+                    .activity_list
+                    .iter()
+                    .find(|info| info.id == id && (info.stop_time == 0 || info.stop_time > now));
+                (entry.is_some()
+                    || crate::activity::love_letter::timer_stop(template, now, &doc.region)
+                        .is_some())
+                .then_some(entry)
+            };
+            let id = match act_id.filter(|&id| id != 0) {
+                Some(id) => id,
+                None => data
+                    .world_configs("activity_template")
+                    .map(|(id, _)| id)
+                    .filter(|&id| open(id).is_some())
+                    .last()?,
+            };
+            let baseline = open(id)?.and_then(|info| info.data1).unwrap_or_default();
+            let saved = doc
+                .activity_permanent
+                .as_ref()
+                .and_then(|state| state.operation_info(id))
+                .and_then(|info| info.data1)
+                .unwrap_or_default();
+            let point = baseline.max(saved);
+            (point > 0).then_some(point)?
         } else {
             let archive = snapshot
                 .payload(17001)
@@ -187,7 +223,7 @@ fn season_points(private: &crate::proto::PbIslandPrivate, id: u32) -> Option<u32
 pub fn page(ctx: &Ctx<'_>, commander: Commander, req: Cs18201) -> Option<Sc18202> {
     if !matches!(
         req.r#type,
-        POWER_RANK_TYPE | COLLECTION_RANK_TYPE | ISLAND_SEASON_RANK_TYPE
+        POWER_RANK_TYPE | COLLECTION_RANK_TYPE | BOSS_RUSH_RANK_TYPE | ISLAND_SEASON_RANK_TYPE
     ) {
         return Some(Sc18202 { list: Vec::new() });
     }
@@ -206,7 +242,7 @@ pub fn page(ctx: &Ctx<'_>, commander: Commander, req: Cs18201) -> Option<Sc18202
 pub fn self_rank(ctx: &Ctx<'_>, commander: Commander, req: Cs18203) -> Option<Sc18204> {
     if !matches!(
         req.r#type,
-        POWER_RANK_TYPE | COLLECTION_RANK_TYPE | ISLAND_SEASON_RANK_TYPE
+        POWER_RANK_TYPE | COLLECTION_RANK_TYPE | BOSS_RUSH_RANK_TYPE | ISLAND_SEASON_RANK_TYPE
     ) {
         return Some(Sc18204 { point: 0, rank: 0 });
     }
