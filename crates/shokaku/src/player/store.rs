@@ -152,7 +152,7 @@ fn persist_once(
 
 fn retry_persist(mut attempt: impl FnMut() -> io::Result<()>) -> io::Result<()> {
     #[cfg(windows)]
-    for delay_ms in [10, 20, 40, 80, 160] {
+    for delay_ms in [10, 20, 40, 80, 160, 320, 640] {
         match attempt() {
             Err(error) if matches!(error.raw_os_error(), Some(5 | 32 | 33)) => {
                 std::thread::sleep(std::time::Duration::from_millis(delay_ms));
@@ -170,7 +170,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn replaces_state_when_a_temporary_windows_file_lock_clears() {
+    fn replaces_state_when_a_windows_file_lock_outlasts_the_initial_retries() {
         use std::os::windows::fs::OpenOptionsExt;
 
         let dir =
@@ -187,21 +187,29 @@ mod tests {
                 .unwrap(),
         );
 
-        retry_persist(|| {
+        let mut blocked_attempts = 0;
+        let result = retry_persist(|| {
             let result = persist_once(&path, Some(&permissions), b"updated");
-            if let Some(lock) = locked.take() {
+            if locked.is_some() {
                 assert!(result.is_err());
                 assert_eq!(fs::read(&path).unwrap(), b"previous");
-                drop(lock);
+                blocked_attempts += 1;
+                if blocked_attempts == 6 {
+                    drop(locked.take());
+                }
             }
             result
-        })
-        .unwrap();
+        });
+        drop(locked);
 
-        assert_eq!(fs::read(&path).unwrap(), b"updated");
-        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        let saved = fs::read(&path).unwrap();
+        let entries = fs::read_dir(&dir).unwrap().count();
         fs::remove_file(&path).unwrap();
         fs::remove_dir(&dir).unwrap();
+        assert_eq!(blocked_attempts, 6);
+        result.unwrap();
+        assert_eq!(saved, b"updated");
+        assert_eq!(entries, 1);
     }
 
     #[test]
