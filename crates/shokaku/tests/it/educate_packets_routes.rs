@@ -2,6 +2,7 @@ use crate::common;
 
 use prost::Message;
 use shokaku::{
+    educate::actions as educate_actions,
     educate::lifecycle as educate_lifecycle,
     educate::packets as educate_packets,
     login::{Region, snapshot::Snapshot},
@@ -9,8 +10,8 @@ use shokaku::{
     operations::challenge_requests,
     player::state::PlayerState,
     proto::{
-        ChildAttr, ChildInfo, ChildProgress, ChildShopGoods, ChildTask, Cs27000, Cs27019, Cs27031,
-        Cs27033, Cs27035, Cs27037, Cs27039, Cs27041, Cs27043, Cs27045,
+        ChildAttr, ChildInfo, ChildProgress, ChildShopGoods, ChildTask, ChildTime, Cs27000,
+        Cs27002, Cs27019, Cs27031, Cs27033, Cs27035, Cs27037, Cs27039, Cs27041, Cs27043, Cs27045,
     },
 };
 
@@ -210,5 +211,104 @@ fn educate_extra_attr_character_shop_data_and_options_work() {
         child.attrs.iter().find(|attr| attr.id == 101).unwrap().val,
         15
     );
+    std::fs::remove_file(state_path).unwrap();
+}
+
+#[test]
+fn educate_shop_relogin_and_weekly_restock() {
+    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
+        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
+        return;
+    };
+    let path = std::path::PathBuf::from(path);
+    let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
+    let (server, state_path, _, _) = common::start(&path, &snapshot);
+    drop(server);
+    let state = PlayerState::load(
+        &state_path,
+        Region::Jp,
+        snapshot.authenticated_profile(190001).unwrap(),
+        snapshot.owned_ship_ids(),
+    )
+    .unwrap();
+    let ctx = Ctx {
+        grant: None,
+        player_state: Some(&state),
+        snapshot: Some(&snapshot),
+        gamedata: None,
+        clock: &FixedClock(3_000_000),
+    };
+    let commander = Commander(190001);
+    let login = || {
+        challenge_requests::educate_request(&ctx, commander, Cs27000 { r#type: 1 })
+            .unwrap()
+            .child
+    };
+    assert_eq!(login().shop.len(), 8);
+    state
+        .write(Some(commander.0), |document| {
+            let mut child = ChildInfo::decode(document.educate.as_deref().unwrap()).unwrap();
+            child.cur_time = ChildTime {
+                month: 10,
+                week: 4,
+                day: 7,
+            };
+            child.money = 1_000;
+            document.educate = Some(child.encode_to_vec());
+            Ok::<_, ()>(())
+        })
+        .and_then(Result::ok)
+        .unwrap();
+    let buy = |shop_id, ids: &[u32]| {
+        educate_packets::shopping(
+            &ctx,
+            commander,
+            Cs27033 {
+                shop_id,
+                goods: ids
+                    .iter()
+                    .map(|&id| ChildShopGoods { id, num: 1 })
+                    .collect(),
+            },
+        )
+        .unwrap()
+        .result
+    };
+    let stock = |shop_id| {
+        educate_packets::get_shop_data(&ctx, commander, Cs27043 { shop_id })
+            .unwrap()
+            .shop_data
+    };
+    let remaining = |shop: &shokaku::proto::ChildShopData, id| {
+        shop.goods.iter().find(|goods| goods.id == id).unwrap().num
+    };
+    assert_eq!(buy(2, &[21]), 1);
+    assert_eq!(buy(2, &[2, 2]), 1);
+    for (shop_id, id) in [(2, 2), (22, 1), (23, 6), (3, 21)] {
+        assert_eq!(buy(shop_id, &[id]), 0);
+        assert_eq!(buy(shop_id, &[id]), 1);
+        assert_eq!(remaining(&stock(shop_id), id), 0);
+    }
+    let relogin = login();
+    for shop in &relogin.shop {
+        assert_eq!(*shop, stock(shop.shop_id));
+    }
+    assert_eq!(remaining(&stock(2), 3), 1);
+    assert_eq!(buy(2, &[2]), 1);
+    assert_eq!(
+        educate_actions::execute_plans(&ctx, commander, Cs27002 { r#type: 1 })
+            .unwrap()
+            .result,
+        0
+    );
+    let next = login();
+    assert_eq!((next.cur_time.month, next.cur_time.week), (11, 1));
+    for (shop_id, id) in [(2, 2), (22, 1), (23, 6)] {
+        assert_eq!(remaining(&stock(shop_id), id), 1);
+        assert_eq!(buy(shop_id, &[id]), 0);
+        assert_eq!(remaining(&stock(shop_id), id), 0);
+    }
+    assert_eq!(remaining(&stock(3), 21), 0);
+    assert_eq!(buy(3, &[21]), 1);
     std::fs::remove_file(state_path).unwrap();
 }

@@ -11,32 +11,6 @@ use prost::Message;
 use std::collections::BTreeSet;
 
 const INVALID: u32 = 1;
-const ENDING_PERSONALITIES: [Option<u32>; 11] = [
-    Some(201),
-    Some(201),
-    Some(201),
-    Some(203),
-    Some(203),
-    Some(203),
-    Some(202),
-    Some(202),
-    Some(202),
-    None,
-    None,
-];
-const ENDING_CONDITIONS: &[&[(u32, u32)]] = &[
-    &[(103, 3000), (101, 1600), (301, 320)],
-    &[(104, 3000), (102, 1600), (304, 240)],
-    &[(104, 4000), (302, 320)],
-    &[(103, 3000), (104, 1600), (301, 240), (302, 80)],
-    &[(104, 3000), (101, 1600), (303, 320)],
-    &[(102, 3000), (104, 1600), (304, 320)],
-    &[(101, 4000), (305, 320)],
-    &[(102, 3000), (103, 1600), (306, 320)],
-    &[(101, 3000), (102, 1600), (306, 240), (305, 80)],
-    &[(101, 1000), (102, 1000), (103, 1000), (104, 1000)],
-    &[],
-];
 
 pub struct GetEndings;
 impl Packet for GetEndings {
@@ -77,41 +51,17 @@ pub fn get_endings(ctx: &Ctx<'_>, commander: Commander, request: Cs27010) -> Opt
             qualifieds: Vec::new(),
         });
     }
-    let child = ctx
-        .player_state?
-        .read(Some(commander.0), |document| {
-            document
-                .educate
-                .as_deref()
-                .map(|data| decode_child(Some(data)))
-                .transpose()
-        })?
-        .ok()?;
-    let Some(child) = child else {
-        return Some(Sc27011 {
-            endings: Vec::new(),
-            qualifieds: Vec::new(),
-        });
-    };
-    let qualifieds = ENDING_CONDITIONS
-        .iter()
-        .enumerate()
-        .filter(|(index, conditions)| {
-            conditions.iter().all(|(id, required)| {
-                child
-                    .attrs
-                    .iter()
-                    .find(|attr| attr.id == *id)
-                    .is_some_and(|attr| attr.val >= *required)
-            }) && ENDING_PERSONALITIES[*index]
-                .is_none_or(|personality| personality_matches(&child, personality))
+    ctx.player_state?.read(Some(commander.0), |document| {
+        let mut collection = document.educate_endings.clone().unwrap_or_default();
+        if document.educate.is_some() {
+            let child = decode_child(document.educate.as_deref()).ok()?;
+            collection.unlocked.extend(child.realized_wish);
+        }
+        Some(Sc27011 {
+            endings: collection.completed.into_iter().collect(),
+            qualifieds: collection.unlocked.into_iter().collect(),
         })
-        .map(|(index, _)| index as u32 + 1)
-        .collect();
-    Some(Sc27011 {
-        endings: child.realized_wish,
-        qualifieds,
-    })
+    })?
 }
 
 pub fn submit_plans(ctx: &Ctx<'_>, commander: Commander, request: Cs27012) -> Option<Sc27013> {
@@ -200,20 +150,6 @@ fn valid_plan_cells(plans: &[ChildPlanCell]) -> bool {
                 || value.spec_event_id.unwrap_or_default() != 0
         })
     })
-}
-
-fn personality_matches(child: &ChildInfo, expected: u32) -> bool {
-    let personality = [201, 202, 203]
-        .into_iter()
-        .max_by_key(|id| {
-            child
-                .attrs
-                .iter()
-                .find(|attr| attr.id == *id)
-                .map_or(0, |attr| attr.val)
-        })
-        .unwrap_or_default();
-    expected == personality
 }
 
 fn store_result(result: Result<(), StoreError<u32>>) -> u32 {
