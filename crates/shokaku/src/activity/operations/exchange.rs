@@ -37,7 +37,7 @@ pub(crate) fn add_meta_activity(packet: &mut Sc11200, data: &GameData) {
 }
 
 fn list(value: &Value) -> Vec<&Value> {
-    crate::shop::misc::sequence(value)
+    crate::shop::shop_config::sequence(value)
 }
 
 pub(super) fn coupon(

@@ -23,7 +23,7 @@ pub fn visit(
         (target, Some(state)) => state
             .read(Some(commander.0), |doc| {
                 if target == doc.commander_id {
-                    return crate::backyard::ops::read_snapshot(ctx, doc);
+                    return crate::backyard::dorm_state::read_snapshot(ctx, doc);
                 }
                 let friend = doc.friend_social.as_ref().is_some_and(|social| {
                     social.friends.iter().any(|bytes| {

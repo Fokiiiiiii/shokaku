@@ -225,7 +225,7 @@ fn season_points(private: &crate::proto::PbIslandPrivate, id: u32) -> Option<u32
         .find(|review| review.id == id)?
         .count_list
         .iter()
-        .find(|row| row.key == crate::island::packets::SEASON_REVIEW_POINTS)
+        .find(|row| row.key == crate::island::season_sync::SEASON_REVIEW_POINTS)
         .map(|row| row.value)
 }
 

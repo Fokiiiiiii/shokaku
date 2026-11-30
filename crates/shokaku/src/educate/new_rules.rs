@@ -110,7 +110,7 @@ pub(super) fn matches(data: &GameData, tb: &proto::Tbinfo, value: &Value) -> boo
                 1,
                 2,
             ),
-            Some(6) => super::new_packets::random_below(10_000) < id(0),
+            Some(6) => super::new_map_and_interactions::random_below(10_000) < id(0),
             Some(10) => tb.fsm.cache[0].cache_site.first().is_some_and(|site| {
                 let kind = match site.state.key {
                     2 => 1,
@@ -160,7 +160,7 @@ pub(super) fn triggered(data: Option<&GameData>, tb: &proto::Tbinfo, trigger: u3
     let Some(data) = data else { return Vec::new() };
     let mut rewards = Vec::new();
     for active in tb.benefit.actives.iter().filter(|v| v.is_pending == 0) {
-        for row in super::new_packets::buff_effects(data, active.id).filter(|row| {
+        for row in super::new_map_and_interactions::buff_effects(data, active.id).filter(|row| {
             field(row, "trigger") == Some(trigger) && matches(data, tb, &row["condition"])
         }) {
             for effect in row["effect"].as_array().into_iter().flatten() {
@@ -176,8 +176,11 @@ pub(super) fn triggered(data: Option<&GameData>, tb: &proto::Tbinfo, trigger: u3
                             let max = value[2][1].as_i64()?;
                             let range =
                                 u32::try_from(max.checked_sub(min)?.checked_add(1)?).ok()?;
-                            (range > 0)
-                                .then(|| min + i64::from(super::new_packets::random_below(range)))
+                            (range > 0).then(|| {
+                                min + i64::from(super::new_map_and_interactions::random_below(
+                                    range,
+                                ))
+                            })
                         });
                         let Some(mut amount) = amount else { continue };
                         if u32_value(&effect[0]) == Some(6) {
@@ -198,7 +201,7 @@ pub(super) fn triggered(data: Option<&GameData>, tb: &proto::Tbinfo, trigger: u3
                     Some(14) => {
                         let Some(id) = u32_value(value) else { continue };
                         if trigger == 17 && matches!(id, 38111811 | 38211811) {
-                            let attribute = 301 + super::new_packets::random_below(4);
+                            let attribute = 301 + super::new_map_and_interactions::random_below(4);
                             let amount = if id == 38111811 { 150 } else { 300 };
                             rewards.push((1, attribute, amount));
                             continue;

@@ -123,7 +123,7 @@ pub(super) fn validate_ship_equipment_and_development(document: &PlayerDocument)
     if !crate::ship::equipment_upgrade::valid(&document.ship_equipment_upgrades) {
         return Err(invalid());
     }
-    if !crate::ship::packets::valid_state(
+    if !crate::ship::build_queue::valid_state(
         &document.ship_equipment,
         &document.retired_ships,
         &document.ship_builds,

@@ -1,6 +1,6 @@
 use prost::Message;
 use shokaku::{
-    backyard::{extra, layout, ops},
+    backyard::{dorm_state, layout, ship_experience},
     fleet::naval_academy::AcademyState,
     login::{
         Region,
@@ -98,7 +98,7 @@ fn check_settlement(period: u32, exp: u32, food_cost: u32, gamedata: Option<&Gam
                 .ship_updates
                 .insert(trained.id, trained.encode_to_vec());
             doc.academy = Some(academy);
-            doc.backyard = Some(ops::BackyardState {
+            doc.backyard = Some(dorm_state::BackyardState {
                 snapshot: dorm.encode_to_vec(),
                 ..Default::default()
             });
@@ -115,7 +115,7 @@ fn check_settlement(period: u32, exp: u32, food_cost: u32, gamedata: Option<&Gam
         clock: &FixedClock(start),
     };
     assert_eq!(
-        ops::add_ship(
+        dorm_state::add_ship(
             &ctx,
             commander,
             Cs19002 {
@@ -146,12 +146,12 @@ fn check_settlement(period: u32, exp: u32, food_cost: u32, gamedata: Option<&Gam
         }),
         Some(start + period)
     );
-    let first = extra::ship_exp(&ctx, commander, Cs19026 { r#type: 0 }).unwrap();
+    let first = ship_experience::ship_exp(&ctx, commander, Cs19026 { r#type: 0 }).unwrap();
     assert_eq!(
         (first.exp, first.food, first.next_timestamp),
         (exp, food_cost, start + 2 * period)
     );
-    let repeated = extra::ship_exp(&ctx, commander, Cs19026 { r#type: 0 }).unwrap();
+    let repeated = ship_experience::ship_exp(&ctx, commander, Cs19026 { r#type: 0 }).unwrap();
     assert_eq!((repeated.exp, repeated.food), (0, 0));
     let ctx = Ctx {
         clock: &FixedClock(start + 2 * period),
@@ -249,7 +249,7 @@ fn dorm_pop_first_poll_uses_login_time_and_harvest_caps_affection() {
         account_id: account,
         commander_id: profile.commander_id,
         guild_membership: Membership::NotJoined,
-        backyard: Some(ops::BackyardState {
+        backyard: Some(dorm_state::BackyardState {
             snapshot: dorm.encode_to_vec(),
             ship_intimacy: [(ship, 9_999)].into(),
         }),

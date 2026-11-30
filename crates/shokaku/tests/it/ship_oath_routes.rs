@@ -81,7 +81,7 @@ fn oath_phantom_and_shared_skin_ownership_survive_reload() {
                     skin_shadow: 0,
                 },
             );
-            doc.backyard = Some(shokaku::backyard::ops::BackyardState {
+            doc.backyard = Some(shokaku::backyard::dorm_state::BackyardState {
                 ship_intimacy: [(id, 10000)].into(),
                 ..Default::default()
             });

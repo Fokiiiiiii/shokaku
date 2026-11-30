@@ -57,10 +57,16 @@ fn world_boss_current_template_is_only_accepted_during_its_jp_period() {
     };
     let request = Cs34521 { template_id: 24 };
     let commander = Commander(190001);
-    let rejected =
-        shokaku::world::boss_extra::activate(&expired, commander, request.clone()).unwrap();
+    let rejected = shokaku::world::boss_activation_and_auto_battle::activate(
+        &expired,
+        commander,
+        request.clone(),
+    )
+    .unwrap();
     assert_eq!(rejected.result, 1);
-    let accepted = shokaku::world::boss_extra::activate(&ctx, commander, request).unwrap();
+    let accepted =
+        shokaku::world::boss_activation_and_auto_battle::activate(&ctx, commander, request)
+            .unwrap();
     assert_eq!(accepted.result, 0);
     assert_eq!(accepted.boss.unwrap().template_id, 24);
     let info = shokaku::world::boss::route(&ctx, commander, Cs34501 { r#type: 0 }).unwrap();

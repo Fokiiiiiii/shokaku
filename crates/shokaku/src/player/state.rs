@@ -355,7 +355,7 @@ impl PlayerState {
                     p.commander_id,
                 )
             });
-        let display = crate::guild::packets::profile_display(snapshot);
+        let display = crate::guild::guild_profile::profile_display(snapshot);
         let liveness = logistics.as_ref().map_or(0, |state| state.liveness);
         let operations = requests.as_ref().map(|state| (state, commander_id));
         if let Some(guild) = created.filter(|_| info.is_none()) {

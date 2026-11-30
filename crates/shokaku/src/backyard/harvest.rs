@@ -60,7 +60,8 @@ fn harvest(ctx: &Ctx<'_>, commander: Commander, ship_id: u32, money_only: bool) 
         .and_then(crate::player::gamedata::GameData::max_intimacy)
         .unwrap_or(FALLBACK_MAX_INTIMACY);
     let result = state.write(Some(commander.0), |doc| {
-        let Some(mut dorm) = crate::backyard::ops::read_snapshot_for_harvest(ctx, doc) else {
+        let Some(mut dorm) = crate::backyard::dorm_state::read_snapshot_for_harvest(ctx, doc)
+        else {
             return Ok::<u32, ()>(RESULT_FAILED);
         };
         let candidates: Vec<_> = dorm
@@ -126,7 +127,7 @@ fn harvest(ctx: &Ctx<'_>, commander: Commander, ship_id: u32, money_only: bool) 
                 .map_err(|_| ())?;
         }
         doc.inventory = (!inventory_ledger.deltas.is_empty()).then_some(inventory_ledger);
-        doc.backyard = Some(crate::backyard::ops::BackyardState {
+        doc.backyard = Some(crate::backyard::dorm_state::BackyardState {
             snapshot: dorm.encode_to_vec(),
             ship_intimacy: next_intimacy,
         });

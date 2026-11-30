@@ -1,5 +1,5 @@
 use crate::{
-    dorm3d::actions::{FavorMode, apply_favor, owned_ship},
+    dorm3d::room_and_favor_progress::{FavorMode, apply_favor, owned_ship},
     network::router::{Commander, Ctx, Reply},
     packet::Packet,
     proto::{ApartmentRoom, Cs28011, Sc28000, Sc28012},

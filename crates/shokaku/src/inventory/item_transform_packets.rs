@@ -448,7 +448,7 @@ pub fn use_item(ctx: &Ctx<'_>, commander: Commander, request: Cs15002) -> Option
             let ledger = inventory
                 .spend(&doc.inventory.clone().unwrap_or_default(), &[cost])
                 .map_err(|_| ())?;
-            crate::backyard::ops::expand_area(ctx, doc).ok_or(())?;
+            crate::backyard::dorm_state::expand_area(ctx, doc).ok_or(())?;
             doc.inventory = Some(ledger);
             return Ok(());
         }
@@ -459,7 +459,7 @@ pub fn use_item(ctx: &Ctx<'_>, commander: Commander, request: Cs15002) -> Option
             let ledger = inventory
                 .spend(&doc.inventory.clone().unwrap_or_default(), &[cost])
                 .map_err(|_| ())?;
-            crate::backyard::ops::add_food(ctx, doc, amount.saturating_mul(request.count))
+            crate::backyard::dorm_state::add_food(ctx, doc, amount.saturating_mul(request.count))
                 .ok_or(())?;
             doc.inventory = Some(ledger);
             return Ok(());

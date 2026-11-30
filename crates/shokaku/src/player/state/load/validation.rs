@@ -203,7 +203,7 @@ fn validate_tutorial_and_activity_packets(document: &PlayerDocument) -> io::Resu
     if document
         .activity_extra
         .as_ref()
-        .is_some_and(|state| !crate::activity::extra_packets::valid_state(state))
+        .is_some_and(|state| !crate::activity::coloring_state::valid_state(state))
     {
         return Err(invalid());
     }

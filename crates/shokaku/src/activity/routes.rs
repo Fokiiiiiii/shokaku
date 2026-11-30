@@ -22,7 +22,9 @@ pub(crate) fn register(router: Router) -> Router {
         .authed::<crate::activity::event_packet_data::ActivityStore, _>(
             crate::activity::event_packet_data::activity_store,
         )
-        .authed::<crate::activity::queries::Coloring, _>(crate::activity::queries::coloring)
+        .authed::<crate::activity::coloring_overview::Coloring, _>(
+            crate::activity::coloring_overview::coloring,
+        )
         .authed_with_pushes::<crate::activity::coloring_packets::Achieve, _>(
             crate::activity::coloring_packets::achieve,
         )
@@ -39,14 +41,14 @@ pub(crate) fn register(router: Router) -> Router {
         .authed_with_pushes::<crate::activity::task_quick::Quick, _>(
             crate::activity::task_quick::route,
         )
-        .authed::<Summary, _>(crate::activity::packets::summary)
-        .authed::<BossPage, _>(crate::activity::packets::boss_page)
+        .authed::<Summary, _>(crate::activity::commander_summary::summary)
+        .authed::<BossPage, _>(crate::activity::world_boss_progress::boss_page)
         .authed::<AtelierRequest, _>(crate::activity::atelier::request)
         .authed::<AtelierComposite, _>(crate::activity::atelier::composite)
         .authed::<AtelierRefreshBuff, _>(crate::activity::atelier::refresh_buff)
         .authed::<CollabBossRushData, _>(crate::activity::boss_rush::data)
-        .authed::<NewServerShop, _>(crate::activity::packets::shop)
-        .authed_with_pushes::<NewServerShopBuy, _>(crate::activity::packets::shop_buy)
+        .authed::<NewServerShop, _>(crate::activity::event_shop::shop)
+        .authed_with_pushes::<NewServerShopBuy, _>(crate::activity::event_shop::shop_buy)
         .authed::<crate::activity::tasks::Event, _>(crate::activity::tasks::event)
         .authed::<crate::activity::tasks::WeeklySubmit, _>(crate::activity::tasks::weekly_submit)
         .authed::<crate::activity::tasks::WeeklyBatch, _>(crate::activity::tasks::weekly_batch)

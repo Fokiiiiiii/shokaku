@@ -1053,7 +1053,7 @@ pub fn request(
         let character = state.characters.get_mut(&request.id).ok_or(())?;
         let mut tb = decode_tb(&character.tb).ok_or(())?;
         let permanent = decode_permanent(&character.permanent).ok_or(())?;
-        let mut repaired = super::new_packets::repair_closed_map(&mut tb);
+        let mut repaired = super::new_map_and_interactions::repair_closed_map(&mut tb);
         if repaired {
             character.map_pending.clear();
             character.map_bonus_pending.clear();

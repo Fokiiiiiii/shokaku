@@ -224,7 +224,7 @@ pub fn route(
             Rules::from_ctx(ctx),
             random_value,
         );
-        doc.backyard = Some(crate::backyard::ops::BackyardState {
+        doc.backyard = Some(crate::backyard::dorm_state::BackyardState {
             snapshot: dorm.encode_to_vec(),
             ship_intimacy: doc
                 .backyard

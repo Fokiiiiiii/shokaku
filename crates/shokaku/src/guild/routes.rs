@@ -2,8 +2,10 @@ use crate::network::router::Router;
 
 pub(crate) fn register(router: Router) -> Router {
     router
-        .authed::<crate::guild::packets::CreateGuild, _>(crate::guild::packets::create)
-        .authed::<crate::guild::packets::GuildRequests, _>(crate::guild::packets::requests)
+        .authed::<crate::guild::creation::CreateGuild, _>(crate::guild::creation::create)
+        .authed::<crate::guild::application_inbox::GuildRequests, _>(
+            crate::guild::application_inbox::requests,
+        )
         .authed::<crate::guild::search_shop::Search, _>(crate::guild::search_shop::search)
         .authed::<crate::guild::search_shop::GetShop, _>(crate::guild::search_shop::get_shop)
         .authed_with_pushes::<crate::guild::search_shop::BuyShop, _>(
@@ -23,8 +25,10 @@ pub(crate) fn register(router: Router) -> Router {
         .authed::<crate::guild::member_lifecycle::GuildList, _>(
             crate::guild::member_lifecycle::guild_list,
         )
-        .authed::<crate::guild::misc::DissolveGuild, _>(crate::guild::misc::dissolve)
-        .authed::<crate::guild::reads::GuildRank, _>(crate::guild::reads::rank)
+        .authed::<crate::guild::dissolution::DissolveGuild, _>(crate::guild::dissolution::dissolve)
+        .authed::<crate::guild::contribution_ranking::GuildRank, _>(
+            crate::guild::contribution_ranking::rank,
+        )
         .authed_with_pushes::<crate::guild::modify::ModifyGuild, _>(crate::guild::modify::route)
         .authed::<crate::guild::chat::SendGuildChat, _>(crate::guild::chat::send)
         .authed::<crate::guild::chat::GuildChatList, _>(crate::guild::chat::list)
@@ -86,7 +90,7 @@ pub(crate) fn register(router: Router) -> Router {
             crate::guild::logistics::get_supply_award,
         )
         .authed::<crate::guild::logistics::CapitalLog, _>(crate::guild::logistics::capital_log)
-        .authed::<crate::guild::reads::GuildCapital, _>(crate::guild::reads::capital)
+        .authed::<crate::guild::capital::GuildCapital, _>(crate::guild::capital::capital)
         .authed_with_pushes::<crate::guild::weekly_technology::SelectWeeklyTask, _>(
             crate::guild::weekly_technology::select_weekly_task,
         )

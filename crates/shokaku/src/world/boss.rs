@@ -30,7 +30,7 @@ pub struct WorldBossState {
     #[serde(default)]
     pub auto_fight_finish_time: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub auto_battle: Option<crate::world::boss_extra::AutoBattleRecord>,
+    pub auto_battle: Option<crate::world::boss_activation_and_auto_battle::AutoBattleRecord>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -51,7 +51,8 @@ impl WorldBossState {
     pub(crate) fn valid(&self) -> bool {
         self.support.len() == 3
             && (self.archives_id == 0
-                || crate::world::boss_extra::ARCHIVE_TEMPLATE_IDS.contains(&self.archives_id))
+                || crate::world::boss_activation_and_auto_battle::ARCHIVE_TEMPLATE_IDS
+                    .contains(&self.archives_id))
             && self
                 .auto_battle
                 .as_ref()
@@ -104,7 +105,7 @@ pub(crate) fn begin(
         {
             return Err(());
         }
-        let oil = super::boss_extra::oil_cost(ctx, boss.fight_count);
+        let oil = super::boss_activation_and_auto_battle::oil_cost(ctx, boss.fight_count);
         if oil > 0 {
             let snapshot = ctx.snapshot.ok_or(())?;
             let inventory = Inventory::from_login(
@@ -270,7 +271,9 @@ pub fn switch_archives(
     commander: crate::network::router::Commander,
     request: proto::Cs34527,
 ) -> Option<proto::Sc34528> {
-    if !crate::world::boss_extra::ARCHIVE_TEMPLATE_IDS.contains(&request.boss_id) {
+    if !crate::world::boss_activation_and_auto_battle::ARCHIVE_TEMPLATE_IDS
+        .contains(&request.boss_id)
+    {
         return Some(proto::Sc34528 { result: 1 });
     }
     let updated = ctx.player_state?.write(Some(commander.0), |document| {
@@ -380,8 +383,11 @@ pub fn support(
         if boss.hp == 0 || now >= boss.last_time || now < *deadline {
             return Err(());
         }
-        let duration =
-            super::boss_extra::gameset_value(ctx.gamedata, "joint_boss_world_time", 1800);
+        let duration = super::boss_activation_and_auto_battle::gameset_value(
+            ctx.gamedata,
+            "joint_boss_world_time",
+            1800,
+        );
         *deadline = now.saturating_add(duration);
         Ok(())
     })?;
@@ -408,7 +414,8 @@ pub fn submit_award(
         }
         let reward = proto::Dropinfo {
             r#type: 22,
-            id: super::boss_extra::meta_group(ctx.gamedata, boss.template_id).ok_or(())?,
+            id: super::boss_activation_and_auto_battle::meta_group(ctx.gamedata, boss.template_id)
+                .ok_or(())?,
             number: INITIAL_BOSS_KILL_SYNC_POINTS,
         };
         let meta = document

@@ -17,14 +17,18 @@ pub(crate) fn register(router: Router) -> Router {
         .authed::<crate::chapter::remaster_tickets::Claim, _>(
             crate::chapter::remaster_tickets::route,
         )
-        .authed::<crate::chapter::queries::ChapterDropShips, _>(
-            crate::chapter::queries::chapter_drop_ships,
+        .authed::<crate::chapter::drop_ship_history::ChapterDropShips, _>(
+            crate::chapter::drop_ship_history::chapter_drop_ships,
         )
-        .authed::<crate::chapter::queries::EscortInfo, _>(crate::chapter::queries::escort_info)
-        .authed::<crate::chapter::queries::RemasterActivation, _>(
-            crate::chapter::queries::remaster_activation,
+        .authed::<crate::chapter::escort_info::EscortInfo, _>(
+            crate::chapter::escort_info::escort_info,
         )
-        .authed::<crate::chapter::queries::RemasterInfo, _>(crate::chapter::queries::remaster_info)
+        .authed::<crate::chapter::remaster_progress::RemasterActivation, _>(
+            crate::chapter::remaster_progress::remaster_activation,
+        )
+        .authed::<crate::chapter::remaster_progress::RemasterInfo, _>(
+            crate::chapter::remaster_progress::remaster_info,
+        )
         .authed::<crate::chapter::auto_time::AddTime, _>(crate::chapter::auto_time::route)
         .authed_with_pushes::<crate::chapter::auto::Flush, _>(crate::chapter::auto::flush)
         .authed::<crate::chapter::auto::Start, _>(crate::chapter::auto::start)

@@ -2,9 +2,9 @@ use crate::common;
 
 use prost::Message;
 use shokaku::{
-    educate::actions as educate_actions,
     educate::lifecycle as educate_lifecycle,
-    educate::queries as educate_queries,
+    educate::plans_and_site_progress as educate_actions,
+    educate::{ending_collection, home_events, plan_submission},
     login::{Region, snapshot::Snapshot},
     network::router::{Commander, Ctx, FixedClock},
     operations::challenge_requests,
@@ -64,7 +64,7 @@ fn educate_actions_progress_and_persist_a_playthrough() {
         }],
     }];
     assert_eq!(
-        educate_queries::submit_plans(&ctx, commander, Cs27012 { plans: schedule },)
+        plan_submission::submit_plans(&ctx, commander, Cs27012 { plans: schedule },)
             .unwrap()
             .result,
         0
@@ -357,7 +357,7 @@ fn educate_special_and_home_events_follow_reference_state_rules() {
         .result,
         1
     );
-    let plan = educate_queries::submit_plans(
+    let plan = plan_submission::submit_plans(
         &ctx,
         commander,
         Cs27012 {
@@ -424,10 +424,10 @@ fn educate_special_and_home_events_follow_reference_state_rules() {
         }),
         Some(Ok(()))
     ));
-    let home = educate_queries::trigger_event(&ctx, commander, Cs27016 { eventid: 114 }).unwrap();
+    let home = home_events::trigger_event(&ctx, commander, Cs27016 { eventid: 114 }).unwrap();
     assert_eq!((home.result, home.drops.len()), (0, 0));
     assert_eq!(
-        educate_queries::trigger_event(&ctx, commander, Cs27016 { eventid: 114 })
+        home_events::trigger_event(&ctx, commander, Cs27016 { eventid: 114 })
             .unwrap()
             .result,
         1
@@ -475,7 +475,7 @@ fn educate_queries_save_schedule_and_consume_home_event() {
         clock: &clock,
     };
     let commander = Commander(190001);
-    let empty = educate_queries::get_endings(&ctx, commander, Cs27010 { r#type: 0 }).unwrap();
+    let empty = ending_collection::get_endings(&ctx, commander, Cs27010 { r#type: 0 }).unwrap();
     assert!(empty.endings.is_empty());
     assert!(empty.qualifieds.is_empty());
     assert!(empty.encode_to_vec().is_empty());
@@ -516,7 +516,7 @@ fn educate_queries_save_schedule_and_consume_home_event() {
         0
     );
 
-    let endings = educate_queries::get_endings(&ctx, commander, Cs27010 { r#type: 0 }).unwrap();
+    let endings = ending_collection::get_endings(&ctx, commander, Cs27010 { r#type: 0 }).unwrap();
     assert!(endings.endings.is_empty());
     assert!(endings.qualifieds.is_empty());
     let schedule = vec![ChildPlanCell {
@@ -528,7 +528,7 @@ fn educate_queries_save_schedule_and_consume_home_event() {
             spec_event_id: None,
         }],
     }];
-    let submitted = educate_queries::submit_plans(
+    let submitted = plan_submission::submit_plans(
         &ctx,
         commander,
         Cs27012 {
@@ -539,7 +539,7 @@ fn educate_queries_save_schedule_and_consume_home_event() {
     assert_eq!(submitted.result, 0);
     assert_eq!(submitted.plans, schedule);
     assert_eq!(
-        educate_queries::get_events(&ctx, commander, Cs27014 { r#type: 0 })
+        home_events::get_events(&ctx, commander, Cs27014 { r#type: 0 })
             .unwrap()
             .result,
         0
@@ -555,13 +555,13 @@ fn educate_queries_save_schedule_and_consume_home_event() {
             .is_some_and(|result| result.is_ok())
     );
     assert_eq!(
-        educate_queries::get_events(&ctx, commander, Cs27014 { r#type: 0 })
+        home_events::get_events(&ctx, commander, Cs27014 { r#type: 0 })
             .unwrap()
             .events,
         vec![11011]
     );
     assert_eq!(
-        educate_queries::trigger_event(&ctx, commander, Cs27016 { eventid: 11011 })
+        home_events::trigger_event(&ctx, commander, Cs27016 { eventid: 11011 })
             .unwrap()
             .result,
         0

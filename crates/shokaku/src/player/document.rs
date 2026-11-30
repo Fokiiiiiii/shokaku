@@ -105,15 +105,15 @@ pub struct PlayerDocument {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub city_rebuild: Option<crate::activity::city_rebuild::CityRebuildState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub activity_shop_purchases: Option<crate::activity::packets::ShopState>,
+    pub activity_shop_purchases: Option<crate::activity::event_shop::ShopState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub month_shop: Option<crate::shop::misc::MonthShopState>,
+    pub month_shop: Option<crate::shop::month_shop::MonthShopState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub normal_shop: Option<crate::shop::normal::NormalShopState>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub shop_activity_points: BTreeMap<u32, u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub activity_boss_marks: Option<crate::activity::packets::BossMarks>,
+    pub activity_boss_marks: Option<crate::activity::world_boss_progress::BossMarks>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mini_game_shop: Option<crate::minigame::shop::MiniGameShopState>,
     pub battle_packets: Option<crate::chapter::battle_packets::BattlePacketState>,
@@ -173,7 +173,7 @@ pub struct PlayerDocument {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub retired_ships: BTreeSet<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub ship_builds: Vec<crate::ship::packets::BuildEntry>,
+    pub ship_builds: Vec<crate::ship::build_queue::BuildEntry>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub ship_build_updates: BTreeMap<u32, u32>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -211,9 +211,9 @@ pub struct PlayerDocument {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub island_login_day: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub island_task_refresh: Option<crate::island::packets::TaskRefreshState>,
+    pub island_task_refresh: Option<crate::island::random_task_offers::TaskRefreshState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub island_themes: Option<crate::island::social_extra::Themes>,
+    pub island_themes: Option<crate::island::theme_sharing::Themes>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub island_card_picture: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -223,7 +223,7 @@ pub struct PlayerDocument {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub island_wild: Option<crate::island::wild::WildState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub island_cast: Option<crate::island::extra::Cast>,
+    pub island_cast: Option<crate::island::fishing_cast::Cast>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub island_invite_reset: Option<u32>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -269,7 +269,7 @@ pub struct PlayerDocument {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chapter_auto_run: Option<crate::chapter::auto_run::AutoRun>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub backyard: Option<crate::backyard::ops::BackyardState>,
+    pub backyard: Option<crate::backyard::dorm_state::BackyardState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backyard_pop: Option<crate::backyard::pop::BackyardPopState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -289,7 +289,7 @@ pub struct PlayerDocument {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub friend_social: Option<crate::social::friend_social::FriendSocialState>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub local_peers: BTreeMap<u32, crate::social::friend_social_extra::LocalPeer>,
+    pub local_peers: BTreeMap<u32, crate::social::friend_directory::LocalPeer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub social_messages: Option<crate::social::chat::SocialMessageState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -388,9 +388,10 @@ pub struct PlayerDocument {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ship_collection: Option<crate::ship::collection::ShipCollectionState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub p17_social: Option<crate::ship::p17_social::P17SocialState>,
+    pub p17_social: Option<crate::ship::discussion_reports_and_trophies::P17SocialState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub social_extra_packets: Option<crate::social::extra_packets::SocialExtraState>,
+    pub social_extra_packets:
+        Option<crate::social::trophy_and_equip_code_history::SocialExtraState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dorm3d: Option<Dorm3dState>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -416,7 +417,7 @@ pub struct PlayerDocument {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_server_shop: Option<crate::activity::new_server_shop::Purchases>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub activity_extra: Option<crate::activity::extra_packets::ActivityExtraState>,
+    pub activity_extra: Option<crate::activity::coloring_state::ActivityExtraState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub playroom: Option<crate::minigame::playroom::PlayRoomState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

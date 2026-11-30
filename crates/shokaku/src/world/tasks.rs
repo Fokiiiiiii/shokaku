@@ -630,7 +630,7 @@ pub fn submit(
             intimacy: number(config, "intimacy").unwrap_or(0),
         };
         if drops.iter().any(|drop| drop.r#type == 5) {
-            let mut dorm = crate::backyard::extra::read_dorm(ctx, document).ok_or(())?;
+            let mut dorm = crate::backyard::dorm_snapshot::read_dorm(ctx, document).ok_or(())?;
             for drop in drops.iter().filter(|drop| drop.r#type == 5) {
                 if let Some(item) = dorm
                     .furniture_id_list
@@ -646,7 +646,7 @@ pub fn submit(
                     });
                 }
             }
-            crate::backyard::extra::save_dorm(document, &dorm);
+            crate::backyard::dorm_snapshot::save_dorm(document, &dorm);
         }
         if response.exp != 0 || response.intimacy != 0 {
             use prost::Message;

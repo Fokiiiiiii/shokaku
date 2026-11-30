@@ -175,7 +175,7 @@ fn add_plan_rewards(tb: &mut proto::Tbinfo, data: Option<&GameData>, drops: &[pr
         let values = match drop.r#type {
             1 => &mut tb.res.attrs,
             2 => {
-                super::new_packets::add_resource(tb, data, drop.id, drop.number);
+                super::new_map_and_interactions::add_resource(tb, data, drop.id, drop.number);
                 continue;
             }
             _ => continue,
@@ -635,7 +635,8 @@ pub fn change_phase(
         }
         character.permanent = permanent.encode_to_vec();
         let bonus = super::new_rules::triggered(ctx.gamedata, &tb, 5);
-        let drop = super::new_packets::give_rewards(&mut tb, ctx.gamedata, Vec::new(), bonus);
+        let drop =
+            super::new_map_and_interactions::give_rewards(&mut tb, ctx.gamedata, Vec::new(), bonus);
         character.tb = tb.encode_to_vec();
         Ok::<_, ()>((tb.fsm.current_node, drop))
     })?;
@@ -791,7 +792,7 @@ fn configured_node(
             if total == 0 {
                 return Some((0, Vec::new()));
             }
-            let mut roll = super::new_packets::random_below(total);
+            let mut roll = super::new_map_and_interactions::random_below(total);
             choices.iter().find_map(|pair| {
                 let weight = u32_value(&pair[1])?;
                 if roll < weight {
@@ -839,7 +840,7 @@ pub fn trigger_node(
             let (next, is_option) = select_node(
                 tb.fsm.current_node,
                 branch,
-                super::new_packets::random_below,
+                super::new_map_and_interactions::random_below,
             )
             .ok_or(())?;
             if is_option {
@@ -848,17 +849,22 @@ pub fn trigger_node(
             next
         };
         let drop = if tb.fsm.system_no == SYSTEM_ASSESS && !character.assessment_bonus.is_empty() {
-            super::new_packets::give_rewards(
+            super::new_map_and_interactions::give_rewards(
                 &mut tb,
                 ctx.gamedata,
                 Vec::new(),
                 std::mem::take(&mut character.assessment_bonus),
             )
         } else {
-            super::new_packets::take_map_rewards(&mut tb, character, ctx.gamedata, selected)
+            super::new_map_and_interactions::take_map_rewards(
+                &mut tb,
+                character,
+                ctx.gamedata,
+                selected,
+            )
         };
         tb.fsm.current_node = selected;
-        super::new_packets::repair_closed_map(&mut tb);
+        super::new_map_and_interactions::repair_closed_map(&mut tb);
         character.tb = tb.encode_to_vec();
         Ok::<_, ()>((selected, drop))
     })?;
@@ -891,7 +897,7 @@ pub fn clear_node_chain(
         tb.fsm.current_node = 0;
         character.map_pending.clear();
         character.map_bonus_pending.clear();
-        super::new_packets::repair_closed_map(&mut tb);
+        super::new_map_and_interactions::repair_closed_map(&mut tb);
         character.tb = tb.encode_to_vec();
         Ok::<_, ()>(tb.fsm)
     })?;
@@ -909,7 +915,7 @@ mod tests {
     };
     use crate::{
         educate::new_lifecycle as new_educate,
-        educate::new_packets as new_educate_packets,
+        educate::new_map_and_interactions as new_educate_packets,
         login::Region,
         network::router::{Commander, Ctx, FixedClock},
         player::{commander_lookup::AuthenticatedProfile, state::PlayerState},

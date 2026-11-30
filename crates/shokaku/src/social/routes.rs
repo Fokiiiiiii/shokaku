@@ -42,20 +42,20 @@ pub(crate) fn register(router: Router, gm_enabled: bool) -> Router {
         .authed::<crate::social::friend_social::RejectRequest, _>(
             crate::social::friend_social::reject_request,
         )
-        .authed_with_pushes::<crate::social::friend_social_extra::Delete, _>(
+        .authed_with_pushes::<crate::social::friend_directory::Delete, _>(
             move |ctx, commander, request| {
                 if gm_enabled && request.id == crate::gm::friend::ID {
                     Some(Sc50012 { result: 9 }.into())
                 } else {
-                    crate::social::friend_social_extra::delete(ctx, commander, request)
+                    crate::social::friend_directory::delete(ctx, commander, request)
                 }
             },
         )
-        .authed::<crate::social::friend_social_extra::Candidates, _>(
-            crate::social::friend_social_extra::candidates,
+        .authed::<crate::social::friend_directory::Candidates, _>(
+            crate::social::friend_directory::candidates,
         )
-        .authed::<crate::social::friend_social_extra::Blacklist, _>(
-            crate::social::friend_social_extra::blacklist,
+        .authed::<crate::social::friend_directory::Blacklist, _>(
+            crate::social::friend_directory::blacklist,
         )
         .authed_silent_with_pushes::<crate::social::chat::PublicMessage, _>(
             crate::social::chat::public_message,
@@ -77,7 +77,7 @@ pub(crate) fn register(router: Router, gm_enabled: bool) -> Router {
                 crate::social::chat::add_blacklist(ctx, commander, request)
             }
         })
-        .authed::<crate::social::friend_social_extra::BatchProfiles, _>(
+        .authed::<crate::social::friend_directory::BatchProfiles, _>(
             move |ctx, commander, mut request| {
                 let gm = gm_enabled && request.user_id_list.contains(&crate::gm::friend::ID);
                 if gm {
@@ -86,7 +86,7 @@ pub(crate) fn register(router: Router, gm_enabled: bool) -> Router {
                         .retain(|id| *id != crate::gm::friend::ID);
                 }
                 let mut reply =
-                    crate::social::friend_social_extra::batch_profiles(ctx, commander, request)?;
+                    crate::social::friend_directory::batch_profiles(ctx, commander, request)?;
                 if gm {
                     reply
                         .user_list

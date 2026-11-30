@@ -63,8 +63,10 @@ pub(crate) fn register(router: Router) -> Router {
         .authed::<crate::ship::dockyard::UpgradeMaxLevel, _>(
             crate::ship::dockyard::upgrade_max_level,
         )
-        .authed::<ReportShipDiscussion, _>(crate::ship::p17_social::report_ship_discussion)
-        .authed::<ClaimTrophy, _>(crate::ship::p17_social::claim_trophy)
+        .authed::<ReportShipDiscussion, _>(
+            crate::ship::discussion_reports_and_trophies::report_ship_discussion,
+        )
+        .authed::<ClaimTrophy, _>(crate::ship::discussion_reports_and_trophies::claim_trophy)
         .authed::<crate::ship::social::DisplayMedals, _>(crate::ship::social::display_medals)
         .authed::<crate::ship::social::RequestEquipCodes, _>(
             crate::ship::social::request_equip_codes,

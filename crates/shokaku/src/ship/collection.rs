@@ -390,7 +390,7 @@ pub fn collection_award(
                         .backyard
                         .as_ref()
                         .map_or_else(Default::default, |backyard| backyard.ship_intimacy.clone());
-                    doc.backyard = Some(crate::backyard::ops::BackyardState {
+                    doc.backyard = Some(crate::backyard::dorm_state::BackyardState {
                         snapshot: dorm.encode_to_vec(),
                         ship_intimacy,
                     });

@@ -1,3 +1,7 @@
+#[cfg(test)]
+use super::normal::purchase;
+use super::shop_config::sequence;
+
 use crate::{
     inventory::ledger::{Cost, DropKind, Inventory},
     network::router::{Commander, Ctx, Reply},
@@ -20,24 +24,6 @@ impl MonthShopState {
     }
 }
 
-const MEDAL_SHOP_REFRESH_TIME: u32 = 0;
-
-pub struct MedalShop;
-impl Packet for MedalShop {
-    const REQUEST: u16 = 16106;
-    const RESPONSE: u16 = 16107;
-    type Request = proto::Cs16106;
-    type Response = proto::Sc16107;
-}
-
-pub struct Purchase;
-impl Packet for Purchase {
-    const REQUEST: u16 = 16001;
-    const RESPONSE: u16 = 16002;
-    type Request = proto::Cs16001;
-    type Response = proto::Sc16002;
-}
-
 pub struct ActivityPurchase;
 impl Packet for ActivityPurchase {
     const REQUEST: u16 = 16201;
@@ -45,46 +31,6 @@ impl Packet for ActivityPurchase {
     type Request = proto::Cs16201;
     type Response = proto::Sc16202;
 }
-
-pub fn medal_shop(
-    ctx: &Ctx<'_>,
-    _commander: Commander,
-    req: proto::Cs16106,
-) -> Option<proto::Sc16107> {
-    if req.r#type != 0 {
-        return None;
-    }
-    let data = ctx.gamedata?;
-    medal_shop_response(req, data.medal_goods().map(|(id, _)| *id))
-}
-
-fn medal_shop_response(
-    req: proto::Cs16106,
-    ids: impl Iterator<Item = u32>,
-) -> Option<proto::Sc16107> {
-    if req.r#type != 0 {
-        return None;
-    }
-    let good_list = ids
-        .enumerate()
-        .map(|(index, id)| proto::GoodsInfo {
-            id,
-            count: 0,
-            index: index as u32 + 1,
-        })
-        .collect::<Vec<_>>();
-    if good_list.is_empty() || good_list.iter().any(|good| good.id == 0) {
-        return None;
-    }
-    Some(proto::Sc16107 {
-        result: 0,
-        item_flash_time: MEDAL_SHOP_REFRESH_TIME,
-        good_list,
-    })
-}
-
-pub use super::normal::purchase;
-
 fn number(row: &serde_json::Value, field: &str) -> u32 {
     row.get(field)
         .and_then(serde_json::Value::as_u64)
@@ -105,14 +51,6 @@ fn with_ship_updates(
         );
     }
     reply
-}
-
-pub(crate) fn sequence(value: &serde_json::Value) -> Vec<&serde_json::Value> {
-    match value {
-        serde_json::Value::Array(values) => values.iter().collect(),
-        serde_json::Value::Object(values) => values.values().collect(),
-        _ => Vec::new(),
-    }
 }
 
 pub fn activity_purchase(
@@ -342,30 +280,6 @@ mod tests {
     static CLOCK: crate::network::router::FixedClock = crate::network::router::FixedClock(0);
 
     #[test]
-    fn medal_shop_returns_configured_goods_in_order_with_zero_purchase_counts() {
-        assert_eq!(
-            medal_shop_response(proto::Cs16106 { r#type: 0 }, [4, 9].into_iter()),
-            Some(proto::Sc16107 {
-                result: 0,
-                item_flash_time: MEDAL_SHOP_REFRESH_TIME,
-                good_list: vec![
-                    proto::GoodsInfo {
-                        id: 4,
-                        count: 0,
-                        index: 1,
-                    },
-                    proto::GoodsInfo {
-                        id: 9,
-                        count: 0,
-                        index: 2,
-                    },
-                ],
-            })
-        );
-        assert!(medal_shop_response(proto::Cs16106 { r#type: 1 }, [4].into_iter()).is_none());
-    }
-
-    #[test]
     fn activity_ship_purchase_sends_shipinfo_push() {
         use prost::Message;
         let ship = proto::Shipinfo {
@@ -535,121 +449,6 @@ mod tests {
                 .pay_count,
             2
         );
-        drop(state);
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn regular_shop_expands_food_storage_and_grants_weekly_pack_once() {
-        use crate::login::{Region, snapshot::Snapshot};
-        use crate::player::{
-            commander_lookup::AuthenticatedProfile, gamedata::GameData, state::PlayerState,
-        };
-        use prost::Message;
-        let (Some(snapshot_path), Some(data_path)) = (
-            std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE"),
-            std::env::var_os("SHOKAKU_TEST_GAMEDATA"),
-        ) else {
-            return;
-        };
-        let snapshot = Snapshot::load(snapshot_path, Region::Jp, 190001).unwrap();
-        let data = GameData::load(std::path::PathBuf::from(data_path)).unwrap();
-        let root = std::env::temp_dir().join(format!("normal-shop-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
-        let path = root.join("state.json");
-        let profile = AuthenticatedProfile {
-            account_id: 190001,
-            commander_id: 190001,
-            level: 10,
-        };
-        let open =
-            || PlayerState::load(&path, Region::Jp, profile, snapshot.owned_ship_ids()).unwrap();
-        std::fs::write(&path, r#"{"region":"JP","account_id":190001,"commander_id":190001,"exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]},"guild_membership":"not_joined"}"#).unwrap();
-        let state = open();
-        let commander = Commander(190001);
-        let inventory = Inventory::from_login(
-            snapshot.payload(11003).unwrap(),
-            snapshot.payload(15001).unwrap(),
-        )
-        .unwrap();
-        let before = proto::Sc19001::decode(snapshot.payload(19001).unwrap()).unwrap();
-        let starting_ledger = inventory
-            .grant(
-                &Default::default(),
-                &[Drop {
-                    kind: DropKind::Resource,
-                    id: 14,
-                    count: 1_000,
-                }],
-            )
-            .unwrap();
-        assert!(
-            state
-                .write(Some(commander.0), |doc| {
-                    doc.backyard = Some(crate::backyard::ops::BackyardState {
-                        snapshot: proto::Sc19001 {
-                            lv: 3,
-                            floor_num: 1,
-                            food_max_increase: 0,
-                            food_max_increase_count: 0,
-                            ..before.clone()
-                        }
-                        .encode_to_vec(),
-                        ..Default::default()
-                    });
-                    doc.gm.get_or_insert_with(Default::default).commander_level = Some(10);
-                    doc.inventory = Some(starting_ledger.clone());
-                    Ok::<_, ()>(())
-                })
-                .unwrap()
-                .is_ok()
-        );
-        let clock = crate::network::router::FixedClock(1_795_824_000);
-        let ctx = Ctx {
-            player_state: Some(&state),
-            grant: None,
-            snapshot: Some(&snapshot),
-            gamedata: Some(&data),
-            clock: &clock,
-        };
-        let buy = |id| {
-            purchase(&ctx, commander, proto::Cs16001 { id, number: 1 })
-                .unwrap()
-                .response
-        };
-        assert_eq!(buy(5).result, 0);
-        assert_eq!(buy(19).result, 0);
-        assert_ne!(buy(19).result, 0);
-        let pack = buy(60000);
-        assert_eq!(pack.result, 0);
-        assert!(
-            pack.drop_list
-                .iter()
-                .any(|drop| drop.r#type == 1 && drop.id == 2 && drop.number == 4000)
-        );
-        assert_ne!(buy(60000).result, 0);
-        drop(state);
-        let state = open();
-        state
-            .read(Some(commander.0), |doc| {
-                let saved =
-                    proto::Sc19001::decode(doc.backyard.as_ref().unwrap().snapshot.as_slice())
-                        .unwrap();
-                assert_eq!(saved.floor_num, 2);
-                assert_eq!(saved.food_max_increase, 2_000);
-                assert_eq!(saved.food_max_increase_count, 1);
-                let old = inventory.effective(&starting_ledger);
-                let new = inventory.effective(doc.inventory.as_ref().unwrap());
-                assert_eq!(
-                    old.balance(DropKind::Resource, 14) - new.balance(DropKind::Resource, 14),
-                    600
-                );
-                assert_eq!(
-                    new.balance(DropKind::Resource, 2) - old.balance(DropKind::Resource, 2),
-                    4_000
-                );
-            })
-            .unwrap();
         drop(state);
         std::fs::remove_dir_all(root).unwrap();
     }

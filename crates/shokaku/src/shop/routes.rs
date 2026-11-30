@@ -17,14 +17,16 @@ pub(crate) fn register(router: Router) -> Router {
             crate::shop::charge::refund_charge,
         )
         .authed::<crate::shop::arena::MilitaryShop, _>(crate::shop::arena::route)
-        .authed::<crate::shop::misc::MedalShop, _>(crate::shop::protocols::medal_shop_response)
+        .authed::<crate::shop::medal_catalog::MedalShop, _>(
+            crate::shop::protocols::medal_shop_response,
+        )
         .authed_with_pushes::<crate::shop::protocols::MedalPurchase, _>(
             crate::shop::protocols::medal_purchase,
         )
         .authed::<crate::shop::arena_refresh::Refresh, _>(crate::shop::arena_refresh::route)
-        .authed_with_pushes::<crate::shop::misc::Purchase, _>(crate::shop::misc::purchase)
-        .authed_with_pushes::<crate::shop::misc::ActivityPurchase, _>(
-            crate::shop::misc::activity_purchase,
+        .authed_with_pushes::<crate::shop::normal::Purchase, _>(crate::shop::normal::purchase)
+        .authed_with_pushes::<crate::shop::month_shop::ActivityPurchase, _>(
+            crate::shop::month_shop::activity_purchase,
         )
         .authed::<crate::shop::refund_info::RefundInfo, _>(crate::shop::refund_info::route)
 }

@@ -583,7 +583,12 @@ fn grant_choice(
     drop: &mut proto::Tbdrops,
 ) -> Result<(), ()> {
     if EXHAUSTED_CHOICES.contains(&id) {
-        let reward = super::new_packets::give_rewards(tb, data, Vec::new(), vec![(2, 301, 200)]);
+        let reward = super::new_map_and_interactions::give_rewards(
+            tb,
+            data,
+            Vec::new(),
+            vec![(2, 301, 200)],
+        );
         drop.benefit_drop.extend(reward.benefit_drop);
         return Ok(());
     }
@@ -595,7 +600,7 @@ fn grant_choice(
         number: 1,
     });
     if let Some(pool) = data.and_then(|data| {
-        super::new_packets::buff_effects(data, id)
+        super::new_map_and_interactions::buff_effects(data, id)
             .filter(|row| super::new_rules::field(row, "trigger") == Some(13))
             .filter(|row| super::new_rules::matches(data, tb, &row["condition"]))
             .flat_map(|row| row["effect"].as_array().into_iter().flatten())

@@ -347,7 +347,7 @@ pub fn execute_plans(ctx: &Ctx<'_>, commander: Commander, request: Cs27002) -> O
             }
         }
         child.spec_events.extend(planned_specials);
-        super::packets::refresh_shop_stock(&mut child, &next);
+        super::child_shop::refresh_shop_stock(&mut child, &next);
         child.cur_time = next;
         child.site_number = site_number(&child.cur_time);
         child.plans.clear();
