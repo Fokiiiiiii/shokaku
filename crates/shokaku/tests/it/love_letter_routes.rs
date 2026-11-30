@@ -11,6 +11,89 @@ use shokaku::{
 };
 
 #[test]
+fn login_restores_love_letter_groups_when_item_count_is_unchanged() {
+    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
+        return;
+    };
+    let source = std::fs::read(path).unwrap();
+    let mut input = source.as_slice();
+    let mut output = Vec::new();
+    while let Some(mut frame) = read_frame(&mut input).unwrap() {
+        if frame.packet_id == 15001 {
+            let mut bag = Sc15001::decode(frame.payload.as_slice()).unwrap();
+            bag.item_list.retain(|row| row.id != 44001);
+            bag.item_misc_list.retain(|row| row.id != 44001);
+            bag.item_list.push(Iteminfo {
+                id: 44001,
+                count: 1,
+            });
+            bag.item_misc_list.push(Itemmisc {
+                id: 44001,
+                data: 10103,
+            });
+            frame.payload = bag.encode_to_vec();
+        }
+        output.extend(encode_frame(frame.packet_id, frame.packet_index, &frame.payload).unwrap());
+    }
+    let dir = crate::support::temp_dir();
+    let path = dir.join("letters.frames");
+    let state_path = dir.join("letters.json");
+    std::fs::write(&path, output).unwrap();
+    let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
+    let profile = snapshot.authenticated_profile(190001).unwrap();
+    std::fs::write(
+        &state_path,
+        serde_json::json!({
+            "region": "JP",
+            "account_id": 190001,
+            "commander_id": profile.commander_id,
+            "exercise": {
+                "score": 0, "rank": 0, "fight_count": 5, "fight_count_reset_time": 0,
+                "flash_target_count": 3, "vanguard_ship_id_list": [], "main_ship_id_list": [], "target_list": []
+            },
+            "guild_membership": "not_joined",
+            "inventory": {},
+            "mailbox": {
+                "inbox": {}, "archive": {},
+                "used_letter_groups": {"44001": {"10103": 1}},
+                "received_letter_groups": {"44001": {"10104": 1}}
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (_server, _, mut client) = common::launch(&path, &state_path, None);
+    common::login(&mut client);
+    common::send(&mut client, 11001, 3, &[8, 1]);
+    let mut bag = None;
+    for _ in 0..64 {
+        let frame = read_frame(&mut client).unwrap().unwrap();
+        match frame.packet_id {
+            15001 => bag = Some(Sc15001::decode(frame.payload.as_slice()).unwrap()),
+            11002 => break,
+            _ => {}
+        }
+    }
+    let bag = bag.unwrap();
+    assert_eq!(
+        bag.item_list
+            .iter()
+            .find(|row| row.id == 44001)
+            .unwrap()
+            .count,
+        1
+    );
+    assert_eq!(
+        bag.item_misc_list
+            .iter()
+            .filter(|row| row.id == 44001)
+            .map(|row| row.data)
+            .collect::<Vec<_>>(),
+        [10104]
+    );
+}
+
+#[test]
 fn social_screen_data_routes_require_auth_and_return_empty_lists() {
     let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
         eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");

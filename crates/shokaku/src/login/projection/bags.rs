@@ -43,12 +43,12 @@ impl Projection<'_> {
         }
         if let Some(inv) = inventory {
             payload = inventory::project_items(&payload, inv)?;
-            if let Some(mailbox) = &doc.mailbox
-                && (!mailbox.used_letter_groups.is_empty()
-                    || !mailbox.received_letter_groups.is_empty())
-            {
-                payload = crate::mail::love_letter_repair::project_bag(&payload, mailbox)?;
-            }
+        }
+        if let Some(mailbox) = &doc.mailbox
+            && (!mailbox.used_letter_groups.is_empty()
+                || !mailbox.received_letter_groups.is_empty())
+        {
+            payload = crate::mail::love_letter_repair::project_bag(&payload, mailbox)?;
         }
         Some(payload)
     }
