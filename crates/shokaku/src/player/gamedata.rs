@@ -883,6 +883,10 @@ impl GameData {
             activity_task_permanent,
             activity_re,
             activity_re_timer,
+            island: crate::island::config::IslandConfig::from_catalog(
+                &source,
+                &activity_templates,
+            )?,
             activity_templates,
             party_invitations,
             shops,
@@ -918,7 +922,6 @@ impl GameData {
                 })
                 .collect(),
             world_auto_statistics: source.values("world_auto_statistics")?,
-            island: crate::island::config::IslandConfig::from_catalog(&source)?,
         })
     }
 

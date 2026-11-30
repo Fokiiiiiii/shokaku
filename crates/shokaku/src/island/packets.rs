@@ -162,9 +162,9 @@ pub fn season_or_order_sync(
     commander: Commander,
     request: Cs21024,
 ) -> Option<Sc21025> {
-    let result = transact(ctx, commander, |snapshot, config, now, region, _| {
-        let private = snapshot.island.private_data.as_mut()?;
+    let result = transact(ctx, commander, |snapshot, config, now, region, doc| {
         if request.r#type == 0 {
+            let private = snapshot.island.private_data.as_mut()?;
             let current = config.number("season_now").unwrap_or(private.season.id);
             let ended = config
                 .seasons
@@ -181,7 +181,13 @@ pub fn season_or_order_sync(
             let review = reset_season(private, config, current);
             return Some((Some(review), None));
         }
-        Some((None, Some(private.order_system.clone())))
+        super::order_submit::refresh_period(snapshot, doc, now);
+        super::order_submit::refresh(snapshot, config, now);
+        super::order_ops::refresh_firm(snapshot, config, now, region);
+        Some((
+            None,
+            Some(snapshot.island.private_data.as_ref()?.order_system.clone()),
+        ))
     })?;
     Some(match result {
         Ok((season_review, order_sys)) => Sc21025 {

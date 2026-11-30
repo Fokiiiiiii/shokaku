@@ -286,7 +286,7 @@ fn claim(s: &mut Sc21201, c: &IslandConfig, lv: u32) -> Option<Vec<Dropinfo>> {
 }
 
 pub fn favor(ctx: &Ctx<'_>, commander: Commander, req: Cs21412) -> Option<Sc21413> {
-    let result = transaction(ctx, commander, |s, c, _| claim(s, c, req.lv))?;
+    let result = super::order_submit::transaction(ctx, commander, |s, c, _| claim(s, c, req.lv))?;
     Some(match result {
         Ok(drop_list) => Sc21413 {
             result: 0,
@@ -388,8 +388,64 @@ fn submit(
     Some((drops, next_slot))
 }
 
+pub(crate) fn refresh_firm(s: &mut Sc21201, c: &IslandConfig, now: u32, region: &str) {
+    let Some(private) = s.island.private_data.as_mut() else {
+        return;
+    };
+    let orders = &mut private.order_system;
+    let anchor = super::shop::anchor(region);
+    let window = |id| c.firm_order_activities.get(&id)?.window(now, anchor);
+    let finished = |row: &super::config::FirmOrder| {
+        orders
+            .act_group
+            .iter()
+            .any(|group| group.act_id == row.activity_id && group.groups.contains(&row.group_id))
+    };
+    orders.slot_list.retain(|slot| {
+        slot.r#type != 4
+            || c.firm_orders.get(&slot.id).is_none_or(|row| {
+                row.r#type != 3
+                    || (!finished(row)
+                        && (!c.firm_order_activities.contains_key(&row.activity_id)
+                            || window(row.activity_id).is_some()))
+            })
+    });
+    for (&id, row) in &c.firm_orders {
+        if row.r#type != 3 || row.is_head != 1 || finished(row) {
+            continue;
+        }
+        if window(row.activity_id).is_none() {
+            continue;
+        }
+        if orders.slot_list.iter().any(|slot| {
+            slot.id == id
+                || (slot.r#type == 4
+                    && c.firm_orders.get(&slot.id).is_some_and(|current| {
+                        current.activity_id == row.activity_id && current.group_id == row.group_id
+                    }))
+        }) {
+            continue;
+        }
+        orders.slot_list.push(PbIslandOrderSlot {
+            id,
+            r#type: 4,
+            dialog_id: id,
+            start_time: now,
+            submit_time: now,
+            cost: row
+                .request
+                .iter()
+                .map(|&[id, num]| PbIslandItem { id, num })
+                .collect(),
+            ..Default::default()
+        });
+    }
+}
+
 pub fn firm(ctx: &Ctx<'_>, commander: Commander, req: Cs21414) -> Option<Reply<Sc21415>> {
-    let result = transaction(ctx, commander, |s, c, now| submit(s, c, now, req.order_id))?;
+    let result = super::order_submit::transaction(ctx, commander, |s, c, now| {
+        submit(s, c, now, req.order_id)
+    })?;
     Some(match result {
         Ok((drop_list, next)) => {
             let reply = Reply::from(Sc21415 {
@@ -418,6 +474,54 @@ pub fn firm(ctx: &Ctx<'_>, commander: Commander, req: Cs21414) -> Option<Reply<S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn firm_order_sync_starts_active_groups_and_preserves_progress() {
+        let Some(path) = std::env::var_os("SHOKAKU_TEST_GAMEDATA") else {
+            return;
+        };
+        let data = crate::player::gamedata::GameData::load(std::path::Path::new(&path)).unwrap();
+        let c = &data.island;
+        let mut s = super::super::snapshot::initial(1, Some(&data));
+        let now = 1_795_888_800;
+        refresh_firm(&mut s, c, now, "JP");
+        let private = s.island.private_data.as_mut().unwrap();
+        let slots = &private.order_system.slot_list;
+        assert_eq!(slots.iter().map(|row| row.id).collect::<Vec<_>>(), [100061]);
+        assert_eq!((slots[0].r#type, slots[0].submit_time), (4, now));
+        assert_eq!(slots[0].cost, [PbIslandItem { id: 4043, num: 4 }]);
+        private.item_list.extend(
+            c.firm_orders[&100061]
+                .request
+                .iter()
+                .map(|&[id, num]| PbIslandItem { id, num }),
+        );
+        let (_, next) = submit(&mut s, c, now, 100061).unwrap();
+        assert_eq!(next.unwrap().id, 100062);
+        refresh_firm(&mut s, c, now + 1, "JP");
+        let orders = &mut s.island.private_data.as_mut().unwrap().order_system;
+        assert_eq!(
+            orders
+                .slot_list
+                .iter()
+                .map(|row| row.id)
+                .collect::<Vec<_>>(),
+            [100062]
+        );
+        orders.act_group.push(PbFinishActGroup {
+            act_id: 990028,
+            groups: vec![990028],
+        });
+        refresh_firm(&mut s, c, now + 2, "JP");
+        assert!(
+            s.island
+                .private_data
+                .unwrap()
+                .order_system
+                .slot_list
+                .is_empty()
+        );
+    }
 
     #[test]
     fn island_order_operations_complete_and_persist_in_snapshot() {
