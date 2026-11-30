@@ -38,6 +38,20 @@ fn summon_cost(data: Option<&crate::player::gamedata::GameData>, key: &str, fall
         .unwrap_or(fallback)
 }
 
+pub(super) fn oil_cost(ctx: &crate::network::router::Ctx<'_>, previous: u32) -> u32 {
+    let index = previous as usize;
+    ctx.gamedata
+        .and_then(|data| data.gameset("joint_boss_oil_consume"))
+        .and_then(|row| row.description.as_ref())
+        .and_then(|row| row.as_array())
+        .and_then(|rows| rows.get(index).or_else(|| rows.last()))
+        .and_then(|value| value.as_u64())
+        .map_or_else(
+            || AUTO_BATTLE_OIL_COSTS[index.min(AUTO_BATTLE_OIL_COSTS.len() - 1)],
+            |cost| cost as u32,
+        )
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AutoBattleRecord {

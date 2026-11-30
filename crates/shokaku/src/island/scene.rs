@@ -87,6 +87,7 @@ pub fn enter_map(ctx: &Ctx<'_>, commander: Commander, req: Cs21213) -> Option<Sc
                     &wild,
                     &data.island,
                     now,
+                    &doc.region,
                     req.map_id,
                     &mut reply,
                 );
@@ -96,16 +97,21 @@ pub fn enter_map(ctx: &Ctx<'_>, commander: Commander, req: Cs21213) -> Option<Sc
         .ok()
 }
 
-pub fn heartbeat(ctx: &Ctx<'_>, commander: Commander, req: Option<Cs21215>) {
-    if let Some(state) = ctx.player_state
-        && req.is_some_and(|r| {
-            state.read(Some(commander.0), |doc| {
-                super::presence::matches_island(doc, r.island_id)
-            }) == Some(true)
-        })
-    {
-        state.refresh_island_heartbeat(commander.0, ctx.clock.unix_seconds());
+pub fn heartbeat(
+    ctx: &Ctx<'_>,
+    commander: Commander,
+    req: Cs21215,
+) -> Option<crate::network::router::Reply<Sc21210>> {
+    let state = ctx.player_state?;
+    if !state.read(Some(commander.0), |doc| {
+        super::presence::matches_island(doc, req.island_id)
+    })? {
+        return None;
     }
+    state.refresh_island_heartbeat(commander.0, ctx.clock.unix_seconds());
+    let update =
+        (req.island_id == commander.0).then(|| super::trade::price_rollover(ctx, commander))??;
+    Some(crate::network::router::Reply::from(Sc21210::default()).with_push(21242, &update))
 }
 
 pub fn record(ctx: &Ctx<'_>, commander: Commander, req: Option<Cs21229>) {

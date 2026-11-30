@@ -657,6 +657,13 @@ fn tcp_world_boss_read_rank_and_support_routes() {
             .self_boss
             .is_none()
     );
+    common::send(&mut auth, 34509, 79, &Cs34509 { r#type: 3 }.encode_to_vec());
+    let response = read_frame(&mut auth).unwrap().unwrap();
+    assert_eq!(
+        Sc34510::decode(response.payload.as_slice()).unwrap().result,
+        1
+    );
+
     common::send(
         &mut auth,
         34521,
@@ -700,13 +707,20 @@ fn tcp_world_boss_read_rank_and_support_routes() {
         0
     );
 
-    common::send(&mut auth, 34509, 84, &Cs34509 { r#type: 3 }.encode_to_vec());
-    let response = read_frame(&mut auth).unwrap().unwrap();
-    assert_eq!((response.packet_id, response.packet_index), (34510, 84));
-    assert_eq!(
-        Sc34510::decode(response.payload.as_slice()).unwrap().result,
-        0
-    );
+    for (index, expected) in [(84, 0), (86, 1)] {
+        common::send(
+            &mut auth,
+            34509,
+            index,
+            &Cs34509 { r#type: 3 }.encode_to_vec(),
+        );
+        let response = read_frame(&mut auth).unwrap().unwrap();
+        assert_eq!((response.packet_id, response.packet_index), (34510, index));
+        assert_eq!(
+            Sc34510::decode(response.payload.as_slice()).unwrap().result,
+            expected
+        );
+    }
 
     let document: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();

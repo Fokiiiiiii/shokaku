@@ -88,6 +88,42 @@ fn transaction<T>(
     })
 }
 
+pub(super) fn price_rollover(ctx: &Ctx<'_>, commander: Commander) -> Option<Sc21242> {
+    let needs_refresh = |snapshot: &Sc21201, now, region: &str| {
+        let prices = &snapshot.island.public_data.treasure.price_list;
+        !prices.is_empty()
+            && prices
+                .iter()
+                .all(|price| price.timestamp < day_end(now, region))
+    };
+    if !ctx.player_state?.read(Some(commander.0), |doc| {
+        doc.island
+            .as_ref()
+            .and_then(|saved| Sc21201::decode(saved.snapshot.as_slice()).ok())
+            .is_some_and(|snapshot| needs_refresh(&snapshot, ctx.clock.unix_seconds(), &doc.region))
+    })? {
+        return None;
+    }
+    transaction(ctx, commander, |snapshot, now, region| {
+        if !needs_refresh(snapshot, now, region) {
+            return None;
+        }
+        refresh(snapshot, now, region);
+        let today_price = snapshot
+            .island
+            .public_data
+            .treasure
+            .price_list
+            .last()?
+            .clone();
+        Some(Sc21242 {
+            island_id: commander.0,
+            today_price,
+        })
+    })?
+    .ok()
+}
+
 fn exchange(snapshot: &mut Sc21201, req: &Cs21240) -> Option<Dropinfo> {
     if req.island_id != snapshot.island.public_data.id || req.num == 0 {
         return None;

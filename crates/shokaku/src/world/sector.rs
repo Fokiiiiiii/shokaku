@@ -12,6 +12,12 @@ pub struct Sector {
     pub template: u32,
     pub enemies: BTreeMap<u32, (u32, u32)>,
     pub events: BTreeMap<u32, (u32, u32)>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub event_steps: BTreeMap<u32, usize>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub boxes: BTreeMap<u32, (u32, u32)>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub box_claimed: bool,
     pub secured: bool,
     #[serde(default)]
     pub award: u32,
@@ -27,24 +33,35 @@ pub struct Salvage {
 }
 
 pub(crate) fn prepare(world: &mut WorldProgress, data: &GameData) {
-    if world.map_id == 0 || world.map_template < 1_000_000 || world.has_scripted_battle() {
+    if world.map_id == 0 || world.has_scripted_battle() {
+        return;
+    }
+    let random = data.world_config("world_chapter_random", world.map_id);
+    let treasure = random.is_some_and(|row| row["entrance_ui"].as_u64() == Some(3));
+    if world.map_template < 1_000_000 && !treasure {
         return;
     }
     let template = world.template();
+    let port = random.is_some_and(|row| row["entrance_ui"].as_u64() == Some(1));
+    let box_id = random
+        .and_then(|row| row["hazard_level"].as_u64())
+        .unwrap_or(1)
+        .clamp(1, 6) as u32;
     if world
         .sectors
         .get(&world.map_id)
         .is_some_and(|sector| sector.template == template)
     {
+        if !port {
+            place_box(world, data, box_id);
+        }
         place_task_events(world, data);
         return;
     }
-    let random = data.world_config("world_chapter_random", world.map_id);
-    let port = random.is_some_and(|row| row["entrance_ui"].as_u64() == Some(1));
     let grid = world.grid(Some(data));
     let mut cells: Vec<_> = grid
-        .keys()
-        .copied()
+        .iter()
+        .filter_map(|(&cell, &passable)| passable.then_some(cell))
         .filter(|cell| {
             *cell != (world.row, world.column)
                 && !world.fleet_positions.values().any(|pos| pos == cell)
@@ -56,7 +73,7 @@ pub(crate) fn prepare(world: &mut WorldProgress, data: &GameData) {
         template,
         ..Sector::default()
     };
-    if !port {
+    if !port && !treasure {
         let tier = data
             .world_config("world_chapter_template", template)
             .and_then(|row| row["difficulty"].as_u64())
@@ -76,7 +93,72 @@ pub(crate) fn prepare(world: &mut WorldProgress, data: &GameData) {
         }
     }
     world.sectors.insert(world.map_id, sector);
+    if !port {
+        place_box(world, data, box_id);
+    }
     place_task_events(world, data);
+}
+
+fn place_box(world: &mut WorldProgress, data: &GameData, id: u32) {
+    let Some(sector) = world.sectors.get(&world.map_id) else {
+        return;
+    };
+    if sector.box_claimed
+        || !sector.boxes.is_empty()
+        || data.world_config("box_data_template", id).is_none()
+    {
+        return;
+    }
+    let position = world
+        .grid(Some(data))
+        .into_iter()
+        .filter_map(|(cell, passable)| passable.then_some(cell))
+        .filter(|cell| {
+            *cell != (world.row, world.column)
+                && !world.fleet_positions.values().any(|pos| pos == cell)
+                && !sector
+                    .enemies
+                    .values()
+                    .chain(sector.events.values())
+                    .any(|pos| pos == cell)
+        })
+        .min_by_key(|&(row, col)| {
+            (
+                row.abs_diff(world.row) + col.abs_diff(world.column),
+                row,
+                col,
+            )
+        });
+    if let (Some(cell), Some(sector)) = (position, world.sectors.get_mut(&world.map_id)) {
+        sector.boxes.insert(id, cell);
+    }
+}
+
+fn box_drop_pool(data: &GameData, id: u32, difficulty: u64) -> Option<u32> {
+    let mut effect = data.world_config("box_data_template", id)?["effect_id"].as_u64()? as u32;
+    for _ in 0..16 {
+        let row = data.world_config("world_effect_data", effect)?;
+        let params = row["effect_paramater"].as_array()?;
+        match row["effect_type"].as_u64()? {
+            7 => return Some(params.first()?.as_u64()? as u32),
+            35 => {
+                effect = params
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .find_map(|pair| {
+                        let condition = pair[0].as_array()?;
+                        let range = condition.get(1)?.as_u64()?..=condition.get(2)?.as_u64()?;
+                        (condition.first()?.as_str()? == "difficulty"
+                            && range.contains(&difficulty))
+                        .then_some(pair[1].as_u64()? as u32)
+                    })
+                    .or_else(|| params.last()?.as_u64().map(|id| id as u32))?;
+            }
+            _ => return None,
+        }
+    }
+    None
 }
 
 fn place_task_events(world: &mut WorldProgress, data: &GameData) {
@@ -146,6 +228,7 @@ fn place_task_events(world: &mut WorldProgress, data: &GameData) {
                         .enemies
                         .values()
                         .chain(sector.events.values())
+                        .chain(sector.boxes.values())
                         .any(|at| at == *cell)
                     && !world.fleet_positions.values().any(|at| at == *cell)
             })
@@ -173,6 +256,15 @@ pub(crate) fn attachments(
             ..Default::default()
         });
     }
+    for (&id, &cell) in &sector.boxes {
+        cells.entry(cell).or_default().push(proto::Worlditeminfo {
+            item_type: 2,
+            item_id: Some(id),
+            item_flag: Some(0),
+            item_data: Some(0),
+            ..Default::default()
+        });
+    }
     for (&id, &cell) in &sector.events {
         let Some(row) = data.and_then(|data| data.world_config("world_event_data", id)) else {
             continue;
@@ -181,6 +273,7 @@ pub(crate) fn attachments(
             .as_array()
             .into_iter()
             .flatten()
+            .skip(sector.event_steps.get(&id).copied().unwrap_or_default())
             .filter_map(|id| id.as_u64().map(|id| id as u32))
             .collect();
         cells.entry(cell).or_default().push(proto::Worlditeminfo {
@@ -194,22 +287,30 @@ pub(crate) fn attachments(
     }
 }
 
-pub(crate) fn battle(world: &WorldProgress, enemy: u32, ships: &[u32]) -> Option<(u32, u32)> {
+pub(crate) fn battle(
+    world: &WorldProgress,
+    enemy: u32,
+    ships: &[u32],
+    submarines: &std::collections::BTreeSet<u32>,
+) -> Option<(u32, u32)> {
     let cell = *world.sectors.get(&world.map_id)?.enemies.get(&enemy)?;
     let fleet = world.active_fleet.max(1);
     let members = world.world_fleets.get(&fleet).unwrap_or(&world.ship_ids);
-    (!ships.is_empty()
+    (ships.iter().any(|id| members.contains(id))
         && world.fleet_position(fleet) == cell
-        && ships.iter().all(|id| members.contains(id)))
+        && ships
+            .iter()
+            .all(|id| members.contains(id) || submarines.contains(id)))
     .then_some(cell)
 }
 
 pub(crate) fn finish(
     world: &mut WorldProgress,
     request: &proto::Cs40003,
+    submarines: &std::collections::BTreeSet<u32>,
 ) -> Option<proto::Sc40004> {
     let ships: Vec<_> = request.statistics.iter().map(|stat| stat.ship_id).collect();
-    battle(world, request.data, &ships)?;
+    battle(world, request.data, &ships, submarines)?;
     for stat in &request.statistics {
         if stat.hp_rest == 0 {
             world.broken_ships.insert(stat.ship_id);
@@ -272,6 +373,51 @@ pub(crate) fn operation(
         return None;
     }
     match request.act {
+        2 => {
+            let cell = world.fleet_position(group);
+            let sector = world.sectors.get_mut(&world.map_id)?;
+            let id = sector
+                .boxes
+                .iter()
+                .find_map(|(&id, &pos)| (pos == cell).then_some(id))?;
+            let difficulty = data
+                .world_config("world_chapter_template", sector.template)
+                .and_then(|row| row["difficulty"].as_u64())
+                .unwrap_or(1);
+            let mut rewards = box_drop_pool(data, id, difficulty)
+                .map(|pool| data.virtual_drop_pool(pool))
+                .unwrap_or_default();
+            rewards.retain(|item| item.r#type == 12 && item.number > 0);
+            if rewards.is_empty() {
+                rewards.push(proto::Dropinfo {
+                    r#type: 12,
+                    id: 100,
+                    number: 20,
+                });
+            }
+            sector.boxes.remove(&id);
+            sector.box_claimed = true;
+            for drop in &rewards {
+                let count = world.world_items.entry(drop.id).or_default();
+                *count = count.saturating_add(drop.number);
+            }
+            response.drop_list = rewards;
+            let pos = proto::Chaptercellpos {
+                row: cell.0,
+                column: cell.1,
+            };
+            response.pos_list.push(
+                world
+                    .map_with_data(Some(data))
+                    .pos_list
+                    .into_iter()
+                    .find(|entry| entry.pos == pos)
+                    .unwrap_or_else(|| proto::Worldposinfo {
+                        pos,
+                        item_list: Vec::new(),
+                    }),
+            );
+        }
         10 => {
             let pos = request.pos_list.first()?;
             let cell = (pos.row, pos.column);
@@ -285,14 +431,11 @@ pub(crate) fn operation(
                 .find_map(|(&id, &at)| (at == cell).then_some(id))?;
             let row = data.world_config("world_event_data", id)?;
             let effects = row["effect"].as_array()?;
-            let effect = request
-                .act_arg_1
-                .filter(|id| {
-                    effects
-                        .iter()
-                        .any(|entry| entry.as_u64() == Some(u64::from(*id)))
-                })
-                .or_else(|| effects.first()?.as_u64().map(|id| id as u32))?;
+            let step = sector.event_steps.get(&id).copied().unwrap_or_default();
+            let effect = effects.get(step)?.as_u64()? as u32;
+            if request.act_arg_1.is_some_and(|id| id != effect) {
+                return None;
+            }
             let kind = data.world_config("world_effect_data", effect)?["effect_type"].as_u64()?;
             match (id, kind) {
                 (106, 49) => {
@@ -324,7 +467,13 @@ pub(crate) fn operation(
                 }
                 _ => {}
             }
-            world.sectors.get_mut(&world.map_id)?.events.remove(&id);
+            let sector = world.sectors.get_mut(&world.map_id)?;
+            if step + 1 < effects.len() {
+                sector.event_steps.insert(id, step + 1);
+            } else {
+                sector.event_steps.remove(&id);
+                sector.events.remove(&id);
+            }
             world.world_task_events.insert(effect);
             response.event_id = effect;
             response.pos_list.push(
@@ -375,9 +524,13 @@ pub(crate) fn operation(
                 return None;
             }
             let row = data.world_config("world_chapter_template_reset", world.template());
-            let map = row.and_then(|row| row["transport"].as_u64()).unwrap_or(1) as u32;
+            let map = row
+                .and_then(|row| row["transport"].as_u64())
+                .filter(|&id| id != 0)
+                .unwrap_or(1) as u32;
             let entrance = row
                 .and_then(|row| row["transport_colormask"].as_u64())
+                .filter(|&id| id != 0)
                 .unwrap_or(1) as u32;
             let template = data.world_config("world_chapter_random", map)?["template_id"][0][0]
                 .as_u64()? as u32;

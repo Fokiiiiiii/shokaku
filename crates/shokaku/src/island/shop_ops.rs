@@ -281,9 +281,7 @@ pub fn buy(ctx: &Ctx<'_>, commander: Commander, request: Cs21018) -> Option<Repl
             let anchor = crate::island::shop::anchor(region);
             let mut drops = Vec::new();
             let mut book_items = Vec::new();
-            if snapshot.island.private_data.as_ref()?.shop_list.is_empty()
-                || request.goods_list.is_empty()
-            {
+            if request.goods_list.is_empty() {
                 return None;
             }
             for entry in &request.goods_list {
@@ -292,6 +290,13 @@ pub fn buy(ctx: &Ctx<'_>, commander: Commander, request: Cs21018) -> Option<Repl
                 let count = entry.value2;
                 let shop_config = config.shops.get(&shop_id)?;
                 let goods_config = config.goods.get(&goods_id)?;
+                if config
+                    .season()
+                    .is_some_and(|(_, season)| season.shop_id.contains(&shop_id))
+                    && shop_config.shop_type == 1
+                {
+                    crate::island::shop::get_shop(config, snapshot, shop_id, now, anchor)?;
+                }
                 let shop_open = match shop_config.shop_type {
                     1 => config.normal_shops.get(&shop_id).is_some_and(|normal| {
                         normal.exist_time.window(now, anchor).is_some()

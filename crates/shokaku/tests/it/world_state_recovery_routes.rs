@@ -8,7 +8,7 @@ use shokaku::{
 };
 
 #[test]
-fn world_state_recovers_and_restores_fleets_then_moves_using_extra_power() {
+fn world_state_recovers_and_restores_fleets_then_moves_without_spending_power() {
     let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
         eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
         return;
@@ -56,13 +56,14 @@ fn world_state_recovers_and_restores_fleets_then_moves_using_extra_power() {
     assert_eq!(moved.result, 0);
     assert_eq!(
         (moved.action_power, moved.action_power_extra),
-        (Some(102), Some(9))
+        (Some(102), Some(10))
     );
     drop(server);
     let document: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
     assert_eq!(document["world"]["column"], 5);
-    assert_eq!(document["world"]["action_power_extra"], 9);
+    assert_eq!(document["world"]["action_power"], 102);
+    assert_eq!(document["world"]["action_power_extra"], 10);
     std::fs::remove_file(state_path).unwrap();
 }
 

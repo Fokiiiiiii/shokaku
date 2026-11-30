@@ -69,7 +69,9 @@ pub(crate) fn register(router: Router) -> Router {
         .authed::<crate::island::scene::EnterMap, _>(crate::island::scene::enter_map)
         .authed_push::<crate::island::greeting::Animation, _>(crate::island::greeting::animation)
         .authed::<crate::island::greeting::Award, _>(crate::island::greeting::award)
-        .authed_silent::<crate::island::scene::Heartbeat, _>(crate::island::scene::heartbeat)
+        .authed_silent_with_pushes::<crate::island::scene::Heartbeat, _>(
+            crate::island::scene::heartbeat,
+        )
         .authed_silent::<crate::island::scene::Record, _>(crate::island::scene::record)
         .authed::<crate::island::scene::Reconnect, _>(crate::island::scene::reconnect)
         .authed::<crate::island::presence::Exit, _>(crate::island::presence::exit)

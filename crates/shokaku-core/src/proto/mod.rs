@@ -15177,6 +15177,18 @@ impl crate::packet::Required for Sc21241 {
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
+pub struct Sc21242 {
+    #[prost(uint32, required, tag = "1")]
+    pub island_id: u32,
+    #[prost(message, required, tag = "2")]
+    pub today_price: PbTreHistoryPrice,
+}
+
+impl crate::packet::Required for Sc21242 {
+    const REQUIRED: &'static [u32] = &[1, 2];
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
 pub struct Sc21244 {
     #[prost(message, required, tag = "1")]
     pub today_price: PbTreHistoryPrice,

@@ -161,8 +161,12 @@ pub fn load_route(ctx: &Ctx<'_>, commander: Commander, req: Cs21416) -> Option<S
             .iter_mut()
             .find(|slot| slot.id == req.ship_slot_id)?;
         if slot.state == 2 {
-            let end =
-                crate::island::trade::day_end(n, ctx.snapshot.map_or("JP", |s| s.region().code()));
+            let region = ctx.snapshot.map_or("JP", |s| s.region().code());
+            let end = crate::island::config::next_boundary(
+                n,
+                crate::island::shop::anchor(region) % 86400,
+                86400,
+            );
             let offsets: Vec<u32> = c
                 .ids("island_shiporder_refresh")
                 .into_iter()

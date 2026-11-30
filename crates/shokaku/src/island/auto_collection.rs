@@ -143,11 +143,17 @@ pub fn add(ctx: &Ctx<'_>, commander: Commander, req: Cs21537) -> Option<Sc21538>
             }),
     )
 }
-fn gathers(s: &Sc21201, w: &WildState, c: &IslandConfig, now: u32) -> Vec<PbIslandWildGather> {
+fn gathers(
+    s: &Sc21201,
+    w: &WildState,
+    c: &IslandConfig,
+    now: u32,
+    region: &str,
+) -> Vec<PbIslandWildGather> {
     c.wild_gathers
         .iter()
         .filter_map(|(&id, row)| {
-            if !island_wild::visible(s, row) {
+            if !island_wild::visible(s, c, row, now, region) {
                 return None;
             }
             let until = w.taken.get(&id).copied().unwrap_or(0);
@@ -163,7 +169,7 @@ fn gathers(s: &Sc21201, w: &WildState, c: &IslandConfig, now: u32) -> Vec<PbIsla
 }
 pub fn list(ctx: &Ctx<'_>, commander: Commander, _req: Cs21541) -> Option<Sc21542> {
     Some(
-        match island_wild::update(ctx, commander, |s, w, c, n, _| Some(gathers(s, w, c, n)))? {
+        match island_wild::update(ctx, commander, |s, w, c, n, r| Some(gathers(s, w, c, n, r)))? {
             Ok(gather_list) => Sc21542 {
                 result: 0,
                 gather_list,
@@ -199,7 +205,7 @@ fn auto_inner(
         }
     }
     let ids: Vec<u32> = if req.r#type >= 2 {
-        gathers(s, w, c, now)
+        gathers(s, w, c, now, region)
             .into_iter()
             .filter(|x| x.state == 0)
             .map(|x| x.id)
@@ -426,7 +432,7 @@ mod tests {
         .unwrap();
         assert_eq!(added.cost_time_list, vec![100, 100]);
         let mut wild = WildState::default();
-        assert_eq!(gathers(&s, &wild, &c, 110)[0].state, 0);
+        assert_eq!(gathers(&s, &wild, &c, 110, "JP")[0].state, 0);
         let result = auto_inner(
             &mut s,
             &mut wild,
@@ -442,7 +448,7 @@ mod tests {
         assert_eq!(result.gather_list, vec![1]);
         assert_eq!(result.cost_gold, 10);
         assert_eq!(result.ship_list[0].cur_power, 18);
-        assert_eq!(gathers(&s, &wild, &c, 111)[0].state, 1);
+        assert_eq!(gathers(&s, &wild, &c, 111, "JP")[0].state, 1);
         let saved = Sc21201::decode(s.encode_to_vec().as_slice()).unwrap();
         let private = saved.island.private_data.unwrap();
         assert_eq!(private.collect_sys.finish_list, vec![3]);

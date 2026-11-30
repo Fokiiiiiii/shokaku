@@ -771,6 +771,9 @@ fn world_intro_retreat_persists_events_and_training_victory_opens_port() {
     );
     assert_eq!(settled.result, 0);
     assert_eq!(settled.drop_info[0].number, 20);
+    assert_eq!(settled.player_exp, 65);
+    assert_eq!(settled.ship_exp_list[0].ship_id, ship);
+    assert!(settled.ship_exp_list[0].exp > 0);
     for id in [202010, 202011, 202012] {
         let event = op(10, 7, 2);
         assert_eq!((event.result, event.event_id), (0, id));
