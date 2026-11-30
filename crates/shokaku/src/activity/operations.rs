@@ -16,7 +16,9 @@ mod expedition;
 pub(crate) use exchange::add_meta_activity;
 
 const BUILD_POOL: u32 = 1;
+const LOGIN_SIGN: u32 = 3;
 const VOTE: u32 = 19;
+const CRUISE: u32 = 54;
 const INSTAGRAM: u32 = 60;
 const EXPEDITION: u32 = 73;
 const FEAST: u32 = 104;
@@ -265,7 +267,14 @@ pub(super) fn route(ctx: &Ctx<'_>, commander: Commander, req: Cs11202) -> Option
     }
     if !matches!(
         kind,
-        BUILD_POOL | VOTE | INSTAGRAM | EXPEDITION | MANUAL_SIGN | exchange::COUPON
+        BUILD_POOL
+            | LOGIN_SIGN
+            | VOTE
+            | CRUISE
+            | INSTAGRAM
+            | EXPEDITION
+            | MANUAL_SIGN
+            | exchange::COUPON
     ) && !exchange::is_meta_shop(template)
     {
         return Some(failed.into());
@@ -351,6 +360,24 @@ pub(super) fn route(ctx: &Ctx<'_>, commander: Commander, req: Cs11202) -> Option
             .ok_or(())?;
         let mut reply = Sc11203::default();
         match kind {
+            CRUISE if req.cmd == 1 => return claim_cruise(ctx, doc, info, inventory.as_ref()),
+            LOGIN_SIGN if req.cmd == 1 => {
+                let config = template.get("config_id").and_then(number).ok_or(())?;
+                let days = data
+                    .world_config("activity_7_day_sign", config)
+                    .and_then(|row| row.get("front_drops"))
+                    .ok_or(())?;
+                if info.data2.is_some_and(|last| {
+                    last != 0 && local_day(last, &doc.region) >= local_day(now, &doc.region)
+                }) {
+                    return Err(());
+                }
+                let received = info.data1.unwrap_or_default();
+                let award = days.get(received as usize).and_then(parse_drop).ok_or(())?;
+                info.data1 = Some(received + 1);
+                info.data2 = Some(now);
+                reply.award_list.push(award);
+            }
             BUILD_POOL if req.cmd == 2 => {
                 let row = data
                     .world_config("ship_data_create_exchange", req.activity_id)
@@ -451,6 +478,104 @@ pub(super) fn route(ctx: &Ctx<'_>, commander: Commander, req: Cs11202) -> Option
         Ok::<_, ()>(response)
     })?;
     Some(result.unwrap_or_else(|_| failed.into()))
+}
+
+fn claim_cruise(
+    ctx: &Ctx<'_>,
+    doc: &mut PlayerDocument,
+    mut info: Activityinfo,
+    inventory: Option<&Inventory>,
+) -> Result<Reply<Sc11203>, ()> {
+    let data = ctx.gamedata.ok_or(())?;
+    let pass = data
+        .world_config("battlepass_event_pt", info.id)
+        .ok_or(())?;
+    let mut charged = doc
+        .charge_state
+        .as_ref()
+        .and_then(|charge| charge.passes.get(&info.id))
+        .and_then(|bytes| Activityinfo::decode(bytes.as_slice()).ok());
+    let base = info.data1.unwrap_or_default();
+    let points = base
+        .max(
+            charged
+                .as_ref()
+                .and_then(|row| row.data1)
+                .unwrap_or_default(),
+        )
+        .saturating_add(
+            doc.shop_activity_points
+                .get(&info.id)
+                .copied()
+                .unwrap_or_default(),
+        );
+    let paid = charged.as_ref().map_or(info.data2, |row| row.data2) == Some(1);
+    let mut awards = Vec::new();
+    for (track, records) in [
+        ("award", &mut info.data1_list),
+        ("award_pay", &mut info.data2_list),
+    ] {
+        if track == "award_pay" {
+            if !paid {
+                continue;
+            }
+            if let Some(row) = charged.as_mut() {
+                *records = row.data2_list.clone();
+            }
+        }
+        for (index, target) in pass["target"].as_array().ok_or(())?.iter().enumerate() {
+            let target = number(target).ok_or(())?;
+            if target > points || records.contains(&target) {
+                continue;
+            }
+            let id = pass[track].get(index).and_then(number).ok_or(())?;
+            let row = data.world_config("battlepass_event_award", id).ok_or(())?;
+            awards.push(parse_drop(&row["drop_client"]).ok_or(())?);
+            records.push(target);
+        }
+    }
+    if awards.is_empty() {
+        return Ok(Sc11203::default().into());
+    }
+    let mut ordinary = Vec::new();
+    for award in &awards {
+        match award.r#type {
+            7 => {
+                doc.gm
+                    .get_or_insert_with(Default::default)
+                    .skins
+                    .insert(award.id);
+            }
+            31 => {
+                doc.charge_state
+                    .get_or_insert_with(Default::default)
+                    .combat_ui
+                    .insert(award.id);
+            }
+            _ => ordinary.push(award.clone()),
+        }
+    }
+    let ships = grant(ctx, doc, inventory, &ordinary)?;
+    if let Some(mut row) = charged {
+        row.data2_list.clone_from(&info.data2_list);
+        doc.charge_state
+            .as_mut()
+            .ok_or(())?
+            .passes
+            .insert(info.id, row.encode_to_vec());
+    }
+    doc.activity_permanent
+        .get_or_insert_with(Default::default)
+        .operation_activities
+        .insert(info.id, info.encode_to_vec());
+    Ok(with_ships(
+        Sc11203 {
+            award_list: awards,
+            ..Default::default()
+        }
+        .into(),
+        ships,
+    ))
 }
 
 fn feast_entry_open(template: &Value, region: &str, now: u32) -> bool {

@@ -760,6 +760,7 @@ impl GameData {
             "child_data",
             "child_item",
             "child_site_option",
+            "activity_7_day_sign",
             "activity_event_sign",
             "activity_event_chequer",
             "activity_coloring_template",

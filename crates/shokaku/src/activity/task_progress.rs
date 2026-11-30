@@ -106,6 +106,12 @@ pub(crate) fn login_tasks(
     Some(tasks.encode_to_vec())
 }
 
+pub(crate) fn login_delta(payload: &[u8], data: &GameData) -> Option<Vec<u8>> {
+    let mut delta = Sc20204::decode(payload).ok()?;
+    delta.info.retain(|row| !is_cruise(data, row.act_id));
+    Some(delta.encode_to_vec())
+}
+
 pub(super) fn base_tasks(snapshot: &Snapshot, data: &GameData, now: u32) -> Option<Sc20201> {
     let mut tasks = Sc20201::decode(snapshot.payload(20201)?).ok()?;
     let activities = Sc11200::decode(snapshot.payload(11200)?).ok()?;
@@ -618,21 +624,25 @@ pub fn submit(ctx: &Ctx<'_>, commander: Commander, request: Cs20205) -> Option<R
         Ok::<_, ()>(removed)
     })?;
     match result {
-        Ok(tasks) => Some(
-            Reply::from(Sc20206 {
+        Ok(tasks) => {
+            let reply = Reply::from(Sc20206 {
                 result: 0,
                 award_list: awards,
+            });
+            Some(if is_cruise(data, request.act_id) {
+                reply
+            } else {
+                reply.with_push(
+                    20204,
+                    &Sc20204 {
+                        info: vec![ActTaskList {
+                            act_id: request.act_id,
+                            tasks,
+                        }],
+                    },
+                )
             })
-            .with_push(
-                20204,
-                &Sc20204 {
-                    info: vec![ActTaskList {
-                        act_id: request.act_id,
-                        tasks,
-                    }],
-                },
-            ),
-        ),
+        }
         Err(_) => Some(Reply::from(Sc20206 {
             result: 1,
             award_list: vec![],

@@ -25,6 +25,11 @@ fn tcp_cruise_tasks_fill_missing_login_rows_and_keep_quick_completion() {
                     data1: Some(10),
                     ..Default::default()
                 });
+                activities.activity_list.push(Activityinfo {
+                    id: 8140,
+                    stop_time: u32::MAX,
+                    ..Default::default()
+                });
                 activities.encode_to_vec()
             }
             20201 => Sc20201 {
@@ -38,6 +43,25 @@ fn tcp_cruise_tasks_fill_missing_login_rows_and_keep_quick_completion() {
                 }],
             }
             .encode_to_vec(),
+            20202..=20204 => Sc20204 {
+                info: vec![
+                    ActTaskList {
+                        act_id: 7031,
+                        tasks: vec![ActTask {
+                            id: 43702,
+                            progress: 0,
+                        }],
+                    },
+                    ActTaskList {
+                        act_id: 9999,
+                        tasks: vec![ActTask {
+                            id: 42,
+                            progress: 1,
+                        }],
+                    },
+                ],
+            }
+            .encode_to_vec(),
             _ => frame.payload.clone(),
         };
         frames.extend(
@@ -48,7 +72,7 @@ fn tcp_cruise_tasks_fill_missing_login_rows_and_keep_quick_completion() {
     for (file, rows) in [
         (
             "activity_template.json",
-            r#"{"7031":{"type":54,"config_data":[300,308]}}"#,
+            r#"{"7031":{"type":54,"config_data":[300,308]},"8140":{"type":3,"config_id":111}}"#,
         ),
         (
             "battlepass_task_group.json",
@@ -58,7 +82,18 @@ fn tcp_cruise_tasks_fill_missing_login_rows_and_keep_quick_completion() {
             "task_data_template.json",
             r#"{"43701":{"target_num":60,"quick_finish":1,"award_display":[[8,59599,60]]},"43702":{"target_num":7,"award_display":[[8,59599,60]]},"43703":{"target_num":1},"43704":{"target_num":1,"quick_finish":1,"award_display":[[8,59599,60]]}}"#,
         ),
-        ("battlepass_event_pt.json", r#"{"7031":{"pt":59599}}"#),
+        (
+            "battlepass_event_pt.json",
+            r#"{"7031":{"pt":59599,"target":[100,200],"award":[1,2]}}"#,
+        ),
+        (
+            "battlepass_event_award.json",
+            r#"{"1":{"drop_client":[2,15013,3]},"2":{"drop_client":[2,15013,5]}}"#,
+        ),
+        (
+            "activity_7_day_sign.json",
+            r#"{"111":{"front_drops":[[2,16003,5],[2,20001,10]]}}"#,
+        ),
     ] {
         std::fs::write(data.join(file), rows).unwrap();
     }
@@ -82,6 +117,11 @@ fn tcp_cruise_tasks_fill_missing_login_rows_and_keep_quick_completion() {
         }
     };
     let login = sync(&mut auth);
+    for id in [20202, 20203, 20204] {
+        let delta = Sc20204::decode(login[&id].as_slice()).unwrap();
+        assert_eq!(delta.info.len(), 1, "packet {id}");
+        assert_eq!(delta.info[0].act_id, 9999);
+    }
     let tasks = Sc20201::decode(login[&20201].as_slice()).unwrap();
     let tasks = &tasks.info[0];
     assert_eq!(tasks.finish_ids, [43703]);
@@ -94,6 +134,37 @@ fn tcp_cruise_tasks_fill_missing_login_rows_and_keep_quick_completion() {
         progress: 0
     }));
     assert_eq!(tasks.tasks.len(), 2);
+
+    let claim = |auth: &mut std::net::TcpStream, activity_id| {
+        common::send(
+            auth,
+            11202,
+            6,
+            &Cs11202 {
+                activity_id,
+                cmd: 1,
+                arg1: Some(0),
+                arg2: Some(0),
+                ..Default::default()
+            }
+            .encode_to_vec(),
+        );
+        let frame = read_frame(auth).unwrap().unwrap();
+        assert_eq!(frame.packet_id, 11203);
+        Sc11203::decode(frame.payload.as_slice()).unwrap()
+    };
+    assert_eq!(claim(&mut auth, 7031), Sc11203::default());
+    let sign = claim(&mut auth, 8140);
+    assert_eq!(sign.result, 0);
+    assert_eq!(
+        sign.award_list,
+        [Dropinfo {
+            r#type: 2,
+            id: 16003,
+            number: 5
+        }]
+    );
+    assert_ne!(claim(&mut auth, 8140).result, 0);
 
     let quick = |auth: &mut std::net::TcpStream, id| {
         common::send(
@@ -146,23 +217,39 @@ fn tcp_cruise_tasks_fill_missing_login_rows_and_keep_quick_completion() {
             award_list: response.award_list
         }
     );
-    assert_eq!(read_frame(&mut auth).unwrap().unwrap().packet_id, 20204);
     assert_ne!(submit(&mut auth).result, 0);
+
+    let earned = claim(&mut auth, 7031);
+    assert_eq!(earned.result, 0);
+    assert_eq!(
+        earned.award_list,
+        [Dropinfo {
+            r#type: 2,
+            id: 15013,
+            number: 3
+        }]
+    );
+    assert_eq!(claim(&mut auth, 7031), Sc11203::default());
 
     let login = sync(&mut auth);
     let tasks = Sc20201::decode(login[&20201].as_slice()).unwrap();
     assert_eq!(tasks.info[0].finish_ids, [43703, 43701, 43702]);
     assert!(tasks.info[0].tasks.is_empty());
     let activities = Sc11200::decode(login[&11200].as_slice()).unwrap();
-    assert_eq!(
-        activities
-            .activity_list
-            .iter()
-            .find(|a| a.id == 7031)
-            .unwrap()
-            .data1,
-        Some(130)
-    );
+    let cruise = activities
+        .activity_list
+        .iter()
+        .find(|a| a.id == 7031)
+        .unwrap();
+    assert_eq!(cruise.data1, Some(130));
+    assert_eq!(cruise.data1_list, [100]);
+    let sign_in = activities
+        .activity_list
+        .iter()
+        .find(|a| a.id == 8140)
+        .unwrap();
+    assert_eq!(sign_in.data1, Some(1));
+    assert!(sign_in.data2.is_some_and(|last| last > 0));
     let bag = Sc15001::decode(login[&15001].as_slice()).unwrap();
     assert_eq!(
         bag.item_list
@@ -170,7 +257,7 @@ fn tcp_cruise_tasks_fill_missing_login_rows_and_keep_quick_completion() {
             .find(|item| item.id == 15013)
             .unwrap()
             .count,
-        1
+        4
     );
     drop((server, unauth, auth));
     std::fs::remove_file(state).unwrap();

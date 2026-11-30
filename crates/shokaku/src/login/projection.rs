@@ -772,6 +772,11 @@ pub fn project_with_data(
                 payload = crate::activity::task_progress::project(&payload, progress)?;
             }
         }
+        if matches!(original.packet_id, 20202..=20204)
+            && let Some(data) = data
+        {
+            payload = crate::activity::task_progress::login_delta(&payload, data)?;
+        }
         if original.packet_id == 11003
             && let Some(charge) = &doc.charge_state
             && (charge.month_left_date != 0
