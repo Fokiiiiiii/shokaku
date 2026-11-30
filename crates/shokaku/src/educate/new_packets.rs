@@ -59,11 +59,31 @@ fn element(row: &Value, index: usize) -> Option<&Value> {
 }
 
 fn read_drop(row: &Value) -> Option<proto::Tbdrop> {
+    read_drop_with(row, |amount| amount.as_i64()?.try_into().ok())
+}
+
+fn read_drop_with(
+    row: &Value,
+    read_amount: impl FnOnce(&Value) -> Option<i32>,
+) -> Option<proto::Tbdrop> {
     Some(proto::Tbdrop {
         r#type: element(row, 0)?.as_u64()?.try_into().ok()?,
         id: element(row, 1)?.as_u64()?.try_into().ok()?,
-        number: element(row, 2)?.as_i64()?.try_into().ok()?,
+        number: read_amount(element(row, 2)?)?,
     })
+}
+
+fn roll_drop_amount(amount: &Value) -> Option<i32> {
+    if let Some(amount) = amount.as_i64() {
+        return amount.try_into().ok();
+    }
+    let min = i32::try_from(element(amount, 0)?.as_i64()?).ok()?;
+    let max = i32::try_from(element(amount, 1)?.as_i64()?).ok()?;
+    if min == max {
+        return Some(min);
+    }
+    let width = u32::try_from(i64::from(max) - i64::from(min) + 1).ok()?;
+    (width > 0).then(|| (i64::from(min) + i64::from(random_below(width))) as i32)
 }
 
 fn configured_cost(row: &Value, key: &str) -> Option<(u32, u32)> {
@@ -102,7 +122,7 @@ fn add_amount(entries: &mut Vec<proto::Kvdata>, id: u32, amount: i32, min: u32, 
     }
 }
 
-fn add_resource(tb: &mut proto::Tbinfo, data: Option<&GameData>, id: u32, amount: i32) {
+pub(super) fn add_resource(tb: &mut proto::Tbinfo, data: Option<&GameData>, id: u32, amount: i32) {
     let limits = data.and_then(|data| data.child2_resource.get(&id));
     let min = limits.and_then(|row| number(row, "min_value")).unwrap_or(0);
     let max = limits
@@ -932,7 +952,9 @@ fn grant_shop_buff(tb: &mut proto::Tbinfo, data: Option<&GameData>, id: u32) -> 
             if element(effect, 0).and_then(Value::as_u64) != Some(2) {
                 continue;
             }
-            if let Some(reward) = element(effect, 1).and_then(read_drop) {
+            if let Some(reward) =
+                element(effect, 1).and_then(|row| read_drop_with(row, roll_drop_amount))
+            {
                 grant_amount(tb, Some(data), reward.r#type, reward.id, reward.number);
                 granted.push(reward);
             }
