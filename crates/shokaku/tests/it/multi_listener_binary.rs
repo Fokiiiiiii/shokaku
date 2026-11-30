@@ -3,13 +3,13 @@ use argon2::{Argon2, PasswordHasher, password_hash::SaltString};
 use shokaku::protocol::encode_frame;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 
 #[test]
 fn binary_serves_two_ephemeral_listeners() {
     let mut child = crate::support::Server(
-        Command::new(env!("CARGO_BIN_EXE_shokaku"))
+        crate::support::server_command()
             .arg("127.0.0.1:0,127.0.0.1:0")
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -62,7 +62,7 @@ fn binary_rejects_local_account_with_non_loopback_listener() {
         .hash_password(b"test-account-password", &salt)
         .unwrap()
         .to_string();
-    let output = Command::new(env!("CARGO_BIN_EXE_shokaku"))
+    let output = crate::support::server_command()
         .arg("0.0.0.0:0,127.0.0.1:0")
         .env("SHOKAKU_LOCAL_ACCOUNT", "player")
         .env("SHOKAKU_LOCAL_PASSWORD_HASH", hash)
@@ -89,7 +89,7 @@ fn connect_retry(address: SocketAddr) -> TcpStream {
 
 #[test]
 fn wildcard_listener_requires_advertised_address() {
-    let output = Command::new(env!("CARGO_BIN_EXE_shokaku"))
+    let output = crate::support::server_command()
         .arg("0.0.0.0:0")
         .env_remove("SHOKAKU_ADVERTISE")
         .output()
@@ -101,7 +101,7 @@ fn wildcard_listener_requires_advertised_address() {
 #[test]
 fn configured_advertised_address_is_reported() {
     let mut child = crate::support::Server(
-        Command::new(env!("CARGO_BIN_EXE_shokaku"))
+        crate::support::server_command()
             .arg("0.0.0.0:0")
             .env("SHOKAKU_ADVERTISE", "127.0.0.1:18100")
             .stderr(Stdio::piped())

@@ -6,7 +6,7 @@ use shokaku::{
     proto::{Sc12001, Sc12010},
     protocol::read_frame,
 };
-use std::{fs, process::Command};
+use std::fs;
 
 fn data() -> std::path::PathBuf {
     let dir = common::gamedata_dir();
@@ -42,7 +42,7 @@ fn grant_startup_errors() {
     let dir = data();
     let config = dir.join("grant.json");
     let run = |with_data: bool| {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_shokaku"));
+        let mut cmd = crate::support::server_command();
         cmd.arg("127.0.0.1:0")
             .env("SHOKAKU_GRANT", &config)
             .env("SHOKAKU_PLAYER_STATE", dir.join("state"))

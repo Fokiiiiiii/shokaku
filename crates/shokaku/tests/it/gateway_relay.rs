@@ -5,7 +5,7 @@ use shokaku_core::wire::{WireField, WireMessage, WireValue};
 use std::{
     io::Write,
     net::{TcpListener, TcpStream},
-    process::{Command, Stdio},
+    process::Stdio,
     thread,
     time::Duration,
 };
@@ -91,7 +91,7 @@ fn relay_forwards_both_requests_and_rewrites_only_gateway() {
                 .unwrap();
         });
         let mut child = crate::support::Server(
-            Command::new(env!("CARGO_BIN_EXE_shokaku"))
+            crate::support::server_command()
                 .arg("127.0.0.1:0")
                 .env("SHOKAKU_GATEWAY_RELAY", upstream_addr.to_string())
                 .env("SHOKAKU_GATEWAY_RELAY_ADVERTISE", "127.0.0.2:1234")
@@ -146,7 +146,7 @@ fn closed_upstream_uses_configured_fallback_or_no_response() {
                 };
                 drop(stream);
             });
-            let mut command = Command::new(env!("CARGO_BIN_EXE_shokaku"));
+            let mut command = crate::support::server_command();
             command
                 .arg("127.0.0.1:0")
                 .env("SHOKAKU_GATEWAY_RELAY", upstream_addr.to_string())
@@ -278,7 +278,7 @@ fn invalid_relay_configuration_fails_at_startup() {
         ("127.0.0.1:0", "", "SHOKAKU_GATEWAY_RELAY"),
         ("0.0.0.0:0", "127.0.0.1:1234", "advertised address"),
     ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_shokaku"))
+        let output = crate::support::server_command()
             .arg(address)
             .env("SHOKAKU_GATEWAY_RELAY", upstream)
             .env_remove("SHOKAKU_ADVERTISE")

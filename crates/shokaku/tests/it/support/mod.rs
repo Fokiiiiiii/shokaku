@@ -3,7 +3,7 @@ use std::{
     io::{self, BufRead, BufReader},
     net::{SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
-    process::Child,
+    process::{Child, Command},
     sync::{
         atomic::{AtomicUsize, Ordering},
         mpsc::{self, Receiver, SyncSender, TryRecvError},
@@ -14,6 +14,12 @@ use std::{
 
 pub const LOGIN_TIMEOUT: Duration = Duration::from_secs(30);
 pub const TCP_READ_TIMEOUT: Duration = Duration::from_secs(10);
+
+pub fn server_command() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_shokaku"));
+    command.env("SHOKAKU_DATA_UPDATE", "0");
+    command
+}
 
 pub fn fresh_dir(path: &Path) -> io::Result<PathBuf> {
     let mut candidate = path.to_path_buf();

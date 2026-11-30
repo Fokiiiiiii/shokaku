@@ -87,6 +87,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
         }
     }
+    runtime::data_update::run();
     let gamedata = Arc::new(
         env::var_os("SHOKAKU_GAMEDATA")
             .map(shokaku::player::gamedata::GameData::load)

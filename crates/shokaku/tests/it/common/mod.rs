@@ -11,7 +11,7 @@ use std::{
     io::Write,
     net::TcpStream,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     sync::atomic::{AtomicUsize, Ordering},
     time::Duration,
 };
@@ -198,7 +198,7 @@ pub fn launch_with_peer_states(
         .hash_password(b"test-account-password", &salt)
         .unwrap()
         .to_string();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_shokaku"));
+    let mut command = crate::support::server_command();
     if let Some(path) = grant {
         command.env("SHOKAKU_GRANT", path);
     }

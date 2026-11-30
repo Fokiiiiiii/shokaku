@@ -7,12 +7,7 @@ use shokaku::{
     protocol::read_frame,
 };
 use std::{
-    collections::HashMap,
-    fs,
-    io::Write,
-    net::TcpStream,
-    path::PathBuf,
-    process::{Command, Stdio},
+    collections::HashMap, fs, io::Write, net::TcpStream, path::PathBuf, process::Stdio,
     time::Duration,
 };
 
@@ -69,7 +64,7 @@ fn amagi_session_replay() {
         .join(format!("shokaku-amagi-replay-{}.json", std::process::id()));
     fs::write(&state, serde_json::json!({"region":"JP", "account_id":account_id, "commander_id":profile.commander_id, "exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]}, "guild_membership":"not_joined"}).to_string()).unwrap();
     let mut server = Server(
-        Command::new(env!("CARGO_BIN_EXE_shokaku"))
+        crate::support::server_command()
             .arg("127.0.0.1:0")
             .arg("JP")
             .env("SHOKAKU_SDK_ACCOUNT", sdk_account)

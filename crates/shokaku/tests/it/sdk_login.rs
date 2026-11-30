@@ -64,7 +64,7 @@ struct JoinReply {
 }
 
 fn command(address: &str) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_shokaku"));
+    let mut command = crate::support::server_command();
     command
         .arg(address)
         .arg("JP")
@@ -465,6 +465,8 @@ fn local_registration_accepts_jp_form_and_survives_restart() {
     assert_eq!((reply.result, reply.user_id), (0, 190001));
 }
 
+const NEW_SDK_UID: &str = "1234567890";
+
 fn new_sdk_join(address: std::net::SocketAddr, expected: u32) -> TcpStream {
     let mut stream = TcpStream::connect(address).unwrap();
     stream
@@ -473,7 +475,7 @@ fn new_sdk_join(address: std::net::SocketAddr, expected: u32) -> TcpStream {
     let login = Login {
         kind: Some(1),
         arg1: Some("yostarjp".into()),
-        arg2: Some("36981240015".into()),
+        arg2: Some(NEW_SDK_UID.into()),
         arg3: Some("token".into()),
         arg4: None,
         key: Some("9e43e85be71808575ebf1212a87a88a1".into()),
@@ -508,7 +510,10 @@ fn sdk_new_account_creation_persists_across_restart() {
     let path = dir.join("player.json");
     let mut child = command("127.0.0.1:0");
     child
-        .env("SHOKAKU_SDK_ACCOUNT", "yostarjp:36981240015:190001")
+        .env(
+            "SHOKAKU_SDK_ACCOUNT",
+            format!("yostarjp:{NEW_SDK_UID}:190001"),
+        )
         .env("SHOKAKU_PLAYER_STATE", &path)
         .stderr(Stdio::piped());
     let mut server = Server(child.spawn().unwrap());
@@ -687,7 +692,10 @@ fn new_account_sync(gamedata: Option<std::ffi::OsString>) {
     let mut child = command("127.0.0.1:0");
     child
         .env_remove("SHOKAKU_GAMEDATA")
-        .env("SHOKAKU_SDK_ACCOUNT", "yostarjp:36981240015:190001")
+        .env(
+            "SHOKAKU_SDK_ACCOUNT",
+            format!("yostarjp:{NEW_SDK_UID}:190001"),
+        )
         .env("SHOKAKU_PLAYER_STATE", &path)
         .stderr(Stdio::piped());
     if let Some(data) = gamedata {
@@ -696,6 +704,7 @@ fn new_account_sync(gamedata: Option<std::ffi::OsString>) {
     let start = std::time::Instant::now();
     let mut server = Server(child.spawn().unwrap());
     let address = support::listening_address(&mut server.0);
+    assert!(path.is_file());
     eprintln!("new account startup_ms={}", start.elapsed().as_millis());
     let mut stream = new_sdk_join(address, 0);
     stream

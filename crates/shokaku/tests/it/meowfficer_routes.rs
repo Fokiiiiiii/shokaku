@@ -52,7 +52,7 @@ fn binary_rejects_overlarge_meowfficer_state_before_listening() {
         .unwrap()
         .to_string();
     let mut child = crate::support::Server(
-        std::process::Command::new(env!("CARGO_BIN_EXE_shokaku"))
+        crate::support::server_command()
             .arg("127.0.0.1:0")
             .arg("JP")
             .env("SHOKAKU_LOCAL_ACCOUNT", "player")

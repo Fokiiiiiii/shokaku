@@ -1,0 +1,3 @@
+/start.bat text eol=crlf
+/stop.bat text eol=crlf
+/tools/start/ca.sh text eol=lf

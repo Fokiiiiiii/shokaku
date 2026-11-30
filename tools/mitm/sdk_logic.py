@@ -1,6 +1,7 @@
 import copy
 import hashlib
 import json
+import os
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -71,7 +72,9 @@ def respond(method, path, authorization_header, body_bytes):
         uid = head.get("UID")
         token = head.get("Token")
         user_info = response["Data"]["UserInfo"]
-        user_info["ID"] = uid if isinstance(uid, str) and uid.isdigit() else generated_uid
+        user_info["ID"] = os.environ.get("SHOKAKU_SDK_UID") or (
+            uid if isinstance(uid, str) and uid.isdigit() else generated_uid
+        )
         user_info["Token"] = token if isinstance(token, str) and token else generated_token
         user_info["DeviceID"] = device_id
         response["Data"]["ServerNowAt"] = int(time.time())

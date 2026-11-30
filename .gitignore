@@ -8,3 +8,5 @@ shokaku-diff-report.json
 shokaku-diff-report.md
 /.target/
 /target-check/
+/.shokaku/
+/config.local.json

@@ -8,13 +8,7 @@ use shokaku::{
     login::snapshot::Snapshot,
     protocol::{encode_frame, read_frame},
 };
-use std::{
-    fs,
-    io::Read,
-    net::TcpStream,
-    process::{Command, Stdio},
-    time::Duration,
-};
+use std::{fs, io::Read, net::TcpStream, process::Stdio, time::Duration};
 
 #[derive(Message)]
 struct SnapshotTime {
@@ -293,7 +287,7 @@ fn real_snapshot_over_tcp() {
         .unwrap()
         .to_string();
     let mut server = Server(
-        Command::new(env!("CARGO_BIN_EXE_shokaku"))
+        crate::support::server_command()
             .arg("127.0.0.1:0")
             .arg("JP")
             .env("SHOKAKU_LOCAL_ACCOUNT", "player")
