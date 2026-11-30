@@ -133,8 +133,12 @@ pub(crate) fn register(router: Router) -> Router {
         )
         .authed::<Total, _>(total)
         .authed::<Batch, _>(batch)
-        .authed::<crate::ship::build_retire::Build, _>(crate::ship::build_retire::build)
-        .authed::<crate::ship::build_retire::Retire, _>(crate::ship::build_retire::retire)
+        .authed_with_pushes::<crate::ship::build_retire::Build, _>(
+            crate::ship::build_retire::build_with_weekly,
+        )
+        .authed_with_pushes::<crate::ship::build_retire::Retire, _>(
+            crate::ship::build_retire::retire_with_weekly,
+        )
 }
 
 fn skin(ctx: &Ctx<'_>, commander: Commander, req: Cs12202) -> Option<Sc12203> {

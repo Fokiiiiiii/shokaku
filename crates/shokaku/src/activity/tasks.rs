@@ -42,7 +42,15 @@ pub struct TaskState {
     entries: BTreeMap<u32, TaskEntry>,
     #[serde(default)]
     weekly: Option<WeeklyState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    core_reward_limit: Option<CoreRewardLimit>,
 }
+#[derive(Clone, Serialize, Deserialize)]
+struct CoreRewardLimit {
+    month: u32,
+    amount: u32,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WeeklyState {
@@ -467,6 +475,23 @@ fn apply_drops(
     inv.grant(ledger, &drops).map_err(|_| ())
 }
 
+fn grant_task_ships(
+    ctx: &Ctx<'_>,
+    doc: &mut crate::player::document::PlayerDocument,
+    awards: &[Dropinfo],
+) -> Result<Vec<Shipinfo>, ()> {
+    let mut ships = Vec::new();
+    for award in awards.iter().filter(|award| award.r#type == 4) {
+        ships.extend(super::operations::grant_reward_ships(
+            ctx,
+            doc,
+            award.id,
+            award.number,
+        )?);
+    }
+    Ok(ships)
+}
+
 pub fn submit_one(ctx: &Ctx<'_>, commander: Commander, request: Cs20005) -> Option<Reply<Sc20006>> {
     let data = ctx.gamedata?;
     if crate::dorm3d::weekly::config(data).is_some_and(|(id, _, _)| id == request.id) {
@@ -628,6 +653,7 @@ pub fn submit(ctx: &Ctx<'_>, commander: Commander, request: Cs20011) -> Option<R
             &ids,
         );
         let ledger = apply_drops(&inventory, &ledger, &drops)?;
+        let ships = grant_task_ships(ctx, doc, &drops)?;
         crate::guild::weekly_technology::record_task_claim(doc, &ids, now);
         doc.tasks = Some(state);
         doc.inventory = Some(ledger);
@@ -640,9 +666,9 @@ pub fn submit(ctx: &Ctx<'_>, commander: Commander, request: Cs20011) -> Option<R
                 drops.extend(awards);
             }
         }
-        Ok::<_, ()>((ids, drops, added))
+        Ok::<_, ()>((ids, drops, added, ships))
     })?;
-    let (id_list, award_list, added) = result.unwrap_or_default();
+    let (id_list, award_list, added, ships) = result.unwrap_or_default();
     let mut reply = Reply::from(Sc20012 {
         id_list,
         award_list,
@@ -650,7 +676,7 @@ pub fn submit(ctx: &Ctx<'_>, commander: Commander, request: Cs20011) -> Option<R
     if !added.is_empty() {
         reply = reply.with_push(20003, &Sc20003 { info: added });
     }
-    Some(reply)
+    Some(super::operations::with_ships(reply, ships))
 }
 
 pub fn quick(ctx: &Ctx<'_>, commander: Commander, request: Cs20013) -> Option<Reply<Sc20014>> {
@@ -821,14 +847,19 @@ mod tests {
     }
 }
 
-fn weekly_base(ctx: &Ctx<'_>) -> Option<WeeklyState> {
-    let info = Sc20101::decode(ctx.snapshot?.payload(20101)?).ok()?.info;
-    Some(WeeklyState {
+fn weekly_from_info(info: WeeklyInfo) -> WeeklyState {
+    WeeklyState {
         tasks: info.task.into_iter().map(|t| (t.id, t.progress)).collect(),
         pt: info.pt,
         reward_lv: info.reward_lv,
-        week_start: week_start(ctx.clock.unix_seconds(), ctx.snapshot?.region()),
-    })
+        week_start: 0,
+    }
+}
+
+fn weekly_base(ctx: &Ctx<'_>) -> Option<WeeklyState> {
+    Some(weekly_from_info(
+        Sc20101::decode(ctx.snapshot?.payload(20101)?).ok()?.info,
+    ))
 }
 
 pub(crate) fn week_start(now: u32, region: crate::login::Region) -> u32 {
@@ -842,31 +873,19 @@ fn current_week(
     now: u32,
     region: crate::login::Region,
     level: u32,
+    rows: &BTreeMap<u32, Value>,
 ) -> WeeklyState {
     let week = week_start(now, region);
-    if weekly.week_start != 0 && weekly.week_start < week {
-        const CHAINS: &[(u32, u32)] = &[
-            (10001, 1),
-            (10011, 1),
-            (10021, 8),
-            (10031, 40),
-            (10041, 1),
-            (10051, 1),
-            (10061, 1),
-            (10071, 30),
-            (10081, 1),
-            (10091, 1),
-            (10101, 10),
-            (10111, 1),
-            (10121, 12),
-            (10131, 15),
-            (10141, 1),
-            (10151, 10),
-        ];
-        weekly.tasks = CHAINS
+    if rows.is_empty() {
+        return weekly;
+    }
+    if (weekly.week_start != 0 && weekly.week_start < week)
+        || (weekly.tasks.is_empty() && weekly.pt == 0 && weekly.reward_lv == 0)
+    {
+        weekly.tasks = rows
             .iter()
-            .filter(|(_, required)| *required <= level)
-            .map(|(id, _)| (*id, 0))
+            .filter(|&(id, row)| *id % 10 == 1 && number(row, "level") <= level)
+            .map(|(&id, _)| (id, 0))
             .collect();
         weekly.pt = 0;
         weekly.reward_lv = 0;
@@ -875,25 +894,124 @@ fn current_week(
     weekly
 }
 
-pub fn project_weekly(
-    payload: &[u8],
-    state: &TaskState,
-    now: u32,
-    region: crate::login::Region,
-    level: u32,
-) -> Option<Vec<u8>> {
-    let mut message = Sc20101::decode(payload).ok()?;
-    if let Some(weekly) = &state.weekly {
-        let weekly = current_week(weekly.clone(), now, region, level);
-        message.info.task = weekly
+fn weekly_info(weekly: &WeeklyState) -> WeeklyInfo {
+    WeeklyInfo {
+        task: weekly
             .tasks
             .iter()
             .map(|(&id, &progress)| WeeklyTask { id, progress })
-            .collect();
-        message.info.pt = weekly.pt;
-        message.info.reward_lv = weekly.reward_lv;
+            .collect(),
+        pt: weekly.pt,
+        reward_lv: weekly.reward_lv,
     }
+}
+
+pub(crate) fn project_weekly(
+    payload: &[u8],
+    state: Option<&TaskState>,
+    now: u32,
+    region: crate::login::Region,
+    level: u32,
+    data: Option<&crate::player::gamedata::GameData>,
+) -> Option<Vec<u8>> {
+    let rows = BTreeMap::new();
+    project_weekly_rows(
+        payload,
+        state,
+        now,
+        region,
+        level,
+        data.map_or(&rows, |data| &data.weekly_tasks),
+    )
+}
+
+fn project_weekly_rows(
+    payload: &[u8],
+    state: Option<&TaskState>,
+    now: u32,
+    region: crate::login::Region,
+    level: u32,
+    rows: &BTreeMap<u32, Value>,
+) -> Option<Vec<u8>> {
+    let mut message = Sc20101::decode(payload).ok()?;
+    let saved = state.and_then(|state| state.weekly.clone());
+    if saved.is_none() && (rows.is_empty() || !message.info.task.is_empty()) {
+        return Some(payload.to_vec());
+    }
+    let weekly = current_week(
+        saved.unwrap_or_else(|| weekly_from_info(message.info)),
+        now,
+        region,
+        level,
+        rows,
+    );
+    message.info = weekly_info(&weekly);
     Some(message.encode_to_vec())
+}
+
+fn weekly_for_doc(
+    ctx: &Ctx<'_>,
+    state: &TaskState,
+    rows: &BTreeMap<u32, Value>,
+) -> Option<WeeklyState> {
+    let snapshot = ctx.snapshot?;
+    Some(current_week(
+        state.weekly.clone().or_else(|| weekly_base(ctx))?,
+        ctx.clock.unix_seconds(),
+        snapshot.region(),
+        Sc11003::decode(snapshot.payload(11003)?).ok()?.level,
+        rows,
+    ))
+}
+
+pub(crate) fn record_weekly_progress(
+    ctx: &Ctx<'_>,
+    doc: &mut crate::player::document::PlayerDocument,
+    increments: &[(u32, u32)],
+) -> Option<crate::network::router::Push> {
+    let rows = &ctx.gamedata?.weekly_tasks;
+    if rows.is_empty() || increments.iter().all(|&(_, amount)| amount == 0) {
+        return None;
+    }
+    let state = doc.tasks.get_or_insert_with(TaskState::default);
+    let mut weekly = weekly_for_doc(ctx, state, rows)?;
+    let rollover = state
+        .weekly
+        .as_ref()
+        .is_some_and(|saved| saved.week_start != 0 && saved.week_start < weekly.week_start);
+    let mut tasks = Vec::new();
+    for (&id, progress) in &mut weekly.tasks {
+        let Some(row) = rows.get(&id) else { continue };
+        let sub_type = number(row, "sub_type");
+        if let Some(&(_, amount)) = increments.iter().find(|&&(kind, _)| kind == sub_type) {
+            let updated = progress.saturating_add(amount);
+            if updated != *progress {
+                *progress = updated;
+                tasks.push(WeeklyTask {
+                    id,
+                    progress: updated,
+                });
+            }
+        }
+    }
+    let push = if rollover {
+        Some(crate::network::router::Push {
+            packet_id: 20101,
+            payload: Sc20101 {
+                info: weekly_info(&weekly),
+            }
+            .encode_to_vec(),
+        })
+    } else if tasks.is_empty() {
+        None
+    } else {
+        Some(crate::network::router::Push {
+            packet_id: 20102,
+            payload: Sc20102 { task: tasks }.encode_to_vec(),
+        })
+    };
+    state.weekly = Some(weekly);
+    push
 }
 
 pub(crate) fn record_chapter_clears(
@@ -980,6 +1098,9 @@ fn claim_weekly(
     ids: &[u32],
 ) -> Result<(u32, Vec<WeeklyTask>), ()> {
     let mut next = Vec::new();
+    if ids.iter().any(|id| !state.tasks.contains_key(id)) {
+        return Err(());
+    }
     let mut pt = 0u32;
     for id in ids {
         let row = rows.get(id).ok_or(())?;
@@ -1020,19 +1141,11 @@ fn weekly_claim(
     commander: Commander,
     ids: &[u32],
 ) -> Option<Result<(u32, Vec<WeeklyTask>), ()>> {
-    let base = weekly_base(ctx)?;
-    let level = Sc11003::decode(ctx.snapshot?.payload(11003)?).ok()?.level;
-    let region = ctx.snapshot?.region();
     let data = ctx.gamedata?;
     ctx.player_state?
         .write(Some(commander.0), |doc| {
             let mut state = doc.tasks.clone().unwrap_or_default();
-            let mut weekly = current_week(
-                state.weekly.clone().unwrap_or(base),
-                ctx.clock.unix_seconds(),
-                region,
-                level,
-            );
+            let mut weekly = weekly_for_doc(ctx, &state, &data.weekly_tasks).ok_or(())?;
             let result = claim_weekly(&mut weekly, &data.weekly_tasks, ids)?;
             state.weekly = Some(weekly);
             doc.tasks = Some(state);
@@ -1067,10 +1180,124 @@ pub fn weekly_batch(ctx: &Ctx<'_>, commander: Commander, request: Cs20108) -> Op
         },
     })
 }
-pub fn weekly_reward(ctx: &Ctx<'_>, commander: Commander, _request: Cs20110) -> Option<Sc20111> {
-    let base = weekly_base(ctx)?;
-    let level = Sc11003::decode(ctx.snapshot?.payload(11003)?).ok()?.level;
-    let region = ctx.snapshot?.region();
+fn core_reward_config(data: &crate::player::gamedata::GameData) -> Option<(u32, u32)> {
+    let limits = crate::player::gamedata::value_entries_from(
+        data.gameset("urpt_chapter_max")?.description.clone()?,
+    )
+    .ok()?;
+    let [id, cap] = limits.as_slice() else {
+        return None;
+    };
+    Some((
+        u32::try_from(id.as_u64()?).ok()?,
+        u32::try_from(cap.as_u64()?).ok()?,
+    ))
+}
+
+fn core_reward_count(
+    snapshot: &crate::login::snapshot::Snapshot,
+    bag: &Sc15001,
+    state: Option<&TaskState>,
+    id: u32,
+    month: u32,
+) -> u32 {
+    let base = snapshot
+        .payload(11000)
+        .and_then(|payload| Sc11000::decode(payload).ok())
+        .filter(|login| {
+            crate::minigame::game_room_settlement::month(login.timestamp, snapshot.region().code())
+                == month
+        })
+        .and_then(|_| bag.limit_list.iter().find(|row| row.id == id))
+        .map_or(0, |row| row.count);
+    let saved = state
+        .and_then(|state| state.core_reward_limit.as_ref())
+        .filter(|limit| limit.month == month)
+        .map_or(0, |limit| limit.amount);
+    base.saturating_add(saved)
+}
+
+fn weekly_core_award(
+    ctx: &Ctx<'_>,
+    state: &mut TaskState,
+    award: &Dropinfo,
+) -> Result<Option<Dropinfo>, ()> {
+    let data = ctx.gamedata.ok_or(())?;
+    let row = data
+        .world_config("item_virtual_data_statistics", award.id)
+        .ok_or(())?;
+    let (id, cap) = core_reward_config(data).ok_or(())?;
+    if number(row, "virtual_type") != 20 || number(row, "link_id") != id {
+        return Err(());
+    }
+    let snapshot = ctx.snapshot.ok_or(())?;
+    let month = crate::minigame::game_room_settlement::month(
+        ctx.clock.unix_seconds(),
+        snapshot.region().code(),
+    );
+    let bag = Sc15001::decode(snapshot.payload(15001).ok_or(())?).map_err(|_| ())?;
+    let count = core_reward_count(snapshot, &bag, Some(state), id, month);
+    let number = award.number.min(cap.saturating_sub(count));
+    if number == 0 {
+        return Ok(None);
+    }
+    let saved = state
+        .core_reward_limit
+        .get_or_insert(CoreRewardLimit { month, amount: 0 });
+    if saved.month != month {
+        *saved = CoreRewardLimit { month, amount: 0 };
+    }
+    saved.amount += number;
+    Ok(Some(Dropinfo {
+        r#type: 2,
+        id,
+        number,
+    }))
+}
+
+pub(crate) fn project_reward_limits(
+    payload: &[u8],
+    snapshot: &crate::login::snapshot::Snapshot,
+    state: Option<&TaskState>,
+    data: &crate::player::gamedata::GameData,
+    now: u32,
+) -> Option<Vec<u8>> {
+    let Some((id, _)) = core_reward_config(data) else {
+        return Some(payload.to_vec());
+    };
+    let mut bag = Sc15001::decode(payload).ok()?;
+    let month = crate::minigame::game_room_settlement::month(now, snapshot.region().code());
+    let count = core_reward_count(snapshot, &bag, state, id, month);
+    let previous = bag
+        .limit_list
+        .iter()
+        .find(|row| row.id == id)
+        .map_or(0, |row| row.count);
+    if count == previous {
+        return Some(payload.to_vec());
+    }
+    bag.limit_list.retain(|row| row.id != id);
+    if count != 0 {
+        bag.limit_list.push(Iteminfo { id, count });
+    }
+    let mut wire = shokaku_core::wire::WireMessage::parse(payload)?;
+    wire.remove(2);
+    wire.fields.extend(
+        bag.limit_list
+            .into_iter()
+            .map(|row| shokaku_core::wire::WireField {
+                tag: 2,
+                value: shokaku_core::wire::WireValue::LengthDelimited(row.encode_to_vec()),
+            }),
+    );
+    Some(wire.encode())
+}
+
+pub fn weekly_reward(
+    ctx: &Ctx<'_>,
+    commander: Commander,
+    _request: Cs20110,
+) -> Option<Reply<Sc20111>> {
     let data = ctx.gamedata?;
     let inventory = inv(ctx)?;
     let targets = crate::player::gamedata::value_entries_from(
@@ -1083,12 +1310,7 @@ pub fn weekly_reward(ctx: &Ctx<'_>, commander: Commander, _request: Cs20110) -> 
     .ok()?;
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let mut state = doc.tasks.clone().unwrap_or_default();
-        let mut weekly = current_week(
-            state.weekly.clone().unwrap_or(base),
-            ctx.clock.unix_seconds(),
-            region,
-            level,
-        );
+        let mut weekly = weekly_for_doc(ctx, &state, &data.weekly_tasks).ok_or(())?;
         let index = targets
             .iter()
             .position(|v| v.as_u64() == Some(u64::from(weekly.reward_lv)))
@@ -1119,38 +1341,317 @@ pub fn weekly_reward(ctx: &Ctx<'_>, commander: Commander, _request: Cs20110) -> 
                 number: n(2)?,
             });
         }
-        if award_list
-            .iter()
-            .any(|award| award.r#type != 1 && award.r#type != 2)
-        {
-            return Err(());
+        let mut inventory_awards = Vec::new();
+        for award in &award_list {
+            match award.r#type {
+                1 | 2 => inventory_awards.push(award.clone()),
+                4 => {}
+                8 => {
+                    if let Some(item) = weekly_core_award(ctx, &mut state, award)? {
+                        inventory_awards.push(item);
+                    }
+                }
+                _ => return Err(()),
+            }
         }
         let ledger = apply_drops(
             &inventory,
             &doc.inventory.clone().unwrap_or_default(),
-            &award_list,
+            &inventory_awards,
         )?;
+        let ships = grant_task_ships(ctx, doc, &award_list)?;
         weekly.reward_lv = target;
         state.weekly = Some(weekly);
         doc.inventory = Some(ledger);
         doc.tasks = Some(state);
-        Ok::<_, ()>(award_list)
+        Ok::<_, ()>((award_list, ships))
     })?;
     Some(match result {
-        Ok(award_list) => Sc20111 {
-            result: 0,
-            award_list,
-        },
+        Ok((award_list, ships)) => super::operations::with_ships(
+            Sc20111 {
+                result: 0,
+                award_list,
+            }
+            .into(),
+            ships,
+        ),
         Err(_) => Sc20111 {
             result: 1,
             award_list: vec![],
-        },
+        }
+        .into(),
     })
 }
 
 #[cfg(test)]
 mod weekly_tests {
     use super::*;
+    #[test]
+    fn jp_weekly_submissions_and_task_ship_rewards_persist() {
+        let Some(dir) = std::env::var_os("SHOKAKU_TEST_GAMEDATA") else {
+            return;
+        };
+        let data = crate::player::gamedata::GameData::load(dir).unwrap();
+        let clock = crate::network::router::FixedClock(1_780_000_000);
+        let now = clock.0;
+        let region = crate::login::Region::Jp;
+        let snapshot = crate::login::new_account::generate_created(
+            crate::login::new_account::NewAccount {
+                name: "Player".into(),
+                ship_id: 301051,
+                account_id: 77,
+                now,
+            },
+            &data,
+            region,
+        )
+        .unwrap();
+        let path = std::env::temp_dir().join(format!("shokaku-audit-s06-{}", std::process::id()));
+        std::fs::write(&path, r#"{"region":"JP","account_id":77,"commander_id":77,"exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":0,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]},"guild_membership":"not_joined"}"#).unwrap();
+        let load = || {
+            crate::player::state::PlayerState::load(
+                &path,
+                region,
+                crate::player::commander_lookup::AuthenticatedProfile {
+                    account_id: 77,
+                    commander_id: 77,
+                    level: 1,
+                },
+                snapshot.owned_ship_ids(),
+            )
+            .unwrap()
+        };
+        let player = load();
+        let ctx = Ctx {
+            player_state: Some(&player),
+            grant: None,
+            snapshot: Some(&snapshot),
+            gamedata: Some(&data),
+            clock: &clock,
+        };
+        let project = |tasks: Option<&TaskState>| {
+            Sc20101::decode(
+                project_weekly(
+                    snapshot.payload(20101).unwrap(),
+                    tasks,
+                    now,
+                    region,
+                    1,
+                    Some(&data),
+                )
+                .unwrap()
+                .as_slice(),
+            )
+            .unwrap()
+            .info
+        };
+        let initial = project(None);
+        assert!(initial.task.contains(&WeeklyTask {
+            id: 10001,
+            progress: 0
+        }));
+        assert!(
+            !initial
+                .task
+                .iter()
+                .any(|task| task.id == 10002 || task.id == 10021)
+        );
+        assert_ne!(
+            weekly_submit(&ctx, Commander(77), Cs20106 { id: 10001 })
+                .unwrap()
+                .result,
+            0
+        );
+        let push = player
+            .write(Some(77), |doc| {
+                record_weekly_progress(&ctx, doc, &[(20, 5), (23, 1)]).ok_or(())
+            })
+            .unwrap()
+            .ok()
+            .unwrap();
+        assert_eq!(push.packet_id, 20102);
+        assert_eq!(
+            Sc20102::decode(push.payload.as_slice()).unwrap().task,
+            [
+                WeeklyTask {
+                    id: 10001,
+                    progress: 5
+                },
+                WeeklyTask {
+                    id: 10061,
+                    progress: 1
+                },
+            ]
+        );
+        let single = weekly_submit(&ctx, Commander(77), Cs20106 { id: 10001 }).unwrap();
+        assert_eq!(single.result, 0);
+        assert_eq!(
+            single.next,
+            Some(WeeklyTask {
+                id: 10002,
+                progress: 5
+            })
+        );
+        let failed = weekly_batch(
+            &ctx,
+            Commander(77),
+            Cs20108 {
+                id: vec![10002, 10002],
+            },
+        )
+        .unwrap();
+        assert_ne!(failed.result, 0);
+        let batch = weekly_batch(
+            &ctx,
+            Commander(77),
+            Cs20108 {
+                id: vec![10002, 10061],
+            },
+        )
+        .unwrap();
+        assert_eq!((batch.result, batch.pt), (0, 30));
+        assert_eq!(batch.next.len(), 2);
+        let weekly = player
+            .read(Some(77), |doc| project(doc.tasks.as_ref()))
+            .unwrap();
+        assert_eq!(weekly.pt, 40);
+        assert_eq!(
+            weekly
+                .task
+                .iter()
+                .find(|task| task.id == 10003)
+                .unwrap()
+                .progress,
+            5
+        );
+
+        player
+            .write(Some(77), |doc| {
+                let state = doc.tasks.as_mut().unwrap();
+                let weekly = state.weekly.as_mut().unwrap();
+                weekly.pt = 450;
+                weekly.reward_lv = 150;
+                let row = &data.tasks[&7];
+                state.manual_insert(7, number(row, "target_num"), now, 0);
+                Ok::<_, ()>(())
+            })
+            .unwrap()
+            .ok()
+            .unwrap();
+        let submit_task = || submit(&ctx, Commander(77), Cs20011 { id_list: vec![7] }).unwrap();
+        let batch = submit_task();
+        assert_eq!(batch.response.id_list, [7]);
+        assert!(batch.response.award_list.contains(&Dropinfo {
+            r#type: 4,
+            id: 100001,
+            number: 1
+        }));
+        let read_ship = |pushes: &[crate::network::router::Push]| {
+            let packet = pushes.iter().find(|push| push.packet_id == 12042).unwrap();
+            let ships = Sc12042::decode(packet.payload.as_slice())
+                .unwrap()
+                .ship_list;
+            assert_eq!(ships.len(), 1);
+            assert_eq!(ships[0].template_id, 100001);
+            ships[0].id
+        };
+        let task_ship = read_ship(&batch.pushes);
+        assert!(submit_task().response.id_list.is_empty());
+        let reward = || weekly_reward(&ctx, Commander(77), Cs20110 { id: 0 }).unwrap();
+        let ship_reward = reward();
+        assert_eq!(ship_reward.response.result, 0);
+        let weekly_ship = read_ship(&ship_reward.pushes);
+        assert_ne!(task_ship, weekly_ship);
+        let core = reward();
+        assert_eq!(core.response.result, 0);
+        assert!(core.response.award_list.contains(&Dropinfo {
+            r#type: 8,
+            id: 59011,
+            number: 125
+        }));
+        drop(player);
+        let saved = load();
+        let ctx = Ctx {
+            player_state: Some(&saved),
+            grant: None,
+            snapshot: Some(&snapshot),
+            gamedata: Some(&data),
+            clock: &clock,
+        };
+        let reward = || weekly_reward(&ctx, Commander(77), Cs20110 { id: 0 }).unwrap();
+        saved
+            .read(Some(77), |doc| {
+                let roster = crate::login::roster::Roster::new(&snapshot, None, doc);
+                assert!(
+                    roster
+                        .owned_ids()
+                        .is_superset(&BTreeSet::from([task_ship, weekly_ship]))
+                );
+                assert_eq!(
+                    inv(&ctx)
+                        .unwrap()
+                        .effective(doc.inventory.as_ref().unwrap())
+                        .balance(DropKind::Item, 59010),
+                    125
+                );
+                assert_eq!(project(doc.tasks.as_ref()).reward_lv, 250);
+                let bag = project_reward_limits(
+                    snapshot.payload(15001).unwrap(),
+                    &snapshot,
+                    doc.tasks.as_ref(),
+                    &data,
+                    now,
+                )
+                .unwrap();
+                assert!(
+                    Sc15001::decode(bag.as_slice())
+                        .unwrap()
+                        .limit_list
+                        .contains(&Iteminfo {
+                            id: 59010,
+                            count: 125
+                        })
+                );
+            })
+            .unwrap();
+        for _ in 0..3 {
+            assert_eq!(reward().response.result, 0);
+        }
+        let second_ship = read_ship(&reward().pushes);
+        assert_ne!(second_ship, weekly_ship);
+        assert_ne!(reward().response.result, 0);
+        let build = crate::ship::build_retire::build_with_weekly(
+            &ctx,
+            Commander(77),
+            Cs12002 {
+                id: 2,
+                count: 1,
+                costtype: 0,
+            },
+        )
+        .unwrap();
+        assert_eq!(build.response.result, 0);
+        let retire = crate::ship::build_retire::retire_with_weekly(
+            &ctx,
+            Commander(77),
+            Cs12004 {
+                ship_id_list: vec![weekly_ship],
+            },
+        )
+        .unwrap();
+        assert_eq!(retire.response.result, 0);
+        for (push, id) in [(&build.pushes[0], 10041), (&retire.pushes[0], 10141)] {
+            assert_eq!(push.packet_id, 20102);
+            assert_eq!(
+                Sc20102::decode(push.payload.as_slice()).unwrap().task,
+                [WeeklyTask { id, progress: 1 }],
+            );
+        }
+        drop(saved);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_file(path.with_extension("lock")).unwrap();
+    }
+
     #[test]
     fn weekly_claim_carries_progress_and_projects() {
         let rows = BTreeMap::from([
@@ -1176,6 +1677,7 @@ mod weekly_tests {
         let state = TaskState {
             entries: BTreeMap::new(),
             weekly: Some(weekly),
+            ..Default::default()
         };
         let state: TaskState =
             serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
@@ -1187,12 +1689,13 @@ mod weekly_tests {
             },
         };
         let projected = Sc20101::decode(
-            project_weekly(
+            project_weekly_rows(
                 &base.encode_to_vec(),
-                &state,
+                Some(&state),
                 0,
                 crate::login::Region::Jp,
                 1,
+                &rows,
             )
             .unwrap()
             .as_slice(),
@@ -1213,6 +1716,7 @@ mod weekly_tests {
                 reward_lv: 50,
                 week_start: monday,
             }),
+            ..Default::default()
         };
         let base = Sc20101 {
             info: WeeklyInfo {
@@ -1221,13 +1725,18 @@ mod weekly_tests {
                 reward_lv: 0,
             },
         };
+        let rows = BTreeMap::from([
+            (10021, serde_json::json!({"level": 8})),
+            (10031, serde_json::json!({"level": 40})),
+        ]);
         let before = Sc20101::decode(
-            project_weekly(
+            project_weekly_rows(
                 &base.encode_to_vec(),
-                &state,
+                Some(&state),
                 monday + 604_799,
                 crate::login::Region::Jp,
                 8,
+                &rows,
             )
             .unwrap()
             .as_slice(),
@@ -1235,12 +1744,13 @@ mod weekly_tests {
         .unwrap();
         assert_eq!(before.info.pt, 80);
         let after = Sc20101::decode(
-            project_weekly(
+            project_weekly_rows(
                 &base.encode_to_vec(),
-                &state,
+                Some(&state),
                 monday + 604_800,
                 crate::login::Region::Jp,
                 8,
+                &rows,
             )
             .unwrap()
             .as_slice(),

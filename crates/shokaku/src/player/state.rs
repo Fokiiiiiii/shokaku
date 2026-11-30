@@ -991,12 +991,13 @@ impl PlayerState {
                         })
                         .ok()?;
                 }
-                let (created, weekly, logistics, membership, info, commander_id) =
+                let (created, weekly, logistics, requests, membership, info, commander_id) =
                     self.store.read(|p| {
                         (
                             p.guild.clone(),
                             p.guild_weekly_technology.clone(),
                             p.guild_logistics.clone(),
+                            p.guild_requests.clone(),
                             p.guild_membership,
                             p.guild_info.clone(),
                             p.commander_id,
@@ -1004,12 +1005,14 @@ impl PlayerState {
                     });
                 let display = crate::guild::packets::profile_display(snapshot);
                 let liveness = logistics.as_ref().map_or(0, |state| state.liveness);
+                let operations = requests.as_ref().map(|state| (state, commander_id));
                 if let Some(guild) = created.filter(|_| info.is_none()) {
                     let response = guild::handle_created(
                         frame,
                         &guild,
                         weekly.as_ref(),
                         logistics.as_ref(),
+                        operations,
                         now,
                     )?;
                     return guild::project_member(
@@ -1034,6 +1037,7 @@ impl PlayerState {
                     let response = guild::project_saved_guild(
                         response,
                         logistics.as_ref(),
+                        operations,
                         weekly.as_ref(),
                         now,
                     )?;

@@ -135,6 +135,8 @@ pub struct GuildRequestState {
     pub recommended_assault_ships: Vec<RecommendedAssaultShip>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub joined_operation_at: Option<u32>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub member_liveness: u32,
     #[serde(default)]
     pub mission: Option<MissionDispatch>,
     #[serde(default)]
@@ -273,6 +275,22 @@ impl GuildRequestState {
                 position: 1,
                 start_time: dispatch.as_ref().map_or(0, |mission| mission.started_at),
                 complete_time: dispatch.as_ref().map_or(0, |mission| mission.complete_at),
+                eventnodes: dispatch.as_ref().map_or_else(Vec::new, |mission| {
+                    let duration = mission.complete_at.saturating_sub(mission.started_at);
+                    let elapsed = now.saturating_sub(mission.started_at);
+                    [20, 50, 80]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, position)| crate::proto::EventNode {
+                            position,
+                            node_id: index as u32 + 1,
+                            status: u32::from(
+                                u64::from(elapsed) * 100
+                                    >= u64::from(duration) * u64::from(position),
+                            ),
+                        })
+                        .collect()
+                }),
                 personship: dispatch
                     .into_iter()
                     .flat_map(|mission| mission.fleets)
@@ -286,6 +304,23 @@ impl GuildRequestState {
             }),
             None,
         )
+    }
+
+    pub(crate) fn populate_mission_ships(event: &mut EventBase, roster: &Roster<'_>, user_id: u32) {
+        let mut seen = BTreeSet::new();
+        event.shipinevent = event
+            .personship
+            .iter()
+            .flat_map(|page| page.ship_ids.iter().copied())
+            .filter(|id| seen.insert(*id))
+            .filter_map(|id| roster.ship(id))
+            .map(|ship| crate::proto::ShipInEvent {
+                user_id,
+                ship_id: ship.id,
+                template_id: ship.template_id,
+                skin: ship.current_skin_id,
+            })
+            .collect();
     }
 
     pub(crate) fn boss_damage(&self, operation: u32) -> u32 {
@@ -305,18 +340,12 @@ impl GuildRequestState {
         event_type: u32,
         defeated: bool,
     ) {
-        if let Some(report) = self.event_reports.iter_mut().find(|report| {
+        if self.event_reports.iter().any(|report| {
             report.operation_started_at == operation
                 && report.event_id == event_id
                 && report.event_type == event_type
+                && (!defeated || report.status != 0)
         }) {
-            if defeated {
-                report.score = 1;
-                if report.status == 0 {
-                    report.status = 1;
-                    report.drops = event_report_drops(event_type);
-                }
-            }
             return;
         }
         let Some(id) = self
@@ -340,6 +369,12 @@ impl GuildRequestState {
             score: if defeated { 1 } else { 3 },
             status: u32::from(defeated),
             nodes: Vec::new(),
+            rank: (event_type == 2).then(|| {
+                self.operation_boss_damage
+                    .get(&operation)
+                    .cloned()
+                    .unwrap_or_default()
+            }),
             drops: if defeated {
                 event_report_drops(event_type)
             } else {
@@ -347,6 +382,10 @@ impl GuildRequestState {
             },
         });
     }
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 fn event_report_drops(event_type: u32) -> Vec<GuildEventReportDropState> {
@@ -403,6 +442,8 @@ pub struct GuildEventReportState {
     pub nodes: Vec<GuildEventReportNodeState>,
     #[serde(default)]
     pub drops: Vec<GuildEventReportDropState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rank: Option<BTreeMap<u32, u32>>,
 }
 
 impl GuildEventReportState {
@@ -463,6 +504,8 @@ pub struct GuildOperationState {
 pub struct AssaultFleetPosition {
     pub ship_id: u32,
     pub updated_at: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub equipment: Option<Vec<(u32, u32)>>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -634,27 +677,31 @@ pub fn assault_fleet(ctx: &Ctx<'_>, commander: Commander, request: Cs61003) -> O
     let now = ctx.clock.unix_seconds();
     let snapshot = ctx.snapshot?;
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
+        let roster = Roster::new(snapshot, ctx.grant, doc);
         if !matches!(doc.guild_membership, Membership::Joined)
-            || !valid_fleet(
-                &request.ship_ids,
-                Roster::new(snapshot, ctx.grant, doc).owned_ids(),
-            )
+            || !valid_fleet(&request.ship_ids, roster.owned_ids())
         {
             return Err(());
         }
+        let positions: Vec<_> = request
+            .ship_ids
+            .iter()
+            .map(|entry| {
+                (
+                    entry.pos,
+                    AssaultFleetPosition {
+                        ship_id: entry.ship_id,
+                        updated_at: now,
+                        equipment: Some(assault_equipment(&roster, doc, entry.ship_id)),
+                    },
+                )
+            })
+            .collect();
         let state = doc.guild_requests.get_or_insert_with(Default::default);
-        if !can_update_fleet(state, &request.ship_ids, now) {
+        if !can_update_fleet(state, &positions, now) {
             return Err(());
         }
-        for entry in &request.ship_ids {
-            state.assault_fleet.insert(
-                entry.pos,
-                AssaultFleetPosition {
-                    ship_id: entry.ship_id,
-                    updated_at: now,
-                },
-            );
-        }
+        state.assault_fleet.extend(positions);
         Ok::<_, ()>(())
     });
     Some(Sc61004 {
@@ -674,7 +721,14 @@ pub fn activation_event(ctx: &Ctx<'_>, commander: Commander, _request: Cs61005) 
         }
         let state = doc.guild_requests.as_ref()?;
         let operation = state.active_operation(now)?;
-        let (base, completed) = state.mission_info(operation, now);
+        let (mut base, completed) = state.mission_info(operation, now);
+        if let (Some(event), Some(snapshot)) = (&mut base, ctx.snapshot) {
+            GuildRequestState::populate_mission_ships(
+                event,
+                &Roster::new(snapshot, ctx.grant, doc),
+                commander.0,
+            );
+        }
         let participant = state.joined_operation_at == Some(operation.started_at)
             || state.dispatch(operation).is_some();
         Some(CurrentOperation {
@@ -811,7 +865,7 @@ pub fn my_assault_fleet(ctx: &Ctx<'_>, commander: Commander, _request: Cs61009) 
         }
         let state = doc.guild_requests.as_ref();
         let fleet = state.map(|state| &state.assault_fleet);
-        let roster = Roster::new(ctx.snapshot?, ctx.grant, doc);
+        let roster = Roster::new(snapshot, ctx.grant, doc);
         Some(
             fleet
                 .into_iter()
@@ -819,7 +873,7 @@ pub fn my_assault_fleet(ctx: &Ctx<'_>, commander: Commander, _request: Cs61009) 
                 .filter_map(|(position, entry)| {
                     Some(ShipidPosInfo {
                         pos: *position,
-                        ship: shipinfo(snapshot, roster.ship(entry.ship_id)?),
+                        ship: assault_shipinfo(&roster, doc, entry)?,
                         last_time: entry.updated_at,
                     })
                 })
@@ -842,96 +896,89 @@ pub fn get_assault_fleet(
     _request: Cs61011,
 ) -> Option<Sc61012> {
     let snapshot = ctx.snapshot?;
-    let profile = Sc11003::decode(snapshot.payload(11003)?).ok()?;
     let result = ctx.player_state?.read(Some(commander.0), |doc| {
         if !matches!(doc.guild_membership, Membership::Joined) {
             return None;
         }
-        let roster = Roster::new(ctx.snapshot?, ctx.grant, doc);
-        let ships = doc
-            .guild_requests
-            .as_ref()
+        let roster = Roster::new(snapshot, ctx.grant, doc);
+        let state = doc.guild_requests.as_ref();
+        let ships = state
             .into_iter()
             .flat_map(|state| state.assault_fleet.values())
-            .filter_map(|entry| {
-                roster
-                    .ship(entry.ship_id)
-                    .map(|ship| shipinfo(snapshot, ship))
+            .filter_map(|entry| assault_shipinfo(&roster, doc, entry))
+            .collect();
+        let recommends = state
+            .into_iter()
+            .flat_map(|state| &state.recommended_assault_ships)
+            .map(|entry| TeamCell {
+                user_id: entry.user_id,
+                ship_id: entry.ship_id,
             })
             .collect();
-        Some(ships)
+        Some((ships, recommends))
     })?;
-    Some(Sc61012 {
-        result: if result.is_some() {
-            RESULT_OK
-        } else {
-            RESULT_INVALID
-        },
-        ships: result
-            .map(|ships| {
+    let (ships, recommends) = result.map_or_else(
+        || (Vec::new(), Vec::new()),
+        |(ships, recommends)| {
+            (
                 vec![TeamChunk {
-                    user_id: profile.id,
+                    user_id: commander.0,
                     ships,
-                }]
-            })
-            .unwrap_or_default(),
-        recommends: Vec::<TeamCell>::new(),
+                }],
+                recommends,
+            )
+        },
+    );
+    Some(Sc61012 {
+        result: if ships.is_empty() {
+            RESULT_INVALID
+        } else {
+            RESULT_OK
+        },
+        ships,
+        recommends,
     })
 }
 
-fn shipinfo(
-    snapshot: &crate::login::snapshot::Snapshot,
-    ship: crate::login::roster::ShipView,
-) -> Shipinfo {
-    let original = snapshot
-        .frames()
-        .filter(|frame| matches!(frame.packet_id, 12001 | 12010))
-        .find_map(|frame| {
-            let message = crate::wire::WireMessage::parse(&frame.payload)?;
-            message.repeated(1).find_map(|field| {
-                let bytes = field.as_bytes()?;
-                (crate::wire::WireMessage::parse(bytes).and_then(|message| message.last_varint(1))
-                    == Some(u64::from(ship.id)))
-                .then(|| Shipinfo::decode(bytes).ok())
-                .flatten()
-            })
-        });
-    let mut result = original.unwrap_or_else(|| Shipinfo {
-        id: ship.id,
-        template_id: ship.template_id,
-        level: 1,
-        exp: 0,
-        equip_info_list: Vec::new(),
-        energy: 0,
-        state: 0,
-        is_locked: 0,
-        transform_list: Vec::new(),
-        skill_id_list: Vec::new(),
-        intimacy: 0,
-        proficiency: 0,
-        strength_list: Vec::new(),
-        create_time: 0,
-        skin_id: 0,
-        propose: 0,
-        name: None,
-        change_name_timestamp: None,
-        max_level: 125,
-        common_flag: None,
-        activity_npc: 0,
-        meta_repair_list: Vec::new(),
-        spweapon: None,
-        skin_shadow_list: Vec::new(),
-        char_random_flag: Vec::new(),
-    });
-    result.id = ship.id;
-    result.template_id = ship.template_id;
-    result.is_locked = u32::from(ship.effective_locked);
-    result.skin_id = ship.current_skin_id;
-    result.propose = u32::from(ship.proposed);
-    result.name = ship.name;
-    result.change_name_timestamp = Some(ship.rename_time);
-    result.common_flag = Some(ship.effective_preference);
-    result
+fn assault_equipment(
+    roster: &Roster<'_>,
+    doc: &crate::player::document::PlayerDocument,
+    id: u32,
+) -> Vec<(u32, u32)> {
+    let slots =
+        crate::ship::equipment_build_quick::effective_slots(roster, doc, id).unwrap_or_default();
+    (1..=slots.keys().copied().max().unwrap_or(0))
+        .map(|pos| {
+            slots
+                .get(&pos)
+                .map_or((0, 0), |item| (item.id, item.skin_id))
+        })
+        .collect()
+}
+
+fn assault_shipinfo(
+    roster: &Roster<'_>,
+    doc: &crate::player::document::PlayerDocument,
+    entry: &AssaultFleetPosition,
+) -> Option<Shipinfo> {
+    let view = roster.ship(entry.ship_id)?;
+    let bytes = roster.ship_bytes(entry.ship_id)?;
+    let bytes = crate::login::snapshot::normalize_snapshot_ship(&bytes)?;
+    let mut ship = Shipinfo::decode(bytes.as_slice()).ok()?;
+    ship.equip_info_list = entry
+        .equipment
+        .clone()
+        .unwrap_or_else(|| assault_equipment(roster, doc, entry.ship_id))
+        .into_iter()
+        .map(|(id, skin_id)| crate::proto::EquipskinInfo { id, skin_id })
+        .collect();
+    ship.is_locked = u32::from(view.effective_locked);
+    ship.skin_id = view.current_skin_id;
+    ship.propose = u32::from(view.proposed);
+    ship.name = view.name;
+    ship.change_name_timestamp = Some(view.rename_time);
+    ship.common_flag = Some(view.effective_preference);
+    Some(ship)
 }
 
 fn valid_fleet(entries: &[crate::proto::ShipidPos], owned: &BTreeSet<u32>) -> bool {
@@ -950,24 +997,20 @@ fn valid_fleet(entries: &[crate::proto::ShipidPos], owned: &BTreeSet<u32>) -> bo
 
 fn can_update_fleet(
     state: &GuildRequestState,
-    entries: &[crate::proto::ShipidPos],
+    entries: &[(u32, AssaultFleetPosition)],
     now: u32,
 ) -> bool {
-    let changed = entries.iter().any(|entry| {
-        state
-            .assault_fleet
-            .get(&entry.pos)
-            .map(|position| position.ship_id)
-            != Some(entry.ship_id)
-    });
-    changed
-        && entries.iter().all(|entry| {
-            state.assault_fleet.get(&entry.pos).is_none_or(|position| {
-                now >= position
-                    .updated_at
-                    .saturating_add(ASSAULT_FLEET_POSITION_COOLDOWN_SECONDS)
-            })
+    entries.iter().any(|(pos, entry)| {
+        state.assault_fleet.get(pos).is_none_or(|saved| {
+            saved.ship_id != entry.ship_id || saved.equipment != entry.equipment
         })
+    }) && entries.iter().all(|(pos, _)| {
+        state.assault_fleet.get(pos).is_none_or(|saved| {
+            now >= saved
+                .updated_at
+                .saturating_add(ASSAULT_FLEET_POSITION_COOLDOWN_SECONDS)
+        })
+    })
 }
 
 #[cfg(test)]
@@ -1000,6 +1043,16 @@ mod tests {
         assert_eq!((active.start_time, active.complete_time), (110, 3_710));
         assert_eq!(active.personship[1].page_id, 2);
         assert_eq!(active.personship[1].ship_ids, [22, 33]);
+        let (active, _) = state.mission_info(operation, 830);
+        assert_eq!(
+            active
+                .unwrap()
+                .eventnodes
+                .iter()
+                .map(|node| node.status)
+                .collect::<Vec<_>>(),
+            [1, 0, 0]
+        );
         let (active, completed) = state.mission_info(operation, 3_710);
         assert!(active.is_none());
         assert_eq!(completed.unwrap().event_id, MISSION_EVENT_ID);
@@ -1063,29 +1116,24 @@ mod tests {
 
     #[test]
     fn assault_fleet_updates_require_change_and_respect_position_cooldown() {
-        let entries = [crate::proto::ShipidPos {
-            pos: 1,
-            ship_id: 17,
-        }];
+        let saved = AssaultFleetPosition {
+            ship_id: 91,
+            updated_at: 1_000,
+            equipment: Some(vec![(10, 0)]),
+        };
+        let entries = [(
+            1,
+            AssaultFleetPosition {
+                equipment: Some(vec![(20, 0)]),
+                ..saved.clone()
+            },
+        )];
         let state = GuildRequestState {
-            assault_fleet: BTreeMap::from([(
-                1,
-                AssaultFleetPosition {
-                    ship_id: 91,
-                    updated_at: 1_000,
-                },
-            )]),
+            assault_fleet: BTreeMap::from([(1, saved.clone())]),
             ..Default::default()
         };
         assert!(!can_update_fleet(&state, &entries, 2_799));
         assert!(can_update_fleet(&state, &entries, 2_800));
-        assert!(!can_update_fleet(
-            &state,
-            &[crate::proto::ShipidPos {
-                pos: 1,
-                ship_id: 91
-            }],
-            4_000
-        ));
+        assert!(!can_update_fleet(&state, &[(1, saved)], 4_000));
     }
 }

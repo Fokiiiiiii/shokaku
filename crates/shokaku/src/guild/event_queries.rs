@@ -77,7 +77,15 @@ pub fn refresh_mission(ctx: &Ctx<'_>, commander: Commander, request: Cs61023) ->
             return None;
         }
         let state = doc.guild_requests.as_ref()?;
-        Some(state.mission_info(state.active_operation(now)?, now))
+        let (mut event, completed) = state.mission_info(state.active_operation(now)?, now);
+        if let (Some(event), Some(snapshot)) = (&mut event, ctx.snapshot) {
+            super::requests::GuildRequestState::populate_mission_ships(
+                event,
+                &crate::login::roster::Roster::new(snapshot, ctx.grant, doc),
+                commander.0,
+            );
+        }
+        Some((event, completed))
     })?;
     let (event_info, completed_info) = mission.unwrap_or_default();
     Some(Sc61024 {
@@ -147,9 +155,11 @@ pub(crate) fn damage_rank(
     state: &crate::guild::requests::GuildRequestState,
     operation: u32,
 ) -> Vec<RankInfoP61> {
-    let mut list: Vec<_> = state
-        .operation_boss_damage
-        .get(&operation)
+    rank_rows(state.operation_boss_damage.get(&operation))
+}
+
+pub(crate) fn rank_rows(damage: Option<&std::collections::BTreeMap<u32, u32>>) -> Vec<RankInfoP61> {
+    let mut list: Vec<_> = damage
         .into_iter()
         .flat_map(|members| members.iter())
         .filter(|(_, damage)| **damage > 0)

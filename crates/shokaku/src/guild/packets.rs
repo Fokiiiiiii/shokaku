@@ -198,6 +198,11 @@ pub(crate) fn member_liveness(doc: &crate::player::document::PlayerDocument) -> 
             .as_ref()
             .map_or(0, |logistics| logistics.liveness),
     )
+    .saturating_add(
+        doc.guild_requests
+            .as_ref()
+            .map_or(0, |requests| requests.member_liveness),
+    )
 }
 
 pub(crate) fn commander_name(

@@ -1,6 +1,6 @@
 use crate::{
     inventory::ledger as inventory,
-    network::router::Ctx,
+    network::router::{Ctx, Reply},
     packet::Packet,
     player::{document::PlayerDocument, gamedata::GameData},
     proto,
@@ -104,7 +104,15 @@ pub fn build(
     commander: crate::network::router::Commander,
     request: proto::Cs12002,
 ) -> Option<proto::Sc12003> {
-    queue_build(ctx, commander, request, false, |_| Ok(()))
+    build_with_weekly(ctx, commander, request).map(|reply| reply.response)
+}
+
+pub(crate) fn build_with_weekly(
+    ctx: &Ctx<'_>,
+    commander: crate::network::router::Commander,
+    request: proto::Cs12002,
+) -> Option<Reply<proto::Sc12003>> {
+    queue_build(ctx, commander, request, false, true, |_| Ok(()))
 }
 
 pub(crate) fn build_activity(
@@ -112,7 +120,7 @@ pub(crate) fn build_activity(
     commander: crate::network::router::Commander,
     request: proto::Cs12002,
 ) -> Option<proto::Sc12003> {
-    queue_build(ctx, commander, request, true, |_| Ok(()))
+    queue_build(ctx, commander, request, true, false, |_| Ok(())).map(|reply| reply.response)
 }
 
 pub(crate) fn build_event_pool(
@@ -121,7 +129,7 @@ pub(crate) fn build_event_pool(
     request: proto::Cs12002,
     update_activity: impl FnOnce(&mut PlayerDocument) -> Result<(), ()>,
 ) -> Option<proto::Sc12003> {
-    queue_build(ctx, commander, request, false, update_activity)
+    queue_build(ctx, commander, request, false, false, update_activity).map(|reply| reply.response)
 }
 
 fn queue_build(
@@ -129,30 +137,31 @@ fn queue_build(
     commander: crate::network::router::Commander,
     request: proto::Cs12002,
     limited: bool,
+    weekly: bool,
     update_activity: impl FnOnce(&mut PlayerDocument) -> Result<(), ()>,
-) -> Option<proto::Sc12003> {
+) -> Option<Reply<proto::Sc12003>> {
     let mut response = proto::Sc12003 {
         result: 1,
         build_info: Vec::new(),
     };
     let (Some(data), Some(state), Some(base)) = (ctx.gamedata, ctx.player_state, inventory(ctx))
     else {
-        return Some(response);
+        return Some(response.into());
     };
     if request.costtype > 1
         || (limited && request.costtype != 0)
         || request.count == 0
         || request.count > MAX_BUILDS as u32
     {
-        return Some(response);
+        return Some(response.into());
     }
     let Some(pool) = data.world_config("ship_data_create_material", request.id) else {
-        return Some(response);
+        return Some(response.into());
     };
     let ticket_activity = if request.costtype == 1 {
         let Some(activity) = crate::activity::packets::build_ticket_activity(ctx, request.id)
         else {
-            return Some(response);
+            return Some(response.into());
         };
         Some(activity)
     } else {
@@ -273,14 +282,25 @@ fn queue_build(
             doc.regular_build_exchange_count = Some(point_value);
         }
         doc.ship_build_queue = Some(queue);
-        Ok::<_, ()>(())
+        Ok::<_, ()>(if weekly {
+            crate::activity::tasks::record_weekly_progress(ctx, doc, &[(30, request.count)])
+        } else {
+            None
+        })
     })?;
-    if result.is_ok() {
-        response.result = 0;
-    } else {
-        response.build_info.clear();
+    match result {
+        Ok(push) => {
+            response.result = 0;
+            Some(Reply {
+                response,
+                pushes: push.into_iter().collect(),
+            })
+        }
+        Err(_) => {
+            response.build_info.clear();
+            Some(response.into())
+        }
     }
-    Some(response)
 }
 
 fn retirement_drops(data: &GameData, template_id: u32) -> Vec<inventory::Drop> {
@@ -340,6 +360,14 @@ pub fn retire(
     commander: crate::network::router::Commander,
     request: proto::Cs12004,
 ) -> Option<proto::Sc12005> {
+    retire_with_weekly(ctx, commander, request).map(|reply| reply.response)
+}
+
+pub(crate) fn retire_with_weekly(
+    ctx: &Ctx<'_>,
+    commander: crate::network::router::Commander,
+    request: proto::Cs12004,
+) -> Option<Reply<proto::Sc12005>> {
     let mut response = proto::Sc12005 {
         result: 1,
         ship_id_list: Vec::new(),
@@ -347,22 +375,33 @@ pub fn retire(
     let (Some(state), Some(snapshot), Some(_), Some(base)) =
         (ctx.player_state, ctx.snapshot, ctx.gamedata, inventory(ctx))
     else {
-        return Some(response);
+        return Some(response.into());
     };
     let ids = request.ship_id_list;
     let unique = ids.iter().copied().collect::<BTreeSet<_>>();
     if ids.is_empty() || unique.len() != ids.len() || ids.contains(&0) {
-        return Some(response);
+        return Some(response.into());
     }
     let equipment = proto::Sc14001::decode(snapshot.payload(14001)?).ok()?;
     let result = state.write(Some(commander.0), |doc| {
-        retire_ships(ctx, doc, &ids, equipment, Some(&base))
+        retire_ships(ctx, doc, &ids, equipment, Some(&base))?;
+        Ok::<_, ()>(crate::activity::tasks::record_weekly_progress(
+            ctx,
+            doc,
+            &[(31, ids.len() as u32)],
+        ))
     })?;
-    if result.is_ok() {
-        response.result = 0;
-        response.ship_id_list = ids;
+    match result {
+        Ok(push) => {
+            response.result = 0;
+            response.ship_id_list = ids;
+            Some(Reply {
+                response,
+                pushes: push.into_iter().collect(),
+            })
+        }
+        Err(_) => Some(response.into()),
     }
-    Some(response)
 }
 
 pub(crate) fn retire_ships(

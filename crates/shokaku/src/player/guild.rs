@@ -101,6 +101,7 @@ pub fn handle_created(
     state: &crate::player::document::GuildState,
     weekly: Option<&crate::guild::weekly_technology::GuildWeeklyTechnologyState>,
     logistics: Option<&crate::guild::logistics::GuildLogisticsState>,
+    operations: Option<(&crate::guild::requests::GuildRequestState, u32)>,
     now: u32,
 ) -> Option<crate::protocol::Frame> {
     if frame.marker != 0 || frame.packet_id != 60037 {
@@ -110,6 +111,13 @@ pub fn handle_created(
         return None;
     }
     let mut response = crate::guild::packets::created_guild_info(state);
+    if let Some((state, _)) = operations {
+        response.guild.member[0].liveness = state.member_liveness;
+        response.guild.guild_ex.active_event_cnt = state
+            .operations
+            .as_ref()
+            .map_or(0, |operation| operation.active_event_count);
+    }
     let expansion = &mut response.guild.guild_ex;
     if let Some(logistics) = logistics {
         expansion.capital = logistics.capital();
@@ -147,10 +155,11 @@ pub fn handle_created(
 pub(crate) fn project_saved_guild(
     mut response: crate::protocol::Frame,
     logistics: Option<&crate::guild::logistics::GuildLogisticsState>,
+    operations: Option<(&crate::guild::requests::GuildRequestState, u32)>,
     weekly: Option<&crate::guild::weekly_technology::GuildWeeklyTechnologyState>,
     now: u32,
 ) -> Option<crate::protocol::Frame> {
-    if logistics.is_none() && weekly.is_none() {
+    if logistics.is_none() && weekly.is_none() && operations.is_none() {
         return Some(response);
     }
     let mut wire = crate::wire::WireMessage::parse(&response.payload)?;
@@ -194,6 +203,32 @@ pub(crate) fn project_saved_guild(
             0
         };
         expansion.set_varint(6, u64::from(changes));
+    }
+    if let Some((state, commander)) = operations {
+        if let Some(operation) = &state.operations {
+            let count = expansion.last_varint(8).unwrap_or_default();
+            expansion.set_varint(
+                8,
+                count
+                    .saturating_add(u64::from(operation.active_event_count))
+                    .min(u64::from(u32::MAX)),
+            );
+        }
+        for field in guild.fields.iter_mut().filter(|field| field.tag == 2) {
+            if let crate::wire::WireValue::LengthDelimited(bytes) = &mut field.value
+                && let Some(mut member) = crate::wire::WireMessage::parse(bytes)
+                && member.last_varint(3) == Some(u64::from(commander))
+            {
+                let value = member.last_varint(1).unwrap_or_default();
+                member.set_varint(
+                    1,
+                    value
+                        .saturating_add(u64::from(state.member_liveness))
+                        .min(u64::from(u32::MAX)),
+                );
+                *bytes = member.encode();
+            }
+        }
     }
     guild.set_length_delimited(4, expansion.encode());
     wire.set_length_delimited(1, guild.encode());
@@ -334,7 +369,7 @@ mod tests {
             commander_adv: String::new(),
             chat: Vec::new(),
         };
-        assert!(handle_created(&frame, &guild, None, None, 0).is_none());
+        assert!(handle_created(&frame, &guild, None, None, None, 0).is_none());
     }
 
     #[test]

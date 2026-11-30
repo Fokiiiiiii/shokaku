@@ -18,7 +18,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 pub(crate) struct LevelSnapshot(Mutex<Option<(u32, Arc<Snapshot>)>>);
 
 #[derive(Default)]
-pub(crate) struct ItemUseReplay(Option<(u32, Frame, Vec<u8>)>);
+pub(crate) struct ItemUseReplay(
+    Option<(u32, Frame, Vec<u8>)>,
+    shokaku::guild::logistics::DonationRollover,
+);
 
 #[derive(Clone)]
 pub(crate) struct Handlers {
@@ -54,6 +57,8 @@ impl Handlers {
             eprintln!("packet in {} {}", frame.packet_id, frame.packet_index);
         }
         let commander = session.authenticated;
+        let now = shokaku::network::router::Clock::unix_seconds(&SystemClock);
+        let tasks = item_use.1.observe(commander, now);
         let response = match &item_use.0 {
             Some((owner, request, bytes))
                 if commander == Some(*owner)
@@ -64,6 +69,23 @@ impl Handlers {
                 Some(bytes.clone())
             }
             _ => self.respond(session, &frame),
+        };
+        if commander != session.authenticated {
+            item_use.1.observe(session.authenticated, now);
+        }
+        if frame.packet_index != 0 {
+            item_use.0 = match (frame.packet_id, commander, response.as_ref()) {
+                (15002, Some(owner), Some(bytes)) => Some((owner, frame, bytes.clone())),
+                _ => None,
+            };
+        }
+        let response = if let Some(tasks) = tasks {
+            use prost::Message;
+            let mut bytes = encode_frame(62031, 0, &tasks.encode_to_vec())?;
+            bytes.extend(response.unwrap_or_default());
+            Some(bytes)
+        } else {
+            response
         };
         if (self.observe_packets || self.frame_log.is_some())
             && let Some(bytes) = response.as_ref()
@@ -77,12 +99,6 @@ impl Handlers {
                     eprintln!("packet out {} {}", packet.packet_id, packet.packet_index);
                 }
             }
-        }
-        if frame.packet_index != 0 {
-            item_use.0 = match (frame.packet_id, commander, response.as_ref()) {
-                (15002, Some(owner), Some(bytes)) => Some((owner, frame, bytes.clone())),
-                _ => None,
-            };
         }
         response
     }

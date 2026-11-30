@@ -120,6 +120,21 @@ fn guild_event_join_recommendation_and_report_rank_follow_lua_flow() {
     let mut document: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
     document["guild_membership"] = serde_json::json!("joined");
+    let guild = shokaku::proto::Sc60000 {
+        guild: shokaku::proto::GuildInfo {
+            base: shokaku::proto::GuildBaseInfo {
+                id: 42,
+                ..Default::default()
+            },
+            member: vec![shokaku::proto::MemberInfo {
+                id: 190001,
+                liveness: 7,
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    };
+    document["guild_info"] = serde_json::json!(guild.encode_to_vec());
     let ship_id = 77_777;
     assert!(!snapshot.owned_ship_ids().contains(&ship_id));
     let ship = shokaku::proto::Shipinfo {
@@ -186,9 +201,13 @@ fn guild_event_join_recommendation_and_report_rank_follow_lua_flow() {
     );
 
     drop((server, auth));
-    let stored: serde_json::Value =
+    let mut stored: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
     assert_eq!(stored["guild_requests"]["joined_operation_at"], started_at);
+    assert_eq!(stored["guild_requests"]["member_liveness"], 1);
+    assert_eq!(stored["guild_logistics"]["operation_rank"]["total"], 1);
+    stored["guild_logistics"]["liveness"] = serde_json::json!(5);
+    std::fs::write(&state_path, serde_json::to_vec(&stored).unwrap()).unwrap();
     let (server, unauth, mut auth) = common::launch(&path, &state_path, None);
     drop(unauth);
     common::login(&mut auth);
@@ -199,6 +218,18 @@ fn guild_event_join_recommendation_and_report_rank_follow_lua_flow() {
         .unwrap();
     assert_eq!((operation.is_participant, operation.join_times), (1, 1));
     assert!(operation.base_events[0].personship.is_empty());
+    common::send(&mut auth, 61031, 81, &Cs61031 { r#type: 0 }.encode_to_vec());
+    assert_ne!(
+        Sc61032::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice())
+            .unwrap()
+            .result,
+        0
+    );
+    use shokaku::proto::{Cs61011, Sc61012};
+    common::send(&mut auth, 61011, 82, &Cs61011 { r#type: 0 }.encode_to_vec());
+    let fleet =
+        Sc61012::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice()).unwrap();
+    assert_eq!(fleet.recommends, recommendations.recommends);
 
     use shokaku::proto::{Cs61003, Sc61004, ShipidPos};
     common::send(
@@ -240,6 +271,23 @@ fn guild_event_join_recommendation_and_report_rank_follow_lua_flow() {
     let dispatched = &operation.base_events[0];
     assert_eq!(dispatched.complete_time - dispatched.start_time, 3600);
     assert_eq!(dispatched.personship[0].ship_ids, [ship_id]);
+    assert_eq!(dispatched.shipinevent.len(), 1);
+    assert_eq!(
+        (
+            dispatched.shipinevent[0].user_id,
+            dispatched.shipinevent[0].ship_id,
+            dispatched.shipinevent[0].template_id
+        ),
+        (190001, ship_id, 1001),
+    );
+    assert_eq!(
+        dispatched
+            .eventnodes
+            .iter()
+            .map(|node| (node.position, node.status))
+            .collect::<Vec<_>>(),
+        [(20, 0), (50, 0), (80, 0)]
+    );
     for index in 68..=69 {
         common::send(
             &mut auth,
@@ -285,6 +333,13 @@ fn guild_event_join_recommendation_and_report_rank_follow_lua_flow() {
         ..Default::default()
     };
     common::send(&mut auth, 40001, 71, &begin.encode_to_vec());
+    assert_eq!(
+        Sc40002::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice())
+            .unwrap()
+            .result,
+        0
+    );
+    common::send(&mut auth, 40001, 83, &begin.encode_to_vec());
     assert_eq!(
         Sc40002::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice())
             .unwrap()
@@ -340,6 +395,64 @@ fn guild_event_join_recommendation_and_report_rank_follow_lua_flow() {
         .reports;
     assert_eq!(reports.len(), 1);
     assert_eq!((reports[0].event_id, reports[0].event_type), (90_001, 2));
+    let initial_id = reports[0].id;
+    assert_eq!(reports[0].status, 0);
+    common::send(&mut auth, 60037, 88, &[8, 0]);
+    let guild =
+        shokaku::proto::Sc60000::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice())
+            .unwrap();
+    assert_eq!(guild.guild.member[0].liveness, 23);
+    drop((server, auth));
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    assert_eq!(saved["guild_requests"]["member_liveness"], 11);
+    saved["guild_requests"]["boss_day"] = serde_json::Value::Null;
+    std::fs::write(&state_path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    let (server, unauth, mut auth) = common::launch(&path, &state_path, None);
+    drop(unauth);
+    common::login(&mut auth);
+    common::send(&mut auth, 40001, 84, &begin.encode_to_vec());
+    assert_eq!(
+        Sc40002::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice())
+            .unwrap()
+            .result,
+        0
+    );
+    let finish = Cs40003 {
+        enemy_info: vec![Enemyinfo {
+            enemy_id: 1,
+            damage_taken: 100_000,
+            total_hp: 100_000,
+        }],
+        ..finish
+    };
+    common::send(&mut auth, 40003, 85, &finish.encode_to_vec());
+    assert_eq!(
+        Sc40004::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice())
+            .unwrap()
+            .result,
+        0
+    );
+    common::send(
+        &mut auth,
+        61017,
+        86,
+        &Cs61017 { index: initial_id }.encode_to_vec(),
+    );
+    let reports = Sc61018::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice())
+        .unwrap()
+        .reports;
+    assert_eq!(reports.len(), 1);
+    assert!(reports[0].id > initial_id);
+    assert_eq!(reports[0].status, 1);
+    for (id, damage) in [(initial_id, 12_345), (reports[0].id, 100_000)] {
+        common::send(&mut auth, 61037, 87, &Cs61037 { id }.encode_to_vec());
+        let rows = Sc61038::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice())
+            .unwrap()
+            .list;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].damage, damage);
+    }
     drop((server, auth));
     assert_eq!(
         stored["guild_requests"]["recommended_assault_ships"][0]["ship_id"],

@@ -213,6 +213,36 @@ impl<'a> Roster<'a> {
         }
         Some(bytes)
     }
+    pub(crate) fn effective_ship(&self, id: u32) -> Option<crate::proto::Shipinfo> {
+        let raw = crate::login::snapshot::normalize_snapshot_ship(&self.ship_bytes(id)?)?;
+        let mut ship = crate::proto::Shipinfo::decode(raw.as_slice()).ok()?;
+        if let Some(progress) = self
+            .doc
+            .academy
+            .as_ref()
+            .and_then(|state| state.ship_updates.get(&id))
+            .and_then(|bytes| crate::proto::Shipinfo::decode(bytes.as_slice()).ok())
+        {
+            ship.skill_id_list = progress.skill_id_list;
+        }
+        if let Some(slots) = crate::ship::equipment_build_quick::effective_slots(self, self.doc, id)
+        {
+            ship.equip_info_list = (1..=slots.keys().copied().max().unwrap_or(0))
+                .map(|slot| {
+                    slots
+                        .get(&slot)
+                        .map_or_else(crate::proto::EquipskinInfo::default, |item| {
+                            crate::proto::EquipskinInfo {
+                                id: item.id,
+                                skin_id: item.skin_id,
+                            }
+                        })
+                })
+                .collect();
+        }
+        Some(ship)
+    }
+
     pub fn ship(&self, id: u32) -> Option<ShipView> {
         let bytes = self.ship_bytes(id)?;
         let ship = WireMessage::parse(&bytes)?;
