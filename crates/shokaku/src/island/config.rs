@@ -101,6 +101,10 @@ pub(crate) struct ProductionPlace {
 pub(crate) struct RanchAnimal {
     pub(crate) slot_id: u32,
     pub(crate) unlock: u32,
+    #[serde(default)]
+    pub(crate) efficiency_gains_num: u32,
+    #[serde(default)]
+    pub(crate) efficiency_cost: u32,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -266,6 +270,23 @@ pub(crate) struct IslandBuff {
     pub(crate) type_duel: Vec<u32>,
     #[serde(default, deserialize_with = "list")]
     pub(crate) buff_duel: Vec<u32>,
+}
+
+impl IslandBuff {
+    pub(crate) fn bonus_for(&self, place: u32) -> u32 {
+        if self.type_use[0].as_array().is_some_and(|places| {
+            places
+                .iter()
+                .any(|id| id.as_u64() == Some(u64::from(place)))
+        }) {
+            self.type_use[1]
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .unwrap_or(0)
+        } else {
+            0
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -587,6 +608,66 @@ fn leap(year: u32) -> bool {
 }
 
 impl IslandConfig {
+    pub(crate) fn ship_skill_buffs(
+        &self,
+        ship: &crate::proto::PbIslandShip,
+    ) -> impl Iterator<Item = &IslandBuff> {
+        self.characters
+            .get(&ship.id)
+            .filter(|row| ship.break_lv >= row.skill_unlock)
+            .and_then(|row| self.chara_skills.get(&row.skill_id))
+            .and_then(|row| {
+                row.skill_effect
+                    .get(ship.skill_lv.saturating_sub(1) as usize)
+            })
+            .and_then(|row| crate::player::gamedata::value_entries_from(row.clone()).ok())
+            .into_iter()
+            .flatten()
+            .filter_map(|id| self.buffs.get(&(u32::try_from(id.as_u64()?).ok()?)))
+    }
+
+    pub(crate) fn delegation_power(
+        &self,
+        ship: &crate::proto::PbIslandShip,
+        place: u32,
+        base: u32,
+    ) -> u32 {
+        let reduction = self
+            .ship_skill_buffs(ship)
+            .filter(|buff| buff.buff_type == 103)
+            .map(|buff| buff.bonus_for(place))
+            .fold(0, u32::saturating_add);
+        ((u64::from(base) * u64::from(100u32.saturating_sub(reduction)) / 100) as u32).max(1)
+    }
+
+    pub(crate) fn ship_max_power(&self, ship: &crate::proto::PbIslandShip) -> u32 {
+        self.characters.get(&ship.id).map_or(100, |row| {
+            row.upgrade_power
+                .iter()
+                .take(ship.break_lv as usize)
+                .copied()
+                .fold(row.power, u32::saturating_add)
+        })
+    }
+
+    pub(crate) fn ranch_extra(
+        &self,
+        area: &crate::proto::PbIslandAppointArea,
+    ) -> crate::proto::PbIslandPartEffect {
+        let mut effect = crate::proto::PbIslandPartEffect::default();
+        for animal in area
+            .part_list
+            .iter()
+            .filter_map(|id| self.ranch_animals.get(id))
+            .filter(|row| row.slot_id == area.id)
+        {
+            effect.main_extra = effect
+                .main_extra
+                .saturating_add(animal.efficiency_gains_num);
+            effect.cost_extra = effect.cost_extra.saturating_add(animal.efficiency_cost);
+        }
+        effect
+    }
     #[cfg(test)]
     pub(crate) fn load(dir: &std::path::Path) -> io::Result<Self> {
         let source = Catalog::new(dir);

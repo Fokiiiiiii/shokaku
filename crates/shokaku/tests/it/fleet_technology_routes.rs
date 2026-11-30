@@ -38,6 +38,66 @@ fn state_file(
 }
 
 #[test]
+fn fleet_technology_accepts_value_above_one_hundred_from_jp_table() {
+    use shokaku::proto::{Cs64009, Sc64010, Techset};
+    let Some(path) = common::rewrite_fixture(100, 0, false) else {
+        return;
+    };
+    let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
+    let state = state_file(
+        snapshot.authenticated_profile(190001).unwrap(),
+        serde_json::json!({}),
+    );
+    let data = common::gamedata_dir();
+    let rows = (1..=210)
+        .map(|id| {
+            (
+                id.to_string(),
+                serde_json::json!({
+                    "add_get_shiptype": [1], "add_get_attr": 1, "add_get_value": 1
+                }),
+            )
+        })
+        .collect::<serde_json::Map<_, _>>();
+    std::fs::write(
+        data.join("fleet_tech_ship_template.json"),
+        serde_json::to_vec(&rows).unwrap(),
+    )
+    .unwrap();
+    let native = std::env::var_os("SHOKAKU_TEST_GAMEDATA").map(std::path::PathBuf::from);
+    let (server, _, mut auth) =
+        common::launch(&path, &state, Some(native.as_deref().unwrap_or(&data)));
+    common::login(&mut auth);
+    for (value, result) in [(101, 0), (u32::MAX, 1)] {
+        common::send(
+            &mut auth,
+            64009,
+            7,
+            &Cs64009 {
+                techset_list: vec![Techset {
+                    ship_type: 1,
+                    attr_type: 1,
+                    set_value: value,
+                }],
+            }
+            .encode_to_vec(),
+        );
+        let response =
+            Sc64010::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice()).unwrap();
+        assert_eq!(response.result, result);
+    }
+    let stored: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+    assert_eq!(
+        stored["fleet_technology_attr_additions"][0]["set_value"],
+        101
+    );
+    drop((server, auth));
+    std::fs::remove_file(state).unwrap();
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir_all(data).unwrap();
+}
+#[test]
 fn research_start_spends_gold_and_projects_study_state() {
     let Some(path) = common::rewrite_fixture_custom(100, 0, false, |player| {
         if let Some(gold) = player

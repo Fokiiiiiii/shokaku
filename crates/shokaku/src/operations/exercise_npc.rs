@@ -483,6 +483,9 @@ pub(crate) fn finish(ctx: &Ctx<'_>, commander: Commander, req: Cs40003) -> Optio
             .ship_updates
             .extend(updates);
         let target_list = redraw(ctx, doc, generation).ok_or(())?;
+        crate::ship::meta_character::record_training(ctx, doc, |rule| {
+            u32::from(rule["sub_type"].as_u64() == Some(27))
+        });
         Ok::<_, ()>(
             Reply::from(Sc40004 {
                 drop_info: drops,

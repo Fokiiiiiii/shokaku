@@ -328,6 +328,18 @@ pub(crate) fn battle_finish_with_tasks(
             if let Some(data) = ctx.gamedata {
                 crate::world::tasks::refresh_progress(world, data);
             }
+            if reply.result == 0 && request.score.unwrap_or_default() > 1 {
+                let level = ctx
+                    .gamedata
+                    .and_then(|data| {
+                        data.world_config("world_chapter_template", world.map_template)
+                    })
+                    .and_then(|row| row["expedition_level"].as_u64())
+                    .unwrap_or(0);
+                crate::ship::meta_character::record_battle_training(
+                    ctx, doc, &request, true, level,
+                );
+            }
             Ok::<_, ()>(reply)
         })?;
         return Some(
@@ -488,6 +500,16 @@ pub(crate) fn battle_finish_with_tasks(
             let mut battle = doc.battle_packets.clone().unwrap_or_default();
             if settles_daily {
                 drops = settle_daily_victory(ctx, doc, &mut battle, request.data).ok_or(())?;
+            }
+            if won && (request.system == 1 || settles_daily) {
+                let level = ctx
+                    .gamedata
+                    .and_then(|data| data.expedition(request.data))
+                    .and_then(|row| row.level)
+                    .unwrap_or(0);
+                crate::ship::meta_character::record_battle_training(
+                    ctx, doc, &request, false, level,
+                );
             }
             if won && let Some(snapshot) = ctx.snapshot {
                 let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, doc);

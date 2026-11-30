@@ -194,6 +194,8 @@ pub struct PlayerDocument {
     pub compensation: Option<crate::mail::compensation::CompensationState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub island: Option<crate::island::snapshot::IslandState>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub island_public_snapshots: BTreeMap<u32, Vec<u8>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub island_task_refresh_legacy: Option<crate::island::task_refresh::RefreshState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -707,6 +709,7 @@ impl Default for PlayerDocument {
             world_meta: None,
             world_boss: None,
             island: None,
+            island_public_snapshots: BTreeMap::new(),
             island_task_refresh_legacy: None,
             island_order_period: None,
             island_restaurant_day: 0,

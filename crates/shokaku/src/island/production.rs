@@ -89,7 +89,12 @@ fn finish_inner(s: &mut Sc21201, c: &IslandConfig, now: u32, req: &Cs21503) -> O
                 id: a.formula_id,
                 num: count,
             }],
-            main_num: 0,
+            main_num: a
+                .times_extra
+                .iter()
+                .take(count as usize)
+                .map(|row| row.main_extra)
+                .sum(),
             other_num: 0,
         };
         build.award_list.push(award.clone());
@@ -108,8 +113,11 @@ fn finish_inner(s: &mut Sc21201, c: &IslandConfig, now: u32, req: &Cs21503) -> O
         super::ship_care::grant_exp(ship, c, exp)?;
         ship.power = ship
             .power
-            .saturating_add(f.stamina_cost.saturating_mul(left))
-            .min(100);
+            .saturating_add(
+                c.delegation_power(ship, req.build_id, f.stamina_cost)
+                    .saturating_mul(left),
+            )
+            .min(c.ship_max_power(ship));
         ship.work_place = PbShipWorkPlace::default();
         if left > 0 {
             ship.recover_time = now;
@@ -118,8 +126,18 @@ fn finish_inner(s: &mut Sc21201, c: &IslandConfig, now: u32, req: &Cs21503) -> O
         recover = ship.recover_time;
     }
     let items = &mut s.island.private_data.as_mut()?.item_list;
+    let extra_cost: u32 = a
+        .times_extra
+        .iter()
+        .skip(count as usize)
+        .map(|row| row.cost_extra)
+        .sum();
     for [id, num] in &f.commission_cost {
-        add(items, *id, num.saturating_mul(left));
+        add(
+            items,
+            *id,
+            num.saturating_mul(left).saturating_add(extra_cost),
+        );
     }
     Some(Sc21504 {
         result: 0,
@@ -138,7 +156,7 @@ fn award_inner(s: &mut Sc21201, c: &IslandConfig, now: u32, req: &Cs21505) -> Op
         .build_list
         .iter_mut()
         .find(|b| b.id == req.build_id)?;
-    let (formula_id, count, start_time, rest_time_list, get_times) = match req.r#type {
+    let (formula_id, count, start_time, rest_time_list, get_times, main_extra) = match req.r#type {
         1 => {
             let a = build
                 .ship_appoint_list
@@ -153,7 +171,7 @@ fn award_inner(s: &mut Sc21201, c: &IslandConfig, now: u32, req: &Cs21505) -> Op
                 .saturating_add(a.cost_time_list[..count].iter().sum::<u32>());
             a.cost_time_list.drain(..count);
             let extra = count.min(a.times_extra.len());
-            a.times_extra.drain(..extra);
+            let main_extra = a.times_extra.drain(..extra).map(|row| row.main_extra).sum();
             a.get_times += count as u32;
             (
                 a.formula_id,
@@ -161,6 +179,7 @@ fn award_inner(s: &mut Sc21201, c: &IslandConfig, now: u32, req: &Cs21505) -> Op
                 a.start_time,
                 a.cost_time_list.clone(),
                 count as u32,
+                main_extra,
             )
         }
         2 => {
@@ -172,6 +191,7 @@ fn award_inner(s: &mut Sc21201, c: &IslandConfig, now: u32, req: &Cs21505) -> Op
                 0,
                 vec![],
                 a.formula_drop_list.first().map_or(0, |x| x.num),
+                a.main_num,
             )
         }
         _ => return None,
@@ -190,6 +210,9 @@ fn award_inner(s: &mut Sc21201, c: &IslandConfig, now: u32, req: &Cs21505) -> Op
     }
     let f = c.formulas.get(&formula_id)?;
     let mut drops = product(f, count, false);
+    if let Some(main) = drops.first_mut() {
+        main.number = main.number.saturating_add(main_extra);
+    }
     grant(s, &drops)?;
     if count != 0 && req.build_id == super::buildings::TECHNOLOGY_SITE {
         let (&id, tech) = c

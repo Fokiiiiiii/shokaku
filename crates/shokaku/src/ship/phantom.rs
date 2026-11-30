@@ -63,6 +63,12 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs12210) -> Option<Sc
             let view = roster.ship(request.ship_id).ok_or(())?;
             let bytes = roster.ship_bytes(request.ship_id).ok_or(())?;
             let ship = Shipinfo::decode(bytes.as_slice()).map_err(|_| ())?;
+            let level = doc
+                .academy
+                .as_ref()
+                .and_then(|academy| academy.ship_updates.get(&ship.id))
+                .and_then(|bytes| Shipinfo::decode(bytes.as_slice()).ok())
+                .map_or(ship.level, |progress| progress.level);
             let research = ctx
                 .gamedata
                 .and_then(|data| {
@@ -71,13 +77,13 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs12210) -> Option<Sc
                 })
                 .unwrap_or(false);
             if !research
-                || ship.level < UNLOCK_LEVEL
+                || level < UNLOCK_LEVEL
                 || view.owned_phantoms.contains(&request.skin_shadow_id)
             {
                 return Err(());
             }
             match request.skin_shadow_id {
-                1 if ship.level >= LEVEL_TARGET => (),
+                1 if level >= LEVEL_TARGET => (),
                 2 if ship
                     .strength_list
                     .first()

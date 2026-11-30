@@ -208,6 +208,39 @@ fn open(
     } else {
         vec![]
     };
+    let global = &s.island.private_data.as_ref()?.global_buff;
+    let ships = &public.ship_sys.ship_list;
+    let mut assigned = std::collections::BTreeSet::new();
+    let mut assistant_bonus = 0u32;
+    for post in req.post_list.iter().filter(|post| post.ship_id != 0) {
+        if !assigned.insert(post.ship_id) {
+            return None;
+        }
+        let ship = ships.iter().find(|ship| ship.id == post.ship_id)?;
+        assistant_bonus = c
+            .ship_skill_buffs(ship)
+            .filter(|buff| buff.buff_type == 601)
+            .chain(ship.buff_list.iter().filter_map(|entry| {
+                c.buffs.get(&entry.id).filter(|buff| {
+                    buff.buff_type == 601 && now < entry.start_time.saturating_add(buff.buff_time)
+                })
+            }))
+            .map(|buff| buff.bonus_for(req.trade_id))
+            .fold(assistant_bonus, u32::saturating_add);
+    }
+    assistant_bonus = global
+        .forever_list
+        .iter()
+        .filter_map(|id| ships.iter().find(|ship| ship.id == *id))
+        .flat_map(|ship| c.ship_skill_buffs(ship))
+        .filter(|buff| buff.buff_type == 603)
+        .chain(global.limit_list.iter().filter_map(|entry| {
+            c.buffs.get(&entry.id).filter(|buff| {
+                buff.buff_type == 603 && now < entry.start_time.saturating_add(buff.buff_time)
+            })
+        }))
+        .map(|buff| buff.bonus_for(req.trade_id))
+        .fold(assistant_bonus, u32::saturating_add);
     let trade = public
         .trade_sys
         .trade_list
@@ -243,20 +276,22 @@ fn open(
         pay(items, food.food_id, food.num)?;
         let amount = left.min(food.num).max(1);
         left = left.saturating_sub(amount);
-        let price = c.items.get(&food.food_id)?.order_price
-            * c.number("island_manage_price_coefficient").unwrap_or(100)
-            / 100;
+        let price = c.items.get(&food.food_id)?.order_price;
+        let event_bonus = event
+            .iter()
+            .find(|x| x.food_id == food.food_id)
+            .map_or(0, |x| x.add_per);
         trade.sell_list.push(PbTradeSellFood {
             food_id: food.food_id,
             num: amount,
-            sell_money: amount
-                * price
-                * (100
-                    + event
-                        .iter()
-                        .find(|x| x.food_id == food.food_id)
-                        .map_or(0, |x| x.add_per))
-                / 100,
+            sell_money: u32::try_from(
+                u128::from(amount)
+                    * u128::from(price)
+                    * u128::from(c.number("island_manage_price_coefficient").unwrap_or(100))
+                    * (100 + u128::from(event_bonus) + u128::from(assistant_bonus))
+                    / 10_000,
+            )
+            .ok()?,
         });
         if food.num > amount {
             trade.rest_list.push(PbTradeFood {

@@ -48,8 +48,21 @@ impl Packet for SetResearchFocus {
     type Response = Sc63010;
 }
 
-pub(crate) fn next_offers(state: &mut TechnologyResearchState, seed: u32) -> Vec<u32> {
-    let mut candidates = OFFER_CANDIDATES;
+pub(crate) fn next_offers(
+    state: &mut TechnologyResearchState,
+    seed: u32,
+    data: Option<&crate::player::gamedata::GameData>,
+) -> Vec<u32> {
+    let mut candidates: Vec<_> = data
+        .and_then(|data| data.world_table("technology_data_template"))
+        .into_iter()
+        .flatten()
+        .filter(|(_, row)| row.get("blueprint_version").and_then(uint) == Some(state.focus.max(1)))
+        .map(|(&id, _)| id)
+        .collect();
+    if candidates.is_empty() {
+        candidates = OFFER_CANDIDATES.to_vec();
+    }
     let mut random = seed ^ state.candidate_cursor.wrapping_mul(0x9e37_79b9);
     if random == 0 {
         random = 0xa341_316c;
@@ -60,7 +73,8 @@ pub(crate) fn next_offers(state: &mut TechnologyResearchState, seed: u32) -> Vec
         random ^= random << 5;
         candidates.swap(index, random as usize % (index + 1));
     }
-    let offers = candidates[..5].to_vec();
+    candidates.truncate(5);
+    let offers = candidates;
     state.candidate_cursor = state.candidate_cursor.wrapping_add(1);
     state.offers = offers.clone();
     offers
@@ -76,9 +90,84 @@ pub(crate) fn refresh_list(state: &TechnologyResearchState) -> Vec<Technologyref
         technologys: state
             .offers
             .iter()
-            .map(|id| Technologyinfo { id: *id, time: 0 })
+            .map(|id| Technologyinfo {
+                id: *id,
+                time: if *id == state.tech_id && state.refresh_id == RESEARCH_POOL_ID {
+                    state.finish_time
+                } else {
+                    0
+                },
+            })
             .collect(),
     }]
+}
+
+pub(crate) fn project_research(
+    packet: &mut crate::proto::Sc63000,
+    state: &TechnologyResearchState,
+    now: u32,
+) {
+    packet.refresh_flag = u32::from(
+        state.refreshed_day != 0
+            && state.refreshed_day == now.saturating_add(SERVER_DAY_OFFSET_SECONDS) / 86_400,
+    );
+    let offers = refresh_list(state);
+    for pool in offers {
+        if let Some(existing) = packet.refresh_list.iter_mut().find(|row| row.id == pool.id) {
+            *existing = pool;
+        } else {
+            packet.refresh_list.push(pool);
+        }
+    }
+    if state.focus != 0
+        && !packet
+            .refresh_list
+            .iter()
+            .any(|pool| pool.id == RESEARCH_POOL_ID)
+    {
+        packet.refresh_list.push(Technologyrefresh {
+            id: RESEARCH_POOL_ID,
+            target: state.focus,
+            technologys: Vec::new(),
+        });
+    }
+    for pool in &mut packet.refresh_list {
+        if pool.id == RESEARCH_POOL_ID {
+            pool.target = state.focus;
+        }
+        for offer in &mut pool.technologys {
+            offer.time = if state.refresh_id == pool.id && state.tech_id == offer.id {
+                state.finish_time
+            } else {
+                0
+            };
+        }
+    }
+    if state.tech_id != 0 {
+        let index = packet
+            .refresh_list
+            .iter()
+            .position(|pool| pool.id == state.refresh_id)
+            .unwrap_or_else(|| {
+                packet.refresh_list.push(Technologyrefresh {
+                    id: state.refresh_id,
+                    target: state.focus,
+                    technologys: Vec::new(),
+                });
+                packet.refresh_list.len() - 1
+            });
+        let pool = &mut packet.refresh_list[index];
+        if !pool
+            .technologys
+            .iter()
+            .any(|offer| offer.id == state.tech_id)
+        {
+            pool.technologys.push(Technologyinfo {
+                id: state.tech_id,
+                time: state.finish_time,
+            });
+        }
+    }
 }
 
 fn uint(value: &serde_json::Value) -> Option<u32> {
@@ -399,7 +488,7 @@ pub fn finish(ctx: &Ctx<'_>, commander: Commander, req: Cs63003) -> Option<Sc630
         state.tech_id = 0;
         state.refresh_id = 0;
         state.finish_time = 0;
-        next_offers(state, now);
+        next_offers(state, now, Some(data));
         Ok((refresh_list(state), drops))
     })?;
     Some(match result {
@@ -455,7 +544,7 @@ pub fn refresh(ctx: &Ctx<'_>, commander: Commander, req: Cs63007) -> Option<Sc63
             return Err(());
         }
         state.refreshed_day = today;
-        next_offers(state, now);
+        next_offers(state, now, ctx.gamedata);
         Ok(refresh_list(state))
     })?;
     Some(match result {
@@ -491,8 +580,8 @@ mod tests {
     #[test]
     fn offer_rotation_is_deterministic_and_persisted_in_state() {
         let mut state = TechnologyResearchState::default();
-        let first = next_offers(&mut state, 1_700_000_000);
-        let second = next_offers(&mut state, 1_700_000_000);
+        let first = next_offers(&mut state, 1_700_000_000, None);
+        let second = next_offers(&mut state, 1_700_000_000, None);
         assert_eq!(first.len(), 5);
         assert_eq!(second.len(), 5);
         assert!(first.iter().all(|id| OFFER_CANDIDATES.contains(id)));

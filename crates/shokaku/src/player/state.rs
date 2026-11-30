@@ -707,6 +707,7 @@ impl PlayerState {
             .island
             .as_ref()
             .is_some_and(|state| !state.valid(document.commander_id))
+            || !crate::island::snapshot::valid_public_snapshots(&document.island_public_snapshots)
         {
             return Err(invalid());
         }

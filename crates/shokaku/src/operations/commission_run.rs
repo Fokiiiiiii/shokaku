@@ -405,6 +405,9 @@ pub fn finish(
             academy.ship_updates.insert(ship.id, ship.encode_to_vec());
         }
         doc.inventory = Some(next_ledger);
+        crate::ship::meta_character::record_training(ctx, doc, |rule| {
+            u32::from(rule["sub_type"].as_u64() == Some(80))
+        });
         doc.commission_runs.insert(
             request.id,
             CommissionRun {

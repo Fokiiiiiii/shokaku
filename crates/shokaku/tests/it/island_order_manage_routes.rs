@@ -27,6 +27,32 @@ fn island_order_manage_routes_complete() {
     drop(auth);
     drop(server);
     island.island.public_data.ability_list.push(77);
+    island
+        .island
+        .public_data
+        .ship_sys
+        .ship_list
+        .push(PbIslandShip {
+            id: 10110,
+            break_lv: 2,
+            skill_lv: 1,
+            power: 100,
+            ..Default::default()
+        });
+    island
+        .island
+        .public_data
+        .trade_sys
+        .trade_list
+        .push(PbIslandTrade {
+            id: 601,
+            lv: 1,
+            post_list: vec![PbTradePost {
+                post_id: 1,
+                ship_id: 0,
+            }],
+            ..Default::default()
+        });
     let private = island.island.private_data.as_mut().unwrap();
     private.item_list = vec![
         PbIslandItem { id: 10, num: 2 },
@@ -66,6 +92,19 @@ fn island_order_manage_routes_complete() {
     document["island"]["snapshot"] = serde_json::to_value(island.encode_to_vec()).unwrap();
     std::fs::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
     let data = common::gamedata_dir();
+    for (name, contents) in [
+        (
+            "island_chara_template",
+            r#"{"10110":{"power":100,"upgrade_level":[10,1],"upgrade_material":[],"upgrade_power":[0,10],"skill_id":1,"skill_unlock":2}}"#,
+        ),
+        ("island_chara_skill", r#"{"1":{"skill_effect":[[9]]}}"#),
+        (
+            "island_buff_template",
+            r#"{"9":{"buff_type":601,"type_use":[[601],5]}}"#,
+        ),
+    ] {
+        std::fs::write(data.join(format!("{name}.json")), contents).unwrap();
+    }
     std::fs::write(data.join("island_item_data_template.json"), r#"{"10":{"type":1,"group_max":999,"rarity":1,"order_price":100},"11":{"type":1,"group_max":999,"rarity":1,"order_price":20}}"#).unwrap();
     std::fs::write(data.join("island_manage_restaurant.json"), r#"{"601":{"ability_id":77,"assistant_slot":[],"opening_time":100,"opening_number":1,"item_id":[[11,1]]}}"#).unwrap();
     std::fs::write(
@@ -123,7 +162,10 @@ fn island_order_manage_routes_complete() {
         3,
         &Cs21418 {
             trade_id: 601,
-            post_list: vec![],
+            post_list: vec![PbTradePost {
+                post_id: 1,
+                ship_id: 10110,
+            }],
             food_list: vec![PbTradeFood {
                 food_id: 11,
                 num: 5,
@@ -136,11 +178,11 @@ fn island_order_manage_routes_complete() {
         }
         .encode_to_vec(),
     );
+    let opened =
+        Sc21419::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice()).unwrap();
     assert_eq!(
-        Sc21419::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice())
-            .unwrap()
-            .result,
-        0
+        (opened.result, opened.trade_data.sell_list[0].sell_money),
+        (0, 63)
     );
     common::send(
         &mut auth,
@@ -173,7 +215,7 @@ fn island_order_manage_routes_complete() {
     );
     let response =
         Sc21421::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice()).unwrap();
-    assert_eq!((response.result, response.drop_list[0].number), (0, 60));
+    assert_eq!((response.result, response.drop_list[0].number), (0, 63));
     drop(auth);
     drop(server);
     std::fs::remove_file(state_path).unwrap();

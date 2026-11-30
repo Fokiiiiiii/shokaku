@@ -10,7 +10,6 @@ use crate::{
 use prost::Message;
 
 const INVALID: u32 = 1;
-const MAX_BLUEPRINT_STATE_BYTES: usize = 131_072;
 const DEFAULT_BLUEPRINT_ITEM_ID: u32 = 42_001;
 const DEFAULT_BLUEPRINT_ITEM_EXP: u32 = 1;
 
@@ -46,6 +45,194 @@ impl Packet for BlueprintCompat {
     type Response = Sc63209;
 }
 
+pub(super) fn create_ship(
+    ctx: &Ctx<'_>,
+    doc: &crate::player::document::PlayerDocument,
+    group: u32,
+) -> Result<Shipinfo, ()> {
+    let data = ctx.gamedata.ok_or(())?;
+    let snapshot = ctx.snapshot.ok_or(())?;
+    let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, doc);
+    let id = roster
+        .owned_ids()
+        .iter()
+        .chain(snapshot.owned_ship_ids())
+        .chain(&doc.retired_ships)
+        .chain(&doc.ship_advancement_removed)
+        .max()
+        .copied()
+        .unwrap_or(0)
+        .checked_add(1)
+        .ok_or(())?;
+    let mut config = crate::ship::grant::GrantConfig::default();
+    config.ships.mode = crate::ship::grant::ShipMode::Groups;
+    config.ships.groups = vec![group];
+    config.level = crate::ship::grant::Maximum::Value(1);
+    config.intimacy = crate::ship::grant::Maximum::Value(0);
+    config.oath = false;
+    config.retrofit = crate::ship::grant::Retrofit::None;
+    config.strength = crate::ship::grant::Retrofit::None;
+    config.id_offset = id.saturating_sub(group);
+    config.create_time = ctx.clock.unix_seconds();
+    let mut ship = crate::ship::grant::build_base(data, &config, None)
+        .map_err(|_| ())?
+        .ships
+        .into_iter()
+        .next()
+        .ok_or(())?;
+    ship.id = id;
+    let template = data.ship_template(ship.template_id).ok_or(())?;
+    ship.max_level = template.max_level.unwrap_or(ship.max_level);
+    ship.skill_id_list.clear();
+    for &id in &template.buff_list {
+        add_skill(&mut ship, id);
+    }
+    ship.strength_list = vec![StrengthInfo { id: 0, exp: 0 }];
+    Ok(ship)
+}
+
+pub(super) fn owned_blueprint(
+    ctx: &Ctx<'_>,
+    doc: &mut crate::player::document::PlayerDocument,
+    id: u32,
+) -> Result<(u32, Shipinfo), ()> {
+    let state = doc.technology_research.as_mut().ok_or(())?;
+    state.migrate_blueprint_ship();
+    let (&group, bytes) = state
+        .unlocked_blueprint_ships
+        .iter()
+        .find(|(_, bytes)| Shipinfo::decode(bytes.as_slice()).is_ok_and(|ship| ship.id == id))
+        .ok_or(())?;
+    let mut ship = Shipinfo::decode(bytes.as_slice()).map_err(|_| ())?;
+    let roster = crate::login::roster::Roster::new(ctx.snapshot.ok_or(())?, ctx.grant, doc);
+    if let Some(bytes) = roster.ship_bytes(id) {
+        let mut current = Shipinfo::decode(bytes.as_slice()).map_err(|_| ())?;
+        if let Some(progress) = doc
+            .academy
+            .as_ref()
+            .and_then(|academy| academy.ship_updates.get(&id))
+            .and_then(|bytes| Shipinfo::decode(bytes.as_slice()).ok())
+        {
+            current.level = progress.level;
+            current.exp = progress.exp;
+            current.skill_id_list = progress.skill_id_list;
+        }
+        current.strength_list = ship.strength_list;
+        ship = current;
+    } else {
+        return Err(());
+    }
+    Ok((group, ship))
+}
+
+pub(super) fn save_blueprint(
+    doc: &mut crate::player::document::PlayerDocument,
+    group: u32,
+    ship: &Shipinfo,
+) -> Result<(), ()> {
+    let bytes = ship.encode_to_vec();
+    doc.technology_research
+        .as_mut()
+        .ok_or(())?
+        .unlocked_blueprint_ships
+        .insert(group, bytes.clone());
+    if let Some(saved) = doc.ship_advancement.get_mut(&ship.id) {
+        *saved = bytes.clone();
+    }
+    if let Some(saved) = doc.ship_development.get_mut(&ship.id) {
+        *saved = bytes.clone();
+    }
+    if let Some(saved) = doc
+        .academy
+        .as_mut()
+        .and_then(|academy| academy.ship_updates.get_mut(&ship.id))
+    {
+        *saved = bytes;
+    }
+    Ok(())
+}
+
+pub(super) fn advance_blueprint(
+    data: &crate::player::gamedata::GameData,
+    ship: &mut Shipinfo,
+    added_exp: u32,
+) -> Result<(), ()> {
+    let normal = data.blueprint_max_level(ship.template_id).ok_or(())?;
+    let max = normal.saturating_add(data.blueprint_max_fate_level(ship.template_id).ok_or(())?);
+    let (mut level, mut exp) = ship
+        .strength_list
+        .first()
+        .map_or((0, 0), |row| (row.id, row.exp));
+    if level >= max {
+        return Err(());
+    }
+    exp = exp.saturating_add(added_exp);
+    while level < max {
+        let Some(row) = data.blueprint_level_config(ship.template_id, level) else {
+            break;
+        };
+        let need = row.need_exp.unwrap_or(0);
+        if need == 0 || exp < need {
+            break;
+        }
+        if ship.level < row.need_lv.unwrap_or(0) {
+            return Err(());
+        }
+        exp -= need;
+        level += 1;
+        if row.effect_breakout != 0 {
+            let previous = data.ship_template(ship.template_id).ok_or(())?;
+            let target = row.effect_breakout;
+            let next = data.ship_template(target).ok_or(())?;
+            if next.group_type != previous.group_type {
+                return Err(());
+            }
+            ship.template_id = target;
+            ship.max_level = ship.max_level.max(next.max_level.unwrap_or(0));
+            ship.skill_id_list.retain(|s| {
+                !previous.buff_list.contains(&s.skill_id) || next.buff_list.contains(&s.skill_id)
+            });
+            for &id in &next.buff_list {
+                add_skill(ship, id);
+            }
+        }
+        for id in crate::player::gamedata::value_entries_from(row.effect_skill.clone())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|v| v.as_u64().and_then(|n| u32::try_from(n).ok()))
+        {
+            add_skill(ship, id);
+        }
+        let pair = crate::player::gamedata::value_entries_from(row.change_skill.clone())
+            .unwrap_or_default();
+        if let (Some(old), Some(new)) = (
+            pair.first().and_then(|v| v.as_u64()),
+            pair.get(1).and_then(|v| v.as_u64()),
+        ) && let Some(skill) = ship
+            .skill_id_list
+            .iter_mut()
+            .find(|s| u64::from(s.skill_id) == old)
+        {
+            skill.skill_id = u32::try_from(new).map_err(|_| ())?;
+        }
+    }
+    if level == max {
+        exp = 0;
+    }
+    ship.strength_list = vec![StrengthInfo { id: level, exp }];
+    Ok(())
+}
+
+fn add_skill(ship: &mut Shipinfo, id: u32) {
+    if !ship.skill_id_list.iter().any(|s| s.skill_id == id) {
+        ship.skill_id_list.push(crate::proto::Shipskill {
+            skill_id: id,
+            skill_lv: 1,
+            skill_exp: 0,
+        });
+    }
+}
+
 pub fn finish(ctx: &Ctx<'_>, commander: Commander, req: Cs63202) -> Option<Sc63203> {
     let data = ctx.gamedata?;
     let state = ctx.player_state?;
@@ -57,46 +244,22 @@ pub fn finish(ctx: &Ctx<'_>, commander: Commander, req: Cs63202) -> Option<Sc632
         });
     }
     let result = state.write(Some(commander.0), |doc| {
-        let research = doc.technology_research.get_or_insert_with(Default::default);
-        if research.blueprint_id != req.blueprint_id
+        let research = doc.technology_research.as_ref().ok_or(())?;
+        if research.blueprint_id != group
             || research.blueprint_started_at == 0
             || research.blueprint_ship.is_some()
+            || research.unlocked_blueprint_ships.contains_key(&group)
         {
             return Err(());
         }
-        let existing_max = ctx.snapshot.map_or(0, |snapshot| {
-            snapshot.owned_ship_ids().iter().copied().max().unwrap_or(0)
-        });
-        let grant_max = ctx.grant.map_or(0, |grant| {
-            grant.ships.iter().map(|ship| ship.id).max().unwrap_or(0)
-        });
-        let id = existing_max.max(grant_max).saturating_add(1).max(1);
-        let mut config = crate::ship::grant::GrantConfig::default();
-        config.ships.mode = crate::ship::grant::ShipMode::Groups;
-        config.ships.groups = vec![group];
-        config.level = crate::ship::grant::Maximum::Value(1);
-        config.intimacy = crate::ship::grant::Maximum::Value(0);
-        config.oath = false;
-        config.retrofit = crate::ship::grant::Retrofit::None;
-        config.strength = crate::ship::grant::Retrofit::None;
-        config.id_offset = id.saturating_sub(group);
-        config.create_time = ctx.clock.unix_seconds();
-        let mut ship = crate::ship::grant::build(data, &config)
-            .map_err(|_| ())?
-            .ships
-            .into_iter()
-            .next()
-            .ok_or(())?;
-        ship.id = id;
-        ship.strength_list = vec![StrengthInfo { id: 0, exp: 0 }];
-        let encoded = ship.encode_to_vec();
-        if encoded.len() > MAX_BLUEPRINT_STATE_BYTES {
-            return Err(());
-        }
-        research.blueprint_ship = Some(encoded);
+        let ship = create_ship(ctx, doc, group)?;
+        let research = doc.technology_research.as_mut().ok_or(())?;
+        research
+            .unlocked_blueprint_ships
+            .insert(group, ship.encode_to_vec());
+        research.blueprint_id = 0;
         research.blueprint_started_at = 0;
-        research.blueprint_level = 0;
-        research.blueprint_exp = 0;
+        research.blueprint_paused.remove(&group);
         Ok(ship)
     })?;
     Some(match result {
@@ -117,14 +280,8 @@ pub fn develop(ctx: &Ctx<'_>, commander: Commander, req: Cs63204) -> Option<Sc63
     let resources = &snapshot.frame(11003)?.payload;
     let items = &snapshot.frame(15001)?.payload;
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
-        let research = doc.technology_research.as_mut().ok_or(())?;
-        let ship_bytes = research.blueprint_ship.as_ref().ok_or(())?;
-        let mut ship = Shipinfo::decode(ship_bytes.as_slice()).map_err(|_| ())?;
-        if req.count == 0 || ship.id != req.ship_id {
-            return Err(());
-        }
-        let group = data.ship_template(ship.template_id).ok_or(())?.group_type;
-        if !data.is_blueprint(group) {
+        let (group, mut ship) = owned_blueprint(ctx, doc, req.ship_id)?;
+        if req.count == 0 {
             return Err(());
         }
         let (item_id, configured_exp) = data
@@ -144,28 +301,8 @@ pub fn develop(ctx: &Ctx<'_>, commander: Commander, req: Cs63204) -> Option<Sc63
                 }],
             )
             .map_err(|_| ())?;
-        let max_level = data.blueprint_max_level(ship.template_id).ok_or(())?;
-        let max_fate = data.blueprint_max_fate_level(ship.template_id).ok_or(())?;
-        let max_total = max_level.saturating_add(max_fate);
-        let mut level = research.blueprint_level.min(max_total);
-        let mut exp = research.blueprint_exp.saturating_add(exp_add);
-        while level < max_total {
-            let need = data
-                .blueprint_level_exp(ship.template_id, level)
-                .unwrap_or(0);
-            if need == 0 || exp < need {
-                break;
-            }
-            exp -= need;
-            level += 1;
-        }
-        if level == max_total {
-            exp = 0;
-        }
-        research.blueprint_level = level;
-        research.blueprint_exp = exp;
-        ship.strength_list = vec![StrengthInfo { id: level, exp }];
-        research.blueprint_ship = Some(ship.encode_to_vec());
+        advance_blueprint(data, &mut ship, exp_add)?;
+        save_blueprint(doc, group, &ship)?;
         Ok(())
     })?;
     Some(Sc63205 {
@@ -182,6 +319,12 @@ pub fn stop(ctx: &Ctx<'_>, commander: Commander, req: Cs63206) -> Option<Sc63207
         {
             return Err(());
         }
+        research.blueprint_paused.insert(
+            req.blueprint_id,
+            ctx.clock
+                .unix_seconds()
+                .saturating_sub(research.blueprint_started_at),
+        );
         research.blueprint_id = 0;
         research.blueprint_started_at = 0;
         Ok(())

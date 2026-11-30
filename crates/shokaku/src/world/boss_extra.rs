@@ -146,7 +146,7 @@ pub fn activate(
         state.support = [0; 3];
         state.auto_fight_finish_time = 0;
         state.auto_battle = None;
-        Ok(state.boss.as_ref().map(|boss| proto::WorldbossInfo {
+        let boss = state.boss.as_ref().map(|boss| proto::WorldbossInfo {
             id: boss.id,
             template_id: boss.template_id,
             lv: boss.level,
@@ -156,7 +156,11 @@ pub fn activate(
             kill_time: boss.kill_time,
             fight_count: boss.fight_count,
             rank_count: 0,
-        }))
+        });
+        crate::ship::meta_character::record_training(ctx, document, |rule| {
+            u32::from(rule["sub_type"].as_u64() == Some(305))
+        });
+        Ok(boss)
     })?;
     match updated {
         Ok(boss) => Some(proto::Sc34522 { result: 0, boss }),
