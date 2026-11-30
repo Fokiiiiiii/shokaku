@@ -76,6 +76,7 @@ pub fn join_event(ctx: &Ctx<'_>, commander: Commander, request: Cs61031) -> Opti
             return Err(());
         }
         state.joined_operation_at = Some(operation.started_at);
+        state.member_liveness = state.member_liveness.saturating_add(1);
         Ok::<_, ()>(())
     });
     Some(Sc61032 {
@@ -173,7 +174,11 @@ pub fn report_rank(ctx: &Ctx<'_>, commander: Commander, request: Cs61037) -> Opt
                     .iter()
                     .find(|report| report.id == request.id && report.event_type == 2)
                     .map(|report| {
-                        crate::guild::event_queries::damage_rank(state, report.operation_started_at)
+                        super::event_queries::rank_rows(report.rank.as_ref().or_else(|| {
+                            state
+                                .operation_boss_damage
+                                .get(&report.operation_started_at)
+                        }))
                     })
             })
             .unwrap_or_default()
