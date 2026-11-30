@@ -418,6 +418,11 @@ pub fn project_with_data(
         {
             payload = mailbox.counts().encode_to_vec();
         }
+        if original.packet_id == 30101
+            && let Some(state) = &doc.compensation
+        {
+            payload = crate::mail::compensation::login_notification(state, now)?.encode_to_vec();
+        }
         if original.packet_id == 13000
             && (doc.chapter_session.is_some() || doc.chapter_repairs.is_some())
         {

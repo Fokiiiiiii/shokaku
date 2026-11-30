@@ -163,13 +163,8 @@ fn transform(
     } else {
         0
     };
-    let mut skin_id = current.skin_id;
     if next_equipment == 0 {
         crate::ship::dockyard::adjust_equipment(doc, target, 1).ok_or(())?;
-        if skin_id != 0 {
-            crate::ship::dockyard::adjust_equip_skin(doc, skin_id, 1).ok_or(())?;
-            skin_id = 0;
-        }
     }
     let ship_equipment = doc
         .ship_equipment_build
@@ -182,7 +177,7 @@ fn transform(
             request.pos,
             EquippedItem {
                 id: next_equipment,
-                skin_id,
+                skin_id: current.skin_id,
             },
         );
     if let Some(upgrades) = doc.ship_equipment_upgrades.get_mut(&request.ship_id) {

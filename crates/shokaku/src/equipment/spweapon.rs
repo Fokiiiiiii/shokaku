@@ -290,6 +290,18 @@ fn random_value() -> Option<u32> {
     Some(u32::from_ne_bytes(bytes))
 }
 
+fn bag_capacity(
+    snapshot: &crate::login::snapshot::Snapshot,
+    doc: &crate::player::document::PlayerDocument,
+) -> Option<usize> {
+    let bag = Sc14001::decode(snapshot.payload(14001)?).ok()?;
+    let increase = doc
+        .normal_shop
+        .as_ref()
+        .map_or(0, |shop| crate::shop::normal::capacity(shop, 0));
+    Some(bag.spweapon_bag_size.saturating_add(increase) as usize)
+}
+
 pub fn equip(ctx: &Ctx<'_>, commander: Commander, request: Cs14201) -> Option<Sc14202> {
     let snapshot = ctx.snapshot?;
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
@@ -301,9 +313,7 @@ pub fn equip(ctx: &Ctx<'_>, commander: Commander, request: Cs14201) -> Option<Sc
             .iter()
             .find_map(|(id, owner)| (*owner == request.ship_id).then_some(*id));
         if request.spweapon_id == 0 {
-            let capacity = Sc14001::decode(snapshot.payload(14001).ok_or(())?)
-                .map_err(|_| ())?
-                .spweapon_bag_size as usize;
+            let capacity = bag_capacity(snapshot, doc).ok_or(())?;
             if current.is_none()
                 || state.owners.values().filter(|owner| **owner == 0).count() >= capacity
             {
@@ -522,9 +532,7 @@ pub fn craft(ctx: &Ctx<'_>, commander: Commander, request: Cs14209) -> Option<Sc
     let upgrades = rows(ctx, "spweapon_upgrade")?;
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let mut state = initial_state(ctx, doc).ok_or(())?;
-        let bag_size = Sc14001::decode(snapshot.payload(14001).ok_or(())?)
-            .map_err(|_| ())?
-            .spweapon_bag_size as usize;
+        let bag_size = bag_capacity(snapshot, doc).ok_or(())?;
         if state.owners.values().filter(|owner| **owner == 0).count() >= bag_size {
             return Err(());
         }

@@ -20,7 +20,7 @@ fn equipment_compose_spends_material_and_persists() {
         match frame.packet_id {
             11003 => {
                 let mut msg = Sc11003::decode(frame.payload.as_slice()).unwrap();
-                msg.equip_bag_max = 9999;
+                msg.equip_bag_max = 2;
                 msg.resource_list.retain(|v| v.r#type != 1);
                 msg.resource_list.push(Resource {
                     r#type: 1,
@@ -39,7 +39,7 @@ fn equipment_compose_spends_material_and_persists() {
             }
             14001 => {
                 let mut msg = Sc14001::decode(frame.payload.as_slice()).unwrap();
-                msg.equip_list.retain(|v| v.id != 500);
+                msg.equip_list.clear();
                 frame.payload = msg.encode_to_vec();
             }
             _ => {}
@@ -60,6 +60,14 @@ fn equipment_compose_spends_material_and_persists() {
         r#"{"10":{"equip_id":500,"material_id":17003,"material_num":3,"gold_num":20}}"#,
     )
     .unwrap();
+    let mut doc: shokaku::player::document::PlayerDocument =
+        serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    doc.equipment_inventory_deltas.insert(501, 1);
+    doc.normal_shop = Some(shokaku::shop::normal::NormalShopState {
+        capacities: [(11, 1)].into(),
+        ..Default::default()
+    });
+    fs::write(&state, serde_json::to_vec(&doc).unwrap()).unwrap();
     let (_server, mut unauth, mut auth) = common::launch(&fixture, &state, Some(&dir));
     let req = Cs14006 { id: 10, num: 2 }.encode_to_vec();
     common::rejection_or_silence(&mut unauth, 14006, &req);
@@ -71,7 +79,12 @@ fn equipment_compose_spends_material_and_persists() {
             .result,
         0
     );
-    common::send(&mut auth, 14006, 2, &req);
+    common::send(
+        &mut auth,
+        14006,
+        2,
+        &Cs14006 { id: 10, num: 1 }.encode_to_vec(),
+    );
     assert_ne!(
         Sc14007::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice())
             .unwrap()
