@@ -414,8 +414,115 @@ pub(super) fn grant_cruise_points(
     Ok(())
 }
 
+fn submit_avatar(
+    ctx: &Ctx<'_>,
+    commander: Commander,
+    request: &Cs20205,
+    config: &Value,
+) -> Option<Reply<Sc20206>> {
+    let snapshot = ctx.snapshot?;
+    let data = ctx.gamedata?;
+    let now = ctx.clock.unix_seconds();
+    let (start, end) = activity_window(config, crate::login::monday_reference(snapshot.region()));
+    let failure = || {
+        Reply::from(Sc20206 {
+            result: 1,
+            award_list: Vec::new(),
+        })
+    };
+    if !activity_open(ctx, request.act_id)
+        || start.is_some_and(|t| now < t)
+        || end.is_some_and(|t| now >= t)
+        || request.task_ids.is_empty()
+    {
+        return Some(failure());
+    }
+    let avatar = data.world_config(
+        "activity_event_avatarframe",
+        row_number(config, "config_id"),
+    )?;
+    let base = Sc20201::decode(snapshot.payload(20201)?).ok()?;
+    let base = base.info.iter().find(|row| row.act_id == request.act_id);
+    let updated = ctx.player_state?.write(Some(commander.0), |doc| {
+        let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, doc).with_ship_index();
+        let mut total = 0u32;
+        let mut state = doc.activity_task_progress.clone().unwrap_or_default();
+        for &id in &request.task_ids {
+            if id == 0
+                || base.is_some_and(|row| row.finish_ids.contains(&id))
+                || !state.complete(request.act_id, id)
+            {
+                return Err(());
+            }
+            let progress = base
+                .and_then(|row| row.tasks.iter().find(|task| task.id == id))
+                .map_or(0, |task| task.progress)
+                .max(
+                    state
+                        .entries
+                        .get(&request.act_id)
+                        .and_then(|tasks| tasks.get(&id))
+                        .copied()
+                        .unwrap_or(0),
+                );
+            let row = |name: &str| {
+                avatar
+                    .get(name)?
+                    .as_array()?
+                    .iter()
+                    .find(|task| task[0].as_u64() == Some(u64::from(id)))
+            };
+            let award = if let Some(task) = row("task_ship") {
+                let group = task[1].as_u64().ok_or(())?;
+                let owned = task[2].as_u64() == Some(1)
+                    && roster.owned_ids().iter().any(|&id| {
+                        roster.ship(id).is_some_and(|ship| {
+                            let ship_group = data
+                                .ship_template(ship.template_id)
+                                .map_or(ship.template_id / 10, |template| template.group_type);
+                            u64::from(ship_group) == group
+                        })
+                    });
+                if progress == 0 && !owned {
+                    return Err(());
+                }
+                task[3].as_u64()
+            } else if let Some(task) = row("task_level") {
+                if u64::from(progress) < task[4].as_u64().ok_or(())? {
+                    return Err(());
+                }
+                task[5].as_u64()
+            } else {
+                return Err(());
+            }
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or(())?;
+            total = total.checked_add(award).ok_or(())?;
+        }
+        let points = doc.shop_activity_points.entry(request.act_id).or_default();
+        *points = points.checked_add(total).ok_or(())?;
+        doc.activity_task_progress = Some(state);
+        Ok(())
+    })?;
+    Some(if updated.is_ok() {
+        Sc20206 {
+            result: 0,
+            award_list: Vec::new(),
+        }
+        .into()
+    } else {
+        failure()
+    })
+}
+
 pub fn submit(ctx: &Ctx<'_>, commander: Commander, request: Cs20205) -> Option<Reply<Sc20206>> {
     let data = ctx.gamedata?;
+    if let Some(config) = data
+        .activity_template(request.act_id)
+        .filter(|row| row_number(row, "type") == 87)
+    {
+        return submit_avatar(ctx, commander, &request, config);
+    }
     if request
         .task_ids
         .iter()

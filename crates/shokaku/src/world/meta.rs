@@ -74,6 +74,11 @@ fn grant_drops(
     if drops.is_empty() {
         return Some(Vec::new());
     }
+    for drop in drops.iter().filter(|drop| drop.r#type == 12) {
+        let world = document.world.as_mut()?;
+        let count = world.world_items.entry(drop.id).or_default();
+        *count = count.checked_add(drop.number)?;
+    }
     let snapshot = ctx.snapshot?;
     let inventory = crate::inventory::ledger::Inventory::from_login(
         &snapshot.frame(11003)?.payload,
@@ -82,7 +87,7 @@ fn grant_drops(
     let ledger = document.inventory.clone().unwrap_or_default();
     let converted = drops
         .iter()
-        .filter(|drop| drop.r#type != 4)
+        .filter(|drop| !matches!(drop.r#type, 4 | 12))
         .map(|drop| crate::inventory::ledger::Drop {
             kind: crate::inventory::ledger::DropKind::from_lua(drop.r#type),
             id: drop.id,

@@ -392,8 +392,11 @@ pub fn kill(
                             document.inventory =
                                 Some(inventory.grant(&ledger, &drops).map_err(|_| ())?);
                         }
+                        world.activate_count = world.activation_count();
+                        world.submarine_support = false;
                         world.map_id = 0;
                         world.enter_map_id = 0;
+                        world.map_template = 0;
                         world.action_power = crate::world::state::WORLD_MAX_STAMINA;
                         world.action_power_extra = 0;
                         world.last_recover_timestamp = now;
@@ -405,6 +408,7 @@ pub fn kill(
                                 .is_some_and(|kind| kind == 2 || kind == 4)
                         });
                         world.port_goods.clear();
+                        world.port_refresh.clear();
                         world.newshop_buys.clear();
                         world.sectors.clear();
                         world.salvage.clear();
@@ -414,6 +418,7 @@ pub fn kill(
                         world.discovered_cells.clear();
                         world.order_times.clear();
                         world.ship_hp.clear();
+                        world.broken_ships.clear();
                         world.sairen_chapters.clear();
                         world.stronghold_since = 0;
                         world.stronghold_spawned = 0;
@@ -449,18 +454,24 @@ pub fn trigger(
     ctx: &crate::network::router::Ctx<'_>,
     commander: crate::network::router::Commander,
     request: proto::Cs33205,
-) -> Option<proto::Sc33206> {
+) -> Option<crate::network::router::Reply<proto::Sc33206>> {
     let Some(config) = ctx.gamedata?.world_task(request.task_id) else {
-        return Some(proto::Sc33206 {
-            result: 1,
-            task: None,
-        });
+        return Some(
+            proto::Sc33206 {
+                result: 1,
+                task: None,
+            }
+            .into(),
+        );
     };
     if number(config, "server_type") != Some(1) {
-        return Some(proto::Sc33206 {
-            result: 1,
-            task: None,
-        });
+        return Some(
+            proto::Sc33206 {
+                result: 1,
+                task: None,
+            }
+            .into(),
+        );
     }
     let state = ctx.player_state?;
     let now = ctx.clock.unix_seconds();
@@ -520,16 +531,22 @@ pub fn trigger(
         });
         world.tasks.push(accepted);
         world.world_task_acceptances.insert(request.task_id);
-        refresh_progress(world, ctx.gamedata.ok_or(())?);
-        Ok::<_, ()>(())
+        let mut updates = refresh_progress(world, ctx.gamedata.ok_or(())?);
+        if let Some(update) = updates.iter().find(|update| update.id == request.task_id) {
+            task = Some(update.clone());
+        }
+        updates.retain(|update| update.id != request.task_id);
+        Ok::<_, ()>(updates)
     })?;
-    Some(proto::Sc33206 {
-        result: if matches!(result, Ok(())) {
-            0
-        } else {
-            result_code
-        },
-        task,
+    let reply = crate::network::router::Reply::from(proto::Sc33206 {
+        result: if result.is_ok() { 0 } else { result_code },
+        task: if result.is_ok() { task } else { None },
+    });
+    Some(match result {
+        Ok(update_list) if !update_list.is_empty() => {
+            reply.with_push(33203, &proto::Sc33203 { update_list })
+        }
+        _ => reply,
     })
 }
 
@@ -612,6 +629,25 @@ pub fn submit(
             exp: number(config, "exp").unwrap_or(0),
             intimacy: number(config, "intimacy").unwrap_or(0),
         };
+        if drops.iter().any(|drop| drop.r#type == 5) {
+            let mut dorm = crate::backyard::extra::read_dorm(ctx, document).ok_or(())?;
+            for drop in drops.iter().filter(|drop| drop.r#type == 5) {
+                if let Some(item) = dorm
+                    .furniture_id_list
+                    .iter_mut()
+                    .find(|item| item.id == drop.id)
+                {
+                    item.count = item.count.checked_add(drop.number).ok_or(())?;
+                } else {
+                    dorm.furniture_id_list.push(proto::Furnitureinfo {
+                        id: drop.id,
+                        count: drop.number,
+                        get_time: Some(now),
+                    });
+                }
+            }
+            crate::backyard::extra::save_dorm(document, &dorm);
+        }
         if response.exp != 0 || response.intimacy != 0 {
             use prost::Message;
             let roster =

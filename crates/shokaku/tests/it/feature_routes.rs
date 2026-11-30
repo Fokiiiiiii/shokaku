@@ -638,19 +638,38 @@ fn tcp_world_boss_read_rank_and_support_routes() {
     let path = std::path::PathBuf::from(path);
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let commander_id = snapshot.authenticated_profile(190001).unwrap().commander_id;
-    let (_server, state_path, mut unauth, mut auth) = common::start(&path, &snapshot);
+    let (server, state_path, _, _) = common::start(&path, &snapshot);
+    drop(server);
+    let mut doc: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    doc["world_boss"] = serde_json::json!({"summon_pt_old": 100});
+    std::fs::write(&state_path, doc.to_string()).unwrap();
+    let (_server, mut unauth, mut auth) = common::launch(&path, &state_path, None);
     common::rejection_or_silence(&mut unauth, 34501, &Cs34501 { r#type: 0 }.encode_to_vec());
     common::login(&mut auth);
 
     common::send(&mut auth, 34501, 81, &Cs34501 { r#type: 0 }.encode_to_vec());
     let response = read_frame(&mut auth).unwrap().unwrap();
     assert_eq!((response.packet_id, response.packet_index), (34502, 81));
-    let boss_id = Sc34502::decode(response.payload.as_slice())
+    assert!(
+        Sc34502::decode(response.payload.as_slice())
+            .unwrap()
+            .self_boss
+            .is_none()
+    );
+    common::send(
+        &mut auth,
+        34521,
+        80,
+        &Cs34521 { template_id: 1 }.encode_to_vec(),
+    );
+    let response = read_frame(&mut auth).unwrap().unwrap();
+    let boss = Sc34522::decode(response.payload.as_slice())
         .unwrap()
-        .self_boss
-        .unwrap()
-        .id;
-    assert_eq!(boss_id, commander_id);
+        .boss
+        .unwrap();
+    assert_eq!(boss.id, commander_id);
+    let boss_id = boss.id;
 
     common::send(
         &mut auth,
@@ -678,7 +697,7 @@ fn tcp_world_boss_read_rank_and_support_routes() {
             .unwrap()
             .rank_list
             .len(),
-        1
+        0
     );
 
     common::send(&mut auth, 34509, 84, &Cs34509 { r#type: 3 }.encode_to_vec());
@@ -691,7 +710,13 @@ fn tcp_world_boss_read_rank_and_support_routes() {
 
     let document: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
-    assert_eq!(document["world_boss"]["support"][2], 1);
+    let deadline = document["world_boss"]["support"][2].as_u64().unwrap();
+    assert!(
+        (u64::from(boss.last_time) - 86_400 + 1800..=u64::from(boss.last_time)).contains(&deadline)
+    );
+    common::send(&mut auth, 34501, 85, &Cs34501 { r#type: 0 }.encode_to_vec());
+    let info = Sc34502::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice()).unwrap();
+    assert_eq!(u64::from(info.world_support), deadline);
     std::fs::remove_file(state_path).unwrap();
 }
 

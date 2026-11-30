@@ -8,41 +8,97 @@ use shokaku::{
 };
 
 #[test]
-fn world_boss_extra_routes_complete_formation_activation_and_auto_battle() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
+fn world_boss_current_template_is_only_accepted_during_its_jp_period() {
+    use shokaku::network::router::{Commander, Ctx, FixedClock};
+    use shokaku::player::{gamedata::GameData, state::PlayerState};
+    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE").map(std::path::PathBuf::from)
+    else {
         return;
     };
-    let path = std::path::PathBuf::from(path);
+    let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
+    let (server, state_path, _, _) = common::start(&path, &snapshot);
+    drop(server);
+    let tables = common::gamedata_dir();
+    std::fs::write(
+        tables.join("world_joint_boss_template.json"),
+        r#"{"24":{"meta_id":970710,"state":[[[2026,9,4],[0,0,0]],[[2026,12,10],[23,59,59]]]}}"#,
+    )
+    .unwrap();
+    let data = GameData::load(&tables).unwrap();
+    let state = PlayerState::load(
+        &state_path,
+        Region::Jp,
+        snapshot.authenticated_profile(190001).unwrap(),
+        snapshot.owned_ship_ids(),
+    )
+    .unwrap();
+    assert!(
+        state
+            .write(Some(190001), |doc| {
+                doc.world_boss
+                    .get_or_insert_with(Default::default)
+                    .summon_pt = 100;
+                Ok::<_, ()>(())
+            })
+            .unwrap()
+            .is_ok()
+    );
+    let now = 1796007600;
+    let ctx = Ctx {
+        player_state: Some(&state),
+        snapshot: Some(&snapshot),
+        grant: None,
+        gamedata: Some(&data),
+        clock: &FixedClock(now),
+    };
+    let expired = Ctx {
+        clock: &FixedClock(now + 20 * 86_400),
+        ..ctx
+    };
+    let request = Cs34521 { template_id: 24 };
+    let commander = Commander(190001);
+    let rejected =
+        shokaku::world::boss_extra::activate(&expired, commander, request.clone()).unwrap();
+    assert_eq!(rejected.result, 1);
+    let accepted = shokaku::world::boss_extra::activate(&ctx, commander, request).unwrap();
+    assert_eq!(accepted.result, 0);
+    assert_eq!(accepted.boss.unwrap().template_id, 24);
+    let info = shokaku::world::boss::route(&ctx, commander, Cs34501 { r#type: 0 }).unwrap();
+    assert_eq!(info.summon_pt, 0);
+    drop(state);
+    std::fs::remove_file(state_path).unwrap();
+    std::fs::remove_dir_all(tables).unwrap();
+}
+
+#[test]
+fn world_boss_extra_routes_complete_activation_and_auto_battle() {
+    let Some(path) = common::rewrite_fixture_custom(100, 0, false, |player| {
+        player.resource_list.retain(|row| row.r#type != 2);
+        player.resource_list.push(Resource {
+            r#type: 2,
+            num: 1000,
+        });
+    }) else {
+        return;
+    };
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, _, mut auth) = common::start(&path, &snapshot);
     common::login(&mut auth);
 
     common::send(&mut auth, 34501, 11, &Cs34501 { r#type: 0 }.encode_to_vec());
     let response = read_frame(&mut auth).unwrap().unwrap();
-    let initial_boss = Sc34502::decode(response.payload.as_slice())
-        .unwrap()
-        .self_boss
-        .unwrap();
-    common::send(
-        &mut auth,
-        34519,
-        12,
-        &Cs34519 {
-            boss_id: initial_boss.id,
-            user_id: 190001,
-        }
-        .encode_to_vec(),
+    assert!(
+        Sc34502::decode(response.payload.as_slice())
+            .unwrap()
+            .self_boss
+            .is_none()
     );
-    let response = read_frame(&mut auth).unwrap().unwrap();
-    let formation = Sc34520::decode(response.payload.as_slice()).unwrap();
-    assert_eq!(formation.result, 0);
 
     drop(auth);
     drop(server);
     let mut document: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
-    document["world_boss"]["summon_pt_old"] = serde_json::json!(100);
+    document["world_boss"] = serde_json::json!({"summon_pt_old": 100});
     std::fs::write(&state_path, document.to_string()).unwrap();
 
     let (server, _, mut auth) = common::launch(&path, &state_path, None);
@@ -101,6 +157,10 @@ fn world_boss_extra_routes_complete_formation_activation_and_auto_battle() {
     }
     drop(auth);
     drop(server);
+    let mut doc: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    doc["world_boss"]["boss"]["fight_count"] = serde_json::json!(8);
+    std::fs::write(&state_path, doc.to_string()).unwrap();
     let (server, _, mut auth) = common::launch(&path, &state_path, None);
     common::login(&mut auth);
     common::send(&mut auth, 34501, 23, &Cs34501 { r#type: 0 }.encode_to_vec());
@@ -109,7 +169,7 @@ fn world_boss_extra_routes_complete_formation_activation_and_auto_battle() {
         .unwrap()
         .self_boss
         .unwrap();
-    assert_eq!((after.hp, after.fight_count), (40_000, 1));
+    assert_eq!((after.hp, after.fight_count), (40_000, 8));
 
     common::send(
         &mut auth,
@@ -121,6 +181,23 @@ fn world_boss_extra_routes_complete_formation_activation_and_auto_battle() {
     let started = Sc34524::decode(response.payload.as_slice()).unwrap();
     assert_eq!(started.result, 0);
     assert!(started.auto_fight_finish_time > 0);
+    let doc: shokaku::player::document::PlayerDocument =
+        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    use shokaku::inventory::ledger::{DropKind, Inventory};
+    let inventory = Inventory::from_login(
+        snapshot.payload(11003).unwrap(),
+        snapshot.payload(15001).unwrap(),
+    )
+    .unwrap();
+    let initial = inventory
+        .effective(&Default::default())
+        .balance(DropKind::Resource, 2);
+    assert_eq!(
+        inventory
+            .effective(&doc.inventory.unwrap())
+            .balance(DropKind::Resource, 2),
+        initial - 20
+    );
 
     drop(auth);
     drop(server);
@@ -145,7 +222,7 @@ fn world_boss_extra_routes_complete_formation_activation_and_auto_battle() {
     assert_eq!(stopped.result, 0);
     assert_eq!(stopped.count, 4);
     assert_eq!(stopped.damage, 40_000);
-    assert_eq!(stopped.oil, 90);
+    assert_eq!(stopped.oil, 20);
 
     common::send(&mut auth, 34501, 16, &Cs34501 { r#type: 0 }.encode_to_vec());
     let response = read_frame(&mut auth).unwrap().unwrap();
@@ -154,7 +231,7 @@ fn world_boss_extra_routes_complete_formation_activation_and_auto_battle() {
         .self_boss
         .unwrap();
     assert_eq!(boss.hp, 0);
-    assert_eq!(boss.fight_count, 5);
+    assert_eq!(boss.fight_count, 12);
     assert!(boss.kill_time > 0);
     common::send(
         &mut auth,

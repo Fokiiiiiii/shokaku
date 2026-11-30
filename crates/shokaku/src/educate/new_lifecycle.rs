@@ -406,6 +406,10 @@ pub struct NewEducateCharacter {
     pub endings: Vec<u32>,
     #[serde(default)]
     pub finished_endings: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assessment_bonus: Vec<(u32, u32, i32)>,
+    #[serde(default)]
+    pub best_attr_sum: u32,
 }
 
 struct AssessmentConfig {
@@ -747,6 +751,29 @@ pub fn main_event(
     })
 }
 
+pub(crate) fn rank_endless_wave(
+    character: &NewEducateCharacter,
+    tb: &proto::Tbinfo,
+    data: Option<&GameData>,
+) -> Option<u32> {
+    let permanent = proto::Tbpermanent::decode(character.permanent.as_slice()).ok()?;
+    Some(
+        permanent
+            .max_round
+            .saturating_sub(super::new_rules::last_round(data, tb)),
+    )
+}
+
+fn rank_attr_sum(tb: &proto::Tbinfo) -> u32 {
+    let keys = if tb.id == 1 { 101..=104 } else { 301..=304 };
+    tb.res
+        .attrs
+        .iter()
+        .filter(|attr| keys.contains(&attr.key))
+        .map(|attr| attr.value)
+        .fold(0, u32::saturating_add)
+}
+
 pub fn assess(
     ctx: &crate::network::router::Ctx<'_>,
     commander: crate::network::router::Commander,
@@ -795,10 +822,10 @@ pub fn assess(
             });
         }
         let first_node = tb.fsm.current_node;
-        let bonus = super::new_rules::triggered(ctx.gamedata, &tb, 17);
-        let drop = super::new_packets::give_rewards(&mut tb, ctx.gamedata, Vec::new(), bonus);
+        character.best_attr_sum = character.best_attr_sum.max(rank_attr_sum(&tb));
+        character.assessment_bonus = super::new_rules::triggered(ctx.gamedata, &tb, 17);
         character.tb = tb.encode_to_vec();
-        Ok::<_, ()>((first_node, drop))
+        Ok::<_, ()>((first_node, empty_drops()))
     })?;
     let (status, first_node, drop) = match result {
         Ok((first_node, drop)) => (0, first_node, drop),
@@ -997,6 +1024,8 @@ pub(crate) fn initial_character(
         seen_chats: Vec::new(),
         endings: Vec::new(),
         finished_endings: Vec::new(),
+        assessment_bonus: Vec::new(),
+        best_attr_sum: 0,
     }
 }
 

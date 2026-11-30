@@ -76,6 +76,7 @@ pub(crate) fn transfer(
     response: &mut proto::Sc33104,
 ) {
     world.map_id = map;
+    world.submarine_support = false;
     world.enter_map_id = entrance;
     world.map_template = template;
     world.discovered_cells.clear();
