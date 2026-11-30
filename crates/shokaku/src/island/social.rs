@@ -173,6 +173,88 @@ fn sign_in(
     ))
 }
 
+fn visit_peer_island(
+    visitor_document: &mut crate::player::document::PlayerDocument,
+    host_document: &mut crate::player::document::PlayerDocument,
+    request: Cs21310,
+    now: u32,
+    gamedata: Option<&crate::player::gamedata::GameData>,
+) -> Option<(Vec<Dropinfo>, Sc21314)> {
+    let visitor_id = visitor_document.commander_id;
+    let mut visitor = visitor_document
+        .island
+        .as_ref()
+        .and_then(|saved| Sc21201::decode(saved.snapshot.as_slice()).ok())
+        .unwrap_or_else(|| crate::island::snapshot::initial(visitor_id, gamedata));
+    let mut host = Sc21201::decode(host_document.island.as_ref()?.snapshot.as_slice()).ok()?;
+    crate::island::social::refresh(&mut visitor, now);
+    crate::island::social::refresh(&mut host, now);
+
+    let host_public = &mut host.island.public_data;
+    if host_public.id != request.island_id
+        || (!host_public.flag_list.contains(&5)
+            && !host_public.tree_gift_invited.contains(&visitor_id))
+        || host_public.tree_gift_timestamp <= now
+    {
+        return None;
+    }
+    let private = visitor.island.private_data.as_mut()?;
+    if private
+        .daily_list
+        .iter()
+        .any(|entry| entry.key == 1 && entry.value > 0)
+    {
+        return None;
+    }
+    let slot_index = usize::try_from(request.pos.checked_sub(1)?).ok()?;
+    let visitor_slot = host_public.tree_gift_visitor.get_mut(slot_index)?;
+    if *visitor_slot != 0 || host_public.tree_gift_count == 0 {
+        return None;
+    }
+    let item = private
+        .item_list
+        .iter_mut()
+        .find(|item| item.id == GIFT_ITEM);
+    if let Some(item) = item {
+        item.num = item.num.checked_add(1)?;
+    } else {
+        private.item_list.push(PbIslandItem {
+            id: GIFT_ITEM,
+            num: 1,
+        });
+    }
+    private.daily_list.push(Kvdata { key: 1, value: 1 });
+    *visitor_slot = visitor_id;
+    host_public.tree_gift_count -= 1;
+    let update = Sc21314 {
+        island_id: host_public.id,
+        gift_count: host_public.tree_gift_count,
+        gift_visitor: host_public.tree_gift_visitor.clone(),
+        gift_timestamp: host_public.tree_gift_timestamp,
+        cmd: 1,
+    };
+
+    let visitor_state = crate::island::snapshot::IslandState {
+        snapshot: visitor.encode_to_vec(),
+    };
+    let host_state = crate::island::snapshot::IslandState {
+        snapshot: host.encode_to_vec(),
+    };
+    if !visitor_state.valid(visitor_id) || !host_state.valid(request.island_id) {
+        return None;
+    }
+    visitor_document.island = Some(visitor_state);
+    host_document.island = Some(host_state);
+    Some((
+        vec![Dropinfo {
+            r#type: 41,
+            id: GIFT_ITEM,
+            number: 1,
+        }],
+        update,
+    ))
+}
+
 pub fn access_route(ctx: &Ctx<'_>, commander: Commander, req: Cs21302) -> Option<Sc21303> {
     let result = transaction(ctx, commander, |s, _, _| access(s, req))?;
     Some(Sc21303 {
@@ -233,6 +315,25 @@ fn sign_in_tasks(
 
 pub fn sign_in_route(ctx: &Ctx<'_>, commander: Commander, req: Cs21310) -> Option<Reply<Sc21311>> {
     let is_sign_in = req.island_id == 0 && req.pos == 0;
+    if !is_sign_in && req.island_id != commander.0 {
+        let now = ctx.clock.unix_seconds();
+        let result =
+            ctx.player_state?
+                .transact_with_peer(commander.0, req.island_id, |visitor, host| {
+                    visit_peer_island(visitor, host, req, now, ctx.gamedata)
+                });
+        return Some(match result {
+            Some(Ok((drop_list, update))) => Reply::from(Sc21311 {
+                result: 0,
+                drop_list,
+            })
+            .with_push(21314, &update),
+            Some(Err(())) | None => Reply::from(Sc21311 {
+                result: 1,
+                drop_list: Vec::new(),
+            }),
+        });
+    }
     let result = transaction(ctx, commander, |s, now, region| {
         let (drops, update) = sign_in(s, req, now, region)?;
         let tasks = if is_sign_in {

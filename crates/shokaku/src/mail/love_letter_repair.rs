@@ -130,6 +130,13 @@ fn owned(
         && (!grouped || remaining_group(doc.mailbox.as_ref(), bag, item, group) > 0)
 }
 
+fn repaired_content(data: &GameData, letter_id: Option<u32>) -> Result<String, u32> {
+    letter_id
+        .and_then(|id| letter_text(id, &data.love_letter_texts, &data.love_letter_content))
+        .map(str::to_owned)
+        .ok_or(7)
+}
+
 pub fn check(ctx: &Ctx<'_>, commander: Commander, req: Cs30016) -> Option<Sc30017> {
     let data = ctx.gamedata?;
     let (base, bag) = snapshot_inventory(ctx)?;
@@ -200,15 +207,18 @@ pub fn repair(ctx: &Ctx<'_>, commander: Commander, req: Cs30018) -> Option<Sc300
         if !owned(doc, &base, &bag, req.item_id, group, grouped) {
             return Err(7);
         }
+        let content = repaired_content(data, letter_id)?;
         let now = ctx.clock.unix_seconds();
         let mail = MailSimpleInfo {
             id: 0,
             date: now,
             title: format!("{year} \u{5e74}\u{306e}\u{30e9}\u{30d6}\u{30ec}\u{30bf}\u{30fc}"),
-            content: letter_id.and_then(|id| letter_text(id, &data.love_letter_texts, &data.love_letter_content))
-                .unwrap_or("\u{539f}\u{6587}\u{30c7}\u{30fc}\u{30bf}\u{304c}\u{3042}\u{308a}\u{307e}\u{305b}\u{3093}\u{3002}")
-                .to_owned(),
-            attachment_list: vec![Dropinfo { r#type: 19, id: new_item, number: group }],
+            content,
+            attachment_list: vec![Dropinfo {
+                r#type: 19,
+                id: new_item,
+                number: group,
+            }],
         };
         store_repair(doc, &base, req.item_id, grouped.then_some(group), now, mail)
     })?;
@@ -273,6 +283,15 @@ mod tests {
             [(2018, Some(2018003), 44011)]
         );
         assert!(variants(&data, 41004, 10104).is_empty());
+    }
+
+    #[test]
+    fn repair_rejects_missing_letter_body_before_consuming_the_item() {
+        let mut data = GameData::default();
+        assert_eq!(repaired_content(&data, Some(2022005)), Err(7));
+        assert_eq!(repaired_content(&data, None), Err(7));
+        data.love_letter_texts.insert(2022005, "本文".into());
+        assert_eq!(repaired_content(&data, Some(2022005)), Ok("本文".into()));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use crate::proto::{Cs21601, Cs21603, Cs21609, PbIslandShip, Sc21201, Sc21602, Sc21604, Sc21610};
 use prost::Message;
 
-const LIMIT_UNLOCK_ITEM: u32 = 100000;
+const LIMIT_UNLOCK_ITEM: u32 = 100101;
 
 pub struct Invite;
 pub struct Breakout;
@@ -89,16 +89,6 @@ fn breakout_ship(
 }
 
 fn unlock_ship(snapshot: &mut Sc21201, id: u32) -> Option<()> {
-    if !snapshot
-        .island
-        .private_data
-        .as_ref()?
-        .item_list
-        .iter()
-        .any(|item| item.id == LIMIT_UNLOCK_ITEM && item.num > 0)
-    {
-        return None;
-    }
     let ship = snapshot
         .island
         .public_data
@@ -109,6 +99,14 @@ fn unlock_ship(snapshot: &mut Sc21201, id: u32) -> Option<()> {
     if ship.up_limit_state != 0 {
         return None;
     }
+    let item = snapshot
+        .island
+        .private_data
+        .as_mut()?
+        .item_list
+        .iter_mut()
+        .find(|item| item.id == LIMIT_UNLOCK_ITEM)?;
+    item.num = item.num.checked_sub(1)?;
     ship.up_limit_state = 1;
     Some(())
 }
@@ -222,8 +220,12 @@ mod tests {
         assert!(unlock_ship(&mut snapshot, 10703).is_some());
         assert!(unlock_ship(&mut snapshot, 10703).is_none());
         assert_eq!(
-            snapshot.island.private_data.as_ref().unwrap().item_list[1].num,
+            snapshot.island.public_data.ship_sys.ship_list[0].up_limit_state,
             1
+        );
+        assert_eq!(
+            snapshot.island.private_data.as_ref().unwrap().item_list[1].num,
+            0
         );
         std::fs::remove_dir_all(path).unwrap();
     }

@@ -406,10 +406,13 @@ pub fn start_world(
                 remaster_spent: None,
             });
         }
-        if world.action_power < total_cost {
+        let reserve_spent = world.action_power_extra.min(total_cost);
+        let normal_spent = total_cost - reserve_spent;
+        if world.action_power < normal_spent {
             return Err(());
         }
-        world.action_power -= total_cost;
+        world.action_power_extra -= reserve_spent;
+        world.action_power -= normal_spent;
         state.battles = battles.clone();
         doc.chapter_auto_ops = Some(state);
         Ok::<_, ()>(battles)
@@ -526,8 +529,16 @@ pub fn end(
             }
             doc.chapter_auto_time = Some(auto_time);
         }
-        if let Some(world) = doc.world.as_mut() {
-            world.action_power = world.action_power.saturating_add(world_ap);
+        if world_ap != 0
+            && let Some(world) = doc.world.as_mut()
+        {
+            let max = crate::world::state::WORLD_MAX_STAMINA;
+            let total = world
+                .action_power
+                .saturating_add(world.action_power_extra)
+                .saturating_add(world_ap);
+            world.action_power = total.min(max);
+            world.action_power_extra = total.saturating_sub(max);
         }
         doc.chapter_auto_ops = Some(state);
         super::remaster_tickets::refund(doc, gamedata, remaster_refund);

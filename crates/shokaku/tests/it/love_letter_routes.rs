@@ -4,9 +4,10 @@ use prost::Message;
 use shokaku::{
     login::{Region, snapshot::Snapshot},
     proto::{
-        Cs11705, Cs11710, Cs12406, Cs12408, Cs12410, Sc11706, Sc11711, Sc12407, Sc12409, Sc12411,
+        Cs11705, Cs11710, Cs12406, Cs12408, Cs12410, Cs30016, Cs30018, Iteminfo, Itemmisc, Sc11706,
+        Sc11711, Sc12407, Sc12409, Sc12411, Sc15001, Sc30017, Sc30019,
     },
-    protocol::read_frame,
+    protocol::{encode_frame, read_frame},
 };
 
 #[test]
@@ -94,6 +95,114 @@ fn social_screen_data_routes_require_auth_and_return_empty_lists() {
         serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
     assert!(document.get("love_letter").is_none());
     std::fs::remove_file(state_path).unwrap();
+}
+
+#[test]
+fn missing_repaired_love_letter_body_fails_without_consuming_legacy_item() {
+    let Some(source) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
+        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
+        return;
+    };
+    let Some(gamedata) = std::env::var_os("SHOKAKU_TEST_GAMEDATA") else {
+        eprintln!("skipped: SHOKAKU_TEST_GAMEDATA is not set");
+        return;
+    };
+    let source = std::path::PathBuf::from(source);
+    let bytes = std::fs::read(&source).unwrap();
+    let mut input = bytes.as_slice();
+    let mut output = Vec::new();
+    while let Some(mut frame) = read_frame(&mut input).unwrap() {
+        if frame.packet_id == 15001 {
+            let mut bag = Sc15001::decode(frame.payload.as_slice()).unwrap();
+            if let Some(item) = bag.item_list.iter_mut().find(|item| item.id == 44001) {
+                item.count += 1;
+            } else {
+                bag.item_list.push(Iteminfo {
+                    id: 44001,
+                    count: 1,
+                });
+            }
+            bag.item_misc_list.push(Itemmisc {
+                id: 44001,
+                data: 10103,
+            });
+            frame.payload = bag.encode_to_vec();
+        }
+        output.extend(encode_frame(frame.packet_id, frame.packet_index, &frame.payload).unwrap());
+    }
+    let id = std::process::id();
+    let snapshot_path = std::env::temp_dir().join(format!("shokaku-love-repair-{id}.frames"));
+    std::fs::write(&snapshot_path, output).unwrap();
+    let snapshot = Snapshot::load(&snapshot_path, Region::Jp, 190001).unwrap();
+    let profile = snapshot.authenticated_profile(190001).unwrap();
+    let state_path = std::env::temp_dir().join(format!("shokaku-love-repair-state-{id}.json"));
+    std::fs::write(
+        &state_path,
+        serde_json::json!({
+            "region": "JP",
+            "account_id": 190001,
+            "commander_id": profile.commander_id,
+            "exercise": {
+                "score": 0, "rank": 0, "fight_count": 5, "fight_count_reset_time": 0,
+                "flash_target_count": 3, "vanguard_ship_id_list": [], "main_ship_id_list": [], "target_list": []
+            },
+            "guild_membership": "not_joined"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (server, _, mut authenticated) = common::launch(
+        &snapshot_path,
+        &state_path,
+        Some(std::path::Path::new(&gamedata)),
+    );
+    common::login(&mut authenticated);
+    common::send(
+        &mut authenticated,
+        30018,
+        80,
+        &Cs30018 {
+            item_id: 44001,
+            year: Some(2022),
+            groupid: Some(10103),
+        }
+        .encode_to_vec(),
+    );
+    let repair = Sc30019::decode(
+        read_frame(&mut authenticated)
+            .unwrap()
+            .unwrap()
+            .payload
+            .as_slice(),
+    )
+    .unwrap();
+    assert_eq!(repair.ret, 7);
+    common::send(
+        &mut authenticated,
+        30016,
+        81,
+        &Cs30016 {
+            item_id: 44001,
+            groupid: 10103,
+        }
+        .encode_to_vec(),
+    );
+    let check = Sc30017::decode(
+        read_frame(&mut authenticated)
+            .unwrap()
+            .unwrap()
+            .payload
+            .as_slice(),
+    )
+    .unwrap();
+    assert_eq!(check.years, [2022, 2023]);
+    let document: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    assert!(document["inventory"].is_null());
+    assert!(document["mailbox"].is_null());
+    drop(server);
+    std::fs::remove_file(state_path).unwrap();
+    std::fs::remove_file(snapshot_path).unwrap();
 }
 
 #[test]

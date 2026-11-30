@@ -205,10 +205,39 @@ fn educate_extra_attr_character_shop_data_and_options_work() {
         })
         .unwrap();
     assert_eq!(character, Some(9001));
+    drop(state);
+    let restored = PlayerState::load(
+        &state_path,
+        Region::Jp,
+        snapshot.authenticated_profile(commander.0).unwrap(),
+        snapshot.owned_ship_ids(),
+    )
+    .unwrap();
+    let login = shokaku::protocol::Frame {
+        packet_id: 11001,
+        packet_index: 1,
+        marker: 0,
+        payload: vec![8, 0],
+    };
+    let replay = restored
+        .read(Some(commander.0), |doc| {
+            shokaku::login::projection::project(&snapshot, commander.0, &login, doc, clock.0)
+        })
+        .unwrap()
+        .unwrap();
+    let mut frames = replay.as_slice();
+    let profile = loop {
+        let frame = shokaku::protocol::read_frame(&mut frames).unwrap().unwrap();
+        if frame.packet_id == 11003 {
+            break shokaku::proto::Sc11003::decode(frame.payload.as_slice()).unwrap();
+        }
+    };
+    assert_eq!(profile.child_display, 9001);
     assert_eq!(child.had_adjustment, 1);
     assert_eq!(
         child.attrs.iter().find(|attr| attr.id == 101).unwrap().val,
         15
     );
+    drop(restored);
     std::fs::remove_file(state_path).unwrap();
 }

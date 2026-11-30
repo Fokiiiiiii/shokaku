@@ -8,19 +8,21 @@ use crate::{login::Region, protocol::Frame};
 use prost::Message;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self, File},
+    fs::{self, File, OpenOptions},
     io::{self, Read},
-    path::Path,
+    path::{Path, PathBuf},
     sync::Mutex,
 };
 
 pub struct PlayerState {
     _lock: File,
+    state_path: PathBuf,
     account_id: u32,
     store: Store<PlayerDocument>,
     operations: Mutex<()>,
     island_heartbeat: Mutex<Option<u32>>,
     owned_ship_ids: BTreeSet<u32>,
+    peer_state_paths: Vec<PathBuf>,
 }
 
 impl PlayerState {
@@ -840,12 +842,181 @@ impl PlayerState {
         }
         Ok(Self {
             _lock: lock,
+            state_path: path.to_path_buf(),
             account_id: document.account_id,
             store: Store::open(path, document, state_permissions),
             operations: Mutex::new(()),
             island_heartbeat: Mutex::new(None),
             owned_ship_ids: owned_ship_ids.clone(),
+            peer_state_paths: Vec::new(),
         })
+    }
+
+    pub fn set_peer_state_paths(&mut self, paths: Vec<PathBuf>) {
+        self.peer_state_paths = paths;
+    }
+
+    pub fn peer_island(&self, commander_id: u32) -> Option<crate::proto::Sc21201> {
+        let region = self.store.read(|document| document.region.clone());
+        self.peer_state_paths.iter().find_map(|path| {
+            let data = fs::read(path).ok()?;
+            if data.len() > MAX_STATE_BYTES {
+                return None;
+            }
+            let document: serde_json::Value = serde_json::from_slice(&data).ok()?;
+            if document.get("region")?.as_str()? != region
+                || u32::try_from(document.get("commander_id")?.as_u64()?).ok()? != commander_id
+            {
+                return None;
+            }
+            let bytes: Vec<u8> =
+                serde_json::from_value(document.pointer("/island/snapshot")?.clone()).ok()?;
+            let saved = crate::island::snapshot::IslandState { snapshot: bytes };
+            if !saved.valid(commander_id) {
+                return None;
+            }
+            crate::proto::Sc21201::decode(saved.snapshot.as_slice()).ok()
+        })
+    }
+
+    fn peer_state_path(&self, commander_id: u32) -> Option<&Path> {
+        let region = self.store.read(|document| document.region.clone());
+        self.peer_state_paths
+            .iter()
+            .map(PathBuf::as_path)
+            .find(|path| {
+                let Ok(data) = fs::read(path) else {
+                    return false;
+                };
+                if data.len() > MAX_STATE_BYTES {
+                    return false;
+                }
+                let Ok(document) = serde_json::from_slice::<serde_json::Value>(&data) else {
+                    return false;
+                };
+                document.get("region").and_then(serde_json::Value::as_str) == Some(region.as_str())
+                    && document
+                        .get("commander_id")
+                        .and_then(serde_json::Value::as_u64)
+                        .and_then(|id| u32::try_from(id).ok())
+                        == Some(commander_id)
+            })
+    }
+
+    fn update_island_inbox<R>(path: &Path, update: impl FnOnce(&mut Vec<u32>) -> R) -> Option<R> {
+        let mut lock_path = path.as_os_str().to_os_string();
+        lock_path.push(".lock");
+        let lock = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(lock_path)
+            .ok()?;
+        lock.try_lock().ok()?;
+        let mut invites = match fs::read(path) {
+            Ok(bytes) if bytes.len() <= 16_384 => serde_json::from_slice(&bytes).ok()?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+            _ => return None,
+        };
+        let result = update(&mut invites);
+        let bytes = serde_json::to_vec(&invites).ok()?;
+        if path.exists() {
+            let permissions = fs::metadata(path).ok()?.permissions();
+            crate::player::store::persist(path, Some(&permissions), &bytes).ok()?;
+        } else {
+            crate::player::store::persist(path, None, &bytes).ok()?;
+        }
+        Some(result)
+    }
+
+    pub fn queue_peer_island_invite(&self, receiver_id: u32, inviter_id: u32) -> bool {
+        let Some(peer_path) = self.peer_state_path(receiver_id) else {
+            return false;
+        };
+        let inbox_path = peer_path.with_extension("island-inbox");
+        Self::update_island_inbox(&inbox_path, |invites| {
+            if invites.contains(&inviter_id) {
+                return true;
+            }
+            if invites.len() >= 500 {
+                return false;
+            }
+            invites.push(inviter_id);
+            true
+        })
+        .unwrap_or(false)
+    }
+
+    pub fn take_island_invites(&self, commander_id: u32) -> Option<Vec<u32>> {
+        if commander_id != self.account_id {
+            return None;
+        }
+        let inbox_path = self.state_path.with_extension("island-inbox");
+        if !inbox_path.exists() {
+            return Some(Vec::new());
+        }
+        Self::update_island_inbox(&inbox_path, std::mem::take)
+    }
+
+    pub fn transact_with_peer<R>(
+        &self,
+        commander_id: u32,
+        peer_id: u32,
+        update: impl FnOnce(&mut PlayerDocument, &mut PlayerDocument) -> Option<R>,
+    ) -> Option<Result<R, ()>> {
+        if commander_id != self.account_id || commander_id == peer_id {
+            return Some(Err(()));
+        }
+        let _operations = self.operations.lock().ok()?;
+        let Some(peer_path) = self.peer_state_path(peer_id) else {
+            return Some(Err(()));
+        };
+        let mut lock_path = peer_path.as_os_str().to_os_string();
+        lock_path.push(".lock");
+        let Ok(peer_lock) = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(lock_path)
+        else {
+            return Some(Err(()));
+        };
+        if peer_lock.try_lock().is_err() {
+            return Some(Err(()));
+        }
+        let Ok(original) = fs::read(peer_path) else {
+            return Some(Err(()));
+        };
+        if original.len() > MAX_STATE_BYTES {
+            return Some(Err(()));
+        }
+        let Ok(mut peer_document) = serde_json::from_slice::<PlayerDocument>(&original) else {
+            return Some(Err(()));
+        };
+        let region = self.store.read(|document| document.region.clone());
+        if peer_document.commander_id != peer_id || peer_document.region != region {
+            return Some(Err(()));
+        }
+        let Ok(permissions) = fs::metadata(peer_path).map(|metadata| metadata.permissions()) else {
+            return Some(Err(()));
+        };
+        match self.store.write(|document| {
+            let result = update(document, &mut peer_document).ok_or(())?;
+            let peer_bytes = serde_json::to_vec(&peer_document).map_err(|_| ())?;
+            if peer_bytes.len() > MAX_STATE_BYTES {
+                return Err(());
+            }
+            crate::player::store::persist(peer_path, Some(&permissions), &peer_bytes)
+                .map_err(|_| ())?;
+            Ok(result)
+        }) {
+            Ok(result) => Some(Ok(result)),
+            Err(crate::player::store::StoreError::Persist(_)) => {
+                let _ = crate::player::store::persist(peer_path, Some(&permissions), &original);
+                Some(Err(()))
+            }
+            Err(crate::player::store::StoreError::Rejected(())) => Some(Err(())),
+        }
     }
 
     pub fn read<R>(

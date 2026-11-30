@@ -3,7 +3,7 @@ use crate::common;
 use prost::Message;
 use shokaku::{
     login::{Region, snapshot::Snapshot},
-    proto::{Cs21200, Cs21609, Sc21201, Sc21610},
+    proto::{Cs21200, Cs21603, Cs21609, PbIslandItem, Sc21201, Sc21604, Sc21610},
     protocol::read_frame,
 };
 
@@ -60,6 +60,70 @@ fn island_ship_invite_survives_restart_and_rejects_repeat() {
         drop(auth);
         drop(server);
     }
+    let (server, _, mut auth) = common::launch(&path, &state_path, Some(&data));
+    common::login(&mut auth);
+    let unlock = Cs21603 { ship_id: 10703 }.encode_to_vec();
+    let query = Cs21200 { island_id: id }.encode_to_vec();
+    common::send(&mut auth, 21603, 4, &unlock);
+    assert_eq!(
+        Sc21604::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice())
+            .unwrap()
+            .result,
+        1
+    );
+    common::send(&mut auth, 21200, 5, &query);
+    let mut island =
+        Sc21201::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice()).unwrap();
+    drop(auth);
+    drop(server);
+    island
+        .island
+        .private_data
+        .as_mut()
+        .unwrap()
+        .item_list
+        .push(PbIslandItem { id: 100101, num: 2 });
+    let mut document: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    document["island"]["snapshot"] = serde_json::to_value(island.encode_to_vec()).unwrap();
+    std::fs::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
+
+    let (server, _, mut auth) = common::launch(&path, &state_path, Some(&data));
+    common::login(&mut auth);
+    for expected in [0, 1] {
+        common::send(&mut auth, 21603, 6, &unlock);
+        assert_eq!(
+            Sc21604::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice())
+                .unwrap()
+                .result,
+            expected
+        );
+    }
+    drop(auth);
+    drop(server);
+    let (server, _, mut auth) = common::launch(&path, &state_path, Some(&data));
+    common::login(&mut auth);
+    common::send(&mut auth, 21200, 7, &query);
+    let saved =
+        Sc21201::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice()).unwrap();
+    assert_eq!(
+        saved.island.public_data.ship_sys.ship_list[0].up_limit_state,
+        1
+    );
+    assert_eq!(
+        saved
+            .island
+            .private_data
+            .unwrap()
+            .item_list
+            .into_iter()
+            .find(|item| item.id == 100101)
+            .unwrap()
+            .num,
+        1
+    );
+    drop(auth);
+    drop(server);
     std::fs::remove_file(state_path).unwrap();
     std::fs::remove_dir_all(data).unwrap();
 }

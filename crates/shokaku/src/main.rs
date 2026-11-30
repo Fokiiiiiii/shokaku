@@ -219,7 +219,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         eprintln!("warning: state-dependent features are disabled");
     }
-    let player_state = state_path
+    let peer_state_paths = env::var_os("SHOKAKU_PEER_PLAYER_STATES")
+        .map(|paths| env::split_paths(&paths).collect::<Vec<_>>())
+        .unwrap_or_default();
+    let mut player_state = state_path
         .as_deref()
         .map(|path| {
             let account_id = account_id.ok_or_else(|| {
@@ -277,6 +280,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
         })
         .transpose()?;
+    if let Some(state) = player_state.as_mut() {
+        state.set_peer_state_paths(peer_state_paths);
+    }
     if let Some(snapshot) = snapshot.as_ref() {
         let id = account_id.unwrap();
         let request = shokaku::protocol::Frame {

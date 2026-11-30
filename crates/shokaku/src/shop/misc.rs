@@ -1,10 +1,10 @@
 use crate::{
     inventory::ledger::{Cost, DropKind, Inventory},
-    network::router::{Commander, Ctx},
+    network::router::{Commander, Ctx, Reply},
     packet::Packet,
     proto,
 };
-
+use prost::Message;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -92,6 +92,21 @@ fn number(row: &serde_json::Value, field: &str) -> u32 {
         .unwrap_or(0)
 }
 
+fn with_ship_updates(
+    mut reply: Reply<proto::Sc16202>,
+    ships: &[proto::Shipinfo],
+) -> Reply<proto::Sc16202> {
+    for batch in ships.chunks(20) {
+        reply = reply.with_push(
+            12042,
+            &proto::Sc12042 {
+                ship_list: batch.to_vec(),
+            },
+        );
+    }
+    reply
+}
+
 pub(crate) fn sequence(value: &serde_json::Value) -> Vec<&serde_json::Value> {
     match value {
         serde_json::Value::Array(values) => values.iter().collect(),
@@ -104,10 +119,12 @@ pub fn activity_purchase(
     ctx: &Ctx<'_>,
     commander: Commander,
     req: proto::Cs16201,
-) -> Option<proto::Sc16202> {
-    let fail = || proto::Sc16202 {
-        result: 1,
-        drop_list: Vec::new(),
+) -> Option<Reply<proto::Sc16202>> {
+    let fail = || {
+        Reply::from(proto::Sc16202 {
+            result: 1,
+            drop_list: Vec::new(),
+        })
     };
     let data = ctx.gamedata?;
     let Some(goods) = data.world_config("activity_shop_template", req.id) else {
@@ -176,7 +193,6 @@ pub fn activity_purchase(
             return Err(());
         }
         let cost_kind = DropKind::from_lua(number(goods, "resource_category"));
-        let reward_kind = DropKind::from_lua(number(goods, "commodity_type"));
         let reward_id = number(goods, "commodity_id");
         let reward_count = number(goods, "num").checked_mul(req.count).ok_or(())?;
         let cost = number(goods, "resource_num")
@@ -194,10 +210,15 @@ pub fn activity_purchase(
                     })
                 })
                 .ok_or(())?;
-            let owned = inventory
-                .effective(&doc.inventory.clone().unwrap_or_default())
-                .balance(reward_kind.clone(), reward_id);
-            if owned + u64::from(reward_count) > quota {
+            let owned = super::normal::quota_owned_count(
+                ctx,
+                doc,
+                &inventory,
+                number(goods, "commodity_type"),
+                reward_id,
+            )
+            .ok_or(())?;
+            if owned.saturating_add(u64::from(reward_count)) > quota {
                 return Err(());
             }
         }
@@ -216,6 +237,16 @@ pub fn activity_purchase(
             id: reward_id,
             number: reward_count,
         };
+        let existing_ship_ids = doc
+            .support_shop
+            .as_ref()
+            .map(|shop| {
+                shop.ships
+                    .keys()
+                    .copied()
+                    .collect::<std::collections::BTreeSet<_>>()
+            })
+            .unwrap_or_default();
         let ledger = super::normal::grant_rewards(
             ctx,
             doc,
@@ -232,13 +263,27 @@ pub fn activity_purchase(
         }
         doc.inventory = Some(ledger);
         doc.month_shop = Some(state);
-        Ok(drop)
+        let ships = doc
+            .support_shop
+            .as_ref()
+            .into_iter()
+            .flat_map(|shop| shop.ships.values())
+            .map(|bytes| proto::Shipinfo::decode(bytes.as_slice()).map_err(|_| ()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let ships: Vec<proto::Shipinfo> = ships
+            .into_iter()
+            .filter(|ship| !existing_ship_ids.contains(&ship.id))
+            .collect();
+        Ok((drop, ships))
     })?;
     Some(match result {
-        Ok(drop) => proto::Sc16202 {
-            result: 0,
-            drop_list: vec![drop],
-        },
+        Ok((drop, ships)) => {
+            let reply = Reply::from(proto::Sc16202 {
+                result: 0,
+                drop_list: vec![drop],
+            });
+            with_ship_updates(reply, &ships)
+        }
         Err(_) => fail(),
     })
 }
@@ -321,6 +366,32 @@ mod tests {
     }
 
     #[test]
+    fn activity_ship_purchase_sends_shipinfo_push() {
+        use prost::Message;
+        let ship = proto::Shipinfo {
+            id: 77,
+            template_id: 301091,
+            ..Default::default()
+        };
+        let reply = with_ship_updates(
+            Reply::from(proto::Sc16202 {
+                result: 0,
+                drop_list: vec![proto::Dropinfo {
+                    r#type: 4,
+                    id: 301091,
+                    number: 1,
+                }],
+            }),
+            &[ship],
+        );
+        assert_eq!(reply.pushes.len(), 1);
+        assert_eq!(reply.pushes[0].packet_id, 12042);
+        let ships = proto::Sc12042::decode(reply.pushes[0].payload.as_slice()).unwrap();
+        assert_eq!(ships.ship_list[0].id, 77);
+        assert_eq!(ships.ship_list[0].template_id, 301091);
+    }
+
+    #[test]
     fn purchase_endpoints_never_grant_items() {
         assert_eq!(
             purchase(
@@ -334,7 +405,7 @@ mod tests {
                 drop_list: Vec::new(),
             })
         );
-        assert_eq!(
+        assert!(
             activity_purchase(
                 &test_ctx(),
                 Commander(1),
@@ -343,8 +414,8 @@ mod tests {
                     id: 12,
                     count: 1,
                 }
-            ),
-            None
+            )
+            .is_none()
         );
     }
 
@@ -431,11 +502,12 @@ mod tests {
             count: 2,
         };
         let response = activity_purchase(&ctx, Commander(190001), request.clone()).unwrap();
-        assert_eq!(response.result, 0);
-        assert_eq!(response.drop_list[0].number, 6);
+        assert_eq!(response.response.result, 0);
+        assert_eq!(response.response.drop_list[0].number, 6);
         assert_eq!(
             activity_purchase(&ctx, Commander(190001), request)
                 .unwrap()
+                .response
                 .result,
             1
         );

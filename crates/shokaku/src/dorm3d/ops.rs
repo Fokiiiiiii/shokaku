@@ -71,6 +71,22 @@ fn owned_room(ctx: &Ctx<'_>, state: &Dorm3dState, id: u32) -> Option<ApartmentRo
         .or_else(|| snapshot(ctx)?.rooms.into_iter().find(|room| room.id == id))
 }
 
+fn invited_room(
+    room: Option<ApartmentRoom>,
+    room_id: u32,
+    group: u32,
+) -> Result<ApartmentRoom, ()> {
+    let mut room = room.unwrap_or(ApartmentRoom {
+        id: room_id,
+        ..Default::default()
+    });
+    if room.ships.contains(&group) {
+        return Err(());
+    }
+    room.ships.push(group);
+    Ok(room)
+}
+
 fn array_ids(value: Option<&Value>) -> Vec<u32> {
     fn append(value: &Value, result: &mut Vec<u32>) {
         match value {
@@ -147,13 +163,14 @@ pub fn invite(ctx: &Ctx<'_>, commander: Commander, req: Cs28019) -> Option<Sc280
         let config = data.dorm3d("rooms", req.room_id).ok_or(())?;
         let invited = array_ids(config.get("character_pay"));
         let mut state = doc.dorm3d.clone().unwrap_or_default();
-        let mut room = owned_room(ctx, &state, req.room_id).ok_or(())?;
-        if !invited.contains(&req.ship_group)
-            || room.ships.contains(&req.ship_group)
-            || owned_ship(ctx, &state, req.ship_group).is_none()
-        {
+        if !invited.contains(&req.ship_group) || owned_ship(ctx, &state, req.ship_group).is_none() {
             return Err(());
         }
+        let room = invited_room(
+            owned_room(ctx, &state, req.room_id),
+            req.room_id,
+            req.ship_group,
+        )?;
         if let Some(cost) = invite_cost(ctx, config, req.ship_group)?
             && cost.count > 0
         {
@@ -163,7 +180,6 @@ pub fn invite(ctx: &Ctx<'_>, commander: Commander, req: Cs28019) -> Option<Sc280
                 .map_err(|_| ())?;
             doc.inventory = Some(next);
         }
-        room.ships.push(req.ship_group);
         state.rooms.insert(req.room_id, room.encode_to_vec());
         if !crate::dorm3d::overview::valid_state(&state) {
             return Err(());
@@ -389,6 +405,14 @@ mod tests {
     fn nested_config_ids_are_flattened_for_room_and_chat_links() {
         let value = serde_json::json!([[101, 202], [303]]);
         assert_eq!(array_ids(Some(&value)), vec![101, 202, 303]);
+    }
+
+    #[test]
+    fn invitation_can_be_recorded_before_the_personal_room_is_unlocked() {
+        let room = invited_room(None, 4, 20220).unwrap();
+        assert_eq!(room.id, 4);
+        assert_eq!(room.ships, [20220]);
+        assert!(invited_room(Some(room), 4, 20220).is_err());
     }
 
     #[test]

@@ -837,6 +837,11 @@ pub fn project_with_data(
             )?;
         }
         if original.packet_id == 11003 {
+            if let Some(id) = doc.educate_character {
+                let mut wire = WireMessage::parse(&payload)?;
+                wire.set_varint(46, u64::from(id));
+                payload = wire.encode();
+            }
             if let Some(level) = doc.gm.as_ref().and_then(|gm| gm.commander_level) {
                 payload = crate::gm::command::project_level(&payload, level)?;
             }

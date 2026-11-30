@@ -75,7 +75,11 @@ pub fn initialize(path: &Path, document: &impl Serialize) -> io::Result<()> {
     }
 }
 
-fn persist(path: &Path, permissions: Option<&fs::Permissions>, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn persist(
+    path: &Path,
+    permissions: Option<&fs::Permissions>,
+    bytes: &[u8],
+) -> io::Result<()> {
     static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
     if bytes.len() > MAX_STATE_BYTES {
         return Err(io::Error::new(

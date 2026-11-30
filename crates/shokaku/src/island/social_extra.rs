@@ -48,7 +48,9 @@ packet!(SaveTheme, Cs21317, Sc21318, 21317);
 packet!(DeleteTheme, Cs21319, Sc21320, 21319);
 
 pub fn invite(ctx: &Ctx<'_>, commander: Commander, req: Cs21312) -> Option<Sc21313> {
-    let result = ctx.player_state?.write(Some(commander.0), |doc| {
+    let state = ctx.player_state?;
+    let friend_list = req.friend_list.clone();
+    let result = state.write(Some(commander.0), |doc| {
         let mut snapshot = match &doc.island {
             Some(saved) => Sc21201::decode(saved.snapshot.as_slice()).map_err(|_| ())?,
             None => crate::island::snapshot::initial(commander.0, ctx.gamedata),
@@ -69,35 +71,52 @@ pub fn invite(ctx: &Ctx<'_>, commander: Commander, req: Cs21312) -> Option<Sc213
         doc.island = Some(saved);
         Ok(())
     })?;
+    let mut delivery_failed = false;
+    if result.is_ok() {
+        for friend_id in friend_list {
+            if friend_id != commander.0 {
+                delivery_failed |= !state.queue_peer_island_invite(friend_id, commander.0);
+            }
+        }
+    }
     Some(Sc21313 {
-        result: u32::from(result.is_err()),
+        result: u32::from(result.is_err() || delivery_failed),
     })
 }
 
 pub fn tags(ctx: &Ctx<'_>, commander: Commander, req: Cs21315) -> Option<Sc21316> {
-    let gift_list = ctx.player_state?.read(Some(commander.0), |doc| {
-        let Some(snapshot) = doc
-            .island
+    if req.user_id_list.len() > 100 {
+        return Some(Sc21316 { gift_list: vec![] });
+    }
+    let state = ctx.player_state?;
+    let self_snapshot = state.read(Some(commander.0), |doc| {
+        doc.island
             .as_ref()
-            .and_then(|s| Sc21201::decode(s.snapshot.as_slice()).ok())
-        else {
-            return vec![];
-        };
-        let p = snapshot.island.public_data;
-        req.user_id_list
-            .into_iter()
-            .filter(|id| *id == commander.0)
-            .map(|id| Kvdata2 {
+            .and_then(|saved| Sc21201::decode(saved.snapshot.as_slice()).ok())
+    })?;
+    let mut ids = req.user_id_list;
+    ids.sort_unstable();
+    ids.dedup();
+    let gift_list = ids
+        .into_iter()
+        .filter_map(|id| {
+            let snapshot = if id == commander.0 {
+                self_snapshot.clone()
+            } else {
+                state.peer_island(id)
+            }?;
+            let public = snapshot.island.public_data;
+            Some(Kvdata2 {
                 key: id,
-                value1: p.tree_gift_timestamp,
-                value2: if p.tree_gift_timestamp > ctx.clock.unix_seconds() {
-                    p.tree_gift_count
+                value1: public.tree_gift_timestamp,
+                value2: if public.tree_gift_timestamp > ctx.clock.unix_seconds() {
+                    public.tree_gift_count
                 } else {
                     0
                 },
             })
-            .collect()
-    })?;
+        })
+        .collect();
     Some(Sc21316 { gift_list })
 }
 

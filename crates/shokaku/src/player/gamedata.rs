@@ -383,6 +383,8 @@ pub(crate) struct Expedition {
     id: Option<u64>,
     #[serde(default, deserialize_with = "unsigned_value")]
     pub(crate) exp: Option<u64>,
+    #[serde(default, deserialize_with = "unsigned_value")]
+    pub(crate) exp_commander: Option<u64>,
     #[serde(rename = "type", default, deserialize_with = "unsigned_value")]
     pub(crate) kind: Option<u64>,
     #[serde(default, deserialize_with = "present_value")]
@@ -472,6 +474,7 @@ pub struct CommanderAbilityGroup {
 }
 
 #[derive(Clone, Debug)]
+#[cfg_attr(test, derive(Default))]
 pub struct GameData {
     pub(crate) charge_products: BTreeMap<u32, Value>,
     pub(crate) equipment_compositions: BTreeMap<u32, Value>,
