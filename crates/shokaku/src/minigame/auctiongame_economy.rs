@@ -8,7 +8,6 @@ use crate::{
     },
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
 
 pub const RESULT_INVALID: u32 = 1;
 pub const PREORDER_PRICE: u32 = 150_000;
@@ -23,34 +22,69 @@ pub const ORDERED_BOX_ITEM_PRICE: u32 = 2_685_114;
 pub const ORDERED_BOX_LINE_COUNT: u32 = 10;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(from = "AuctionGameEconomySave")]
 pub struct AuctionGameEconomyState {
-    #[serde(default)]
     pub currency: u32,
-    #[serde(default)]
     pub preorder_timestamp: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub preorder_item: Option<PtgcBidKingItemState>,
-    #[serde(default)]
     pub match_warning_shown: bool,
-    #[serde(default)]
     pub relief_count: u32,
-    #[serde(default)]
     pub relief_day: u32,
-    #[serde(default)]
-    pub game_num: u32,
-    #[serde(default)]
-    pub buy_num: u32,
-    #[serde(default)]
+    pub results: AuctionGameResults,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct AuctionGameEconomySave {
+    currency: u32,
+    preorder_timestamp: u32,
+    preorder_item: Option<PtgcBidKingItemState>,
+    match_warning_shown: bool,
+    relief_count: u32,
+    relief_day: u32,
+    results: Option<AuctionGameResults>,
+    game_num: u32,
+    buy_num: u32,
+    max_profit: u32,
+    acc_profit: i32,
+    acc_buy_price: u32,
+    acc_item_price: u32,
+    collections: std::collections::BTreeSet<u32>,
+}
+
+impl From<AuctionGameEconomySave> for AuctionGameEconomyState {
+    fn from(save: AuctionGameEconomySave) -> Self {
+        Self {
+            currency: save.currency,
+            preorder_timestamp: save.preorder_timestamp,
+            preorder_item: save.preorder_item,
+            match_warning_shown: save.match_warning_shown,
+            relief_count: save.relief_count,
+            relief_day: save.relief_day,
+            results: save.results.unwrap_or_else(|| AuctionGameResults {
+                played: save.game_num,
+                won: save.buy_num,
+                max_profit: save.max_profit,
+                total_profit: save.acc_profit,
+                total_bid_price: save.acc_buy_price,
+                total_item_price: save.acc_item_price,
+                collection_ids: save.collections.into_iter().collect(),
+            }),
+        }
+    }
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuctionGameResults {
+    pub played: u32,
+    pub won: u32,
     pub max_profit: u32,
-    #[serde(default)]
-    pub acc_profit: i32,
-    #[serde(default)]
-    pub acc_buy_price: u32,
-    #[serde(default)]
-    pub acc_item_price: u32,
-    #[serde(default)]
-    pub collections: BTreeSet<u32>,
+    pub total_profit: i32,
+    pub total_bid_price: u32,
+    pub total_item_price: u32,
+    pub collection_ids: Vec<u32>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]

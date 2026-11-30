@@ -217,6 +217,7 @@ pub fn trigger_spec_event(
 pub(super) fn educate_personality(child: &crate::proto::ChildInfo) -> u32 {
     [201, 202, 203]
         .into_iter()
+        .rev()
         .max_by_key(|id| {
             child
                 .attrs
@@ -264,15 +265,37 @@ pub fn reset(ctx: &Ctx<'_>, commander: Commander, request: Cs27029) -> Option<Sc
         if request.r#type != 1 {
             return Err(INVALID);
         }
-        let previous = child(document)?;
-        let mut fresh = crate::operations::challenge_requests::initial_child();
-        fresh.new_game_plus_count = previous.new_game_plus_count.saturating_add(1);
-        document.educate = Some(fresh.encode_to_vec());
-        Ok(())
+        restart_run(document, true)
     })?;
     Some(Sc27030 {
         result: store_result(result),
     })
+}
+
+pub(super) fn restart_run(
+    document: &mut crate::player::document::PlayerDocument,
+    next_run: bool,
+) -> Result<(), u32> {
+    if document.educate.is_none() && !next_run {
+        document.educate =
+            Some(crate::operations::challenge_requests::initial_child().encode_to_vec());
+        return Ok(());
+    }
+    let previous = child(document)?;
+    let mut fresh = crate::operations::challenge_requests::initial_child();
+    fresh.new_game_plus_count = previous
+        .new_game_plus_count
+        .saturating_add(u32::from(next_run));
+    fresh.user_name = previous.user_name;
+    fresh.memorys = previous.memorys;
+    fresh.polaroids = previous.polaroids;
+    fresh.ending_buy_count = previous.ending_buy_count;
+    fresh.memory_buy_count = previous.memory_buy_count;
+    fresh.polaroid_buy_count = previous.polaroid_buy_count;
+    fresh.is_special_secretary_valid = previous.is_special_secretary_valid;
+    super::preserve_legacy_endings(document, previous.realized_wish);
+    document.educate = Some(fresh.encode_to_vec());
+    Ok(())
 }
 
 fn child(

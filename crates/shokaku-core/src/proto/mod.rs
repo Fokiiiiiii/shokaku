@@ -31234,3 +31234,17 @@ pub struct Sc23408 {
 impl crate::packet::Required for Sc23408 {
     const REQUIRED: &'static [u32] = &[1, 2, 4];
 }
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Sc23412 {
+    #[prost(uint32, required, tag = "1")]
+    pub round: u32,
+    #[prost(uint32, required, tag = "2")]
+    pub opt_type: u32,
+    #[prost(uint32, required, tag = "3")]
+    pub user_id: u32,
+}
+
+impl crate::packet::Required for Sc23412 {
+    const REQUIRED: &'static [u32] = &[1, 2, 3];
+}

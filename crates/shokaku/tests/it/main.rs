@@ -10,6 +10,7 @@ mod auction_cheater_routes;
 mod auctiongame_economy_routes;
 mod auctiongame_social_routes;
 mod audit_s14_s16_routes;
+mod audit_s57_s58_routes;
 mod backyard_exp_routes;
 mod backyard_packet_routes;
 mod backyard_public_theme_routes;

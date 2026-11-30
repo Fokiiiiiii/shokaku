@@ -104,6 +104,7 @@ pub fn upgrade_entry(
             ],
             ..empty_drops()
         };
+        super::new_choices::record_benefit(character, *upgraded)?;
         set_tb(character, &tb);
         Ok::<_, ()>(())
     })?;

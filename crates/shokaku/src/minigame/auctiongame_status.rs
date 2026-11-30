@@ -45,22 +45,23 @@ pub fn init(ctx: &Ctx<'_>, commander: Commander, _request: Cs23430) -> Option<Sc
         let used = economy.relief_used(now, &document.region);
         (economy, used)
     })?;
+    let results = economy.results;
     Some(Sc23431 {
         gold: economy.currency,
-        buy_num: economy.buy_num,
-        max_profit: economy.max_profit,
-        acc_profit: economy.acc_profit,
-        item_list: economy.collections.into_iter().collect(),
-        acc_buy_price: economy.acc_buy_price,
+        buy_num: results.won,
+        max_profit: results.max_profit,
+        acc_profit: results.total_profit,
+        item_list: results.collection_ids,
+        acc_buy_price: results.total_bid_price,
         pre_buy_state: u32::from(economy.preorder_item.is_some()),
         pre_timestamp: economy.preorder_timestamp,
         match_time: 0,
         is_forbidden: 0,
-        game_num: economy.game_num,
+        game_num: results.played,
         inactive_num: 0,
         inactive_state: u32::from(economy.match_warning_shown),
         back_forbidden: 0,
-        acc_item_price: economy.acc_item_price,
+        acc_item_price: results.total_item_price,
         get_relief_num,
     })
 }

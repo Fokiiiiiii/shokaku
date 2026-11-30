@@ -253,10 +253,7 @@ fn pay_plan_costs(tb: &mut proto::Tbinfo, plans: &[&PlanConfig]) -> Result<(), (
 
 fn condition_matches(tb: &proto::Tbinfo, condition: &PlanCondition) -> bool {
     let value = if condition.kind == 3 {
-        tb.res
-            .attrs
-            .iter()
-            .fold(0_u32, |sum, attr| sum.saturating_add(attr.value))
+        super::new_rules::attr_sum(tb)
     } else {
         let values = match condition.kind {
             1 => &tb.res.attrs,
@@ -266,15 +263,16 @@ fn condition_matches(tb: &proto::Tbinfo, condition: &PlanCondition) -> bool {
         values
             .iter()
             .find(|value| value.key == condition.id)
-            .map_or(0, |value| value.value)
+            .map_or(0, |value| u64::from(value.value))
     };
+    let amount = u64::from(condition.amount);
     match condition.operator {
-        ">=" => value >= condition.amount,
-        ">" => value > condition.amount,
-        "<=" => value <= condition.amount,
-        "<" => value < condition.amount,
-        "==" => value == condition.amount,
-        "~=" => value != condition.amount,
+        ">=" => value >= amount,
+        ">" => value > amount,
+        "<=" => value <= amount,
+        "<" => value < amount,
+        "==" => value == amount,
+        "~=" => value != amount,
         _ => false,
     }
 }

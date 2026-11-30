@@ -3,7 +3,6 @@ use prost::Message;
 
 const INVALID: u32 = 1;
 const TALENT_SYSTEM: u32 = 2;
-const BUFF_DROP: u32 = 4;
 const TOPIC_SYSTEM: u32 = 3;
 const CHOOSE_SYSTEM: u32 = 100;
 const TALENT_COUNT: usize = 4;
@@ -11,6 +10,10 @@ const BUFF_DROP_TYPE: u32 = 4;
 const TAROT_DROP_TYPE: u32 = 10_000;
 const CHOICE_REFRESH_RESOURCES: &[(u32, u32)] = &[(2, 306)];
 const ENTRY_REFRESH_LIMIT: u32 = 999;
+const EXHAUSTED_CHOICES: [u32; 3] = [3839997, 3839998, 3839999];
+const READING_TAGS: [u32; 26] = [
+    15, 20, 18, 17, 16, 4, 13, 22, 19, 8, 21, 12, 3, 11, 9, 2, 6, 1, 14, 5, 10, 7, 23, 24, 25, 26,
+];
 
 struct TalentPool {
     character: u32,
@@ -352,17 +355,8 @@ pub fn select_talent(
         }
         state.finished = 1;
         tb.talent.talents.push(request.talent);
-        tb.benefit.actives.push(proto::Tbbf {
-            id: request.talent,
-            round: tb.round.round,
-            is_pending: 0,
-        });
+        grant_choice(&mut tb, character, ctx.gamedata, request.talent, &mut drop)?;
         set_tb(character, &tb);
-        drop.benefit_drop.push(proto::Tbdrop {
-            r#type: BUFF_DROP,
-            id: request.talent,
-            number: 1,
-        });
         Ok::<_, ()>(())
     })?;
     Some(proto::Sc29024 {
@@ -452,14 +446,7 @@ fn tarot_ids(character: u32) -> &'static [u32] {
 
 pub(super) fn initial_tarot_choice(tb: &mut proto::Tbinfo) -> Option<()> {
     let held: Vec<_> = tb.benefit.actives.iter().map(|active| active.id).collect();
-    let selects = random_entries(tarot_ids(tb.id), &held, 3)?
-        .into_iter()
-        .map(|id| proto::Tbdrop {
-            r#type: TAROT_DROP_TYPE,
-            id,
-            number: 1,
-        })
-        .collect();
+    let selects = draw_choices(tarot_ids(tb.id), &held, TAROT_DROP_TYPE)?;
     let mut cache = proto::Tbfsmcache::default();
     cache.cache_nin1.push(proto::Tbfsmcachenin1 {
         selects,
@@ -512,6 +499,126 @@ fn random_entries(entries: &[u32], excluded: &[u32], count: usize) -> Option<Vec
     })
 }
 
+fn reading_pool(data: &crate::player::gamedata::GameData, id: u32) -> Option<Vec<u32>> {
+    let offset = id.checked_sub(3830008)? as usize % READING_TAGS.len();
+    if id > 3830059 {
+        return None;
+    }
+    let tag = READING_TAGS[offset];
+    Some(
+        data.child2_benefit_list
+            .iter()
+            .filter_map(|(&id, row)| {
+                let field = |key| super::new_rules::field(row, key);
+                (field("character") == Some(2)
+                    && field("type") == Some(4)
+                    && field("tarot_tag") == Some(tag)
+                    && field("benefit_level") == Some(1)
+                    && field("is_show") == Some(1))
+                .then_some(id)
+            })
+            .collect(),
+    )
+}
+
+fn choice_pool(
+    data: Option<&crate::player::gamedata::GameData>,
+    character: u32,
+    shop_pool: Option<u32>,
+    kind: u32,
+) -> Option<Vec<u32>> {
+    match shop_pool {
+        Some(1000 | 3200103) => Some(tarot_ids(character).to_vec()),
+        Some(id) => reading_pool(data?, id),
+        None => pool_for_choice(character, kind).map(<[u32]>::to_vec),
+    }
+}
+
+fn exclusions(data: Option<&crate::player::gamedata::GameData>, tb: &proto::Tbinfo) -> Vec<u32> {
+    let mut held: Vec<_> = tb.benefit.actives.iter().map(|active| active.id).collect();
+    if let Some(data) = data {
+        held.extend(data.child2_benefit_list.iter().filter_map(|(&id, row)| {
+            let next = super::new_rules::field(row, "next_level")?;
+            (next != 0 && tb.benefit.actives.iter().any(|active| active.id == next)).then_some(id)
+        }));
+    }
+    held
+}
+
+fn draw_choices(pool: &[u32], held: &[u32], kind: u32) -> Option<Vec<proto::Tbdrop>> {
+    let mut ids = random_entries(pool, held, 3)?;
+    ids.extend(EXHAUSTED_CHOICES.into_iter().take(3 - ids.len()));
+    Some(
+        ids.into_iter()
+            .map(|id| proto::Tbdrop {
+                r#type: if EXHAUSTED_CHOICES.contains(&id) {
+                    BUFF_DROP_TYPE
+                } else {
+                    kind
+                },
+                id,
+                number: 1,
+            })
+            .collect(),
+    )
+}
+
+pub(super) fn record_benefit(
+    character: &mut super::new_lifecycle::NewEducateCharacter,
+    id: u32,
+) -> Result<(), ()> {
+    let mut permanent = decode_permanent(character).ok_or(())?;
+    if !permanent.tarot_archive.contains(&id) {
+        permanent.tarot_archive.push(id);
+        character.permanent = permanent.encode_to_vec();
+    }
+    Ok(())
+}
+
+fn grant_choice(
+    tb: &mut proto::Tbinfo,
+    character: &mut super::new_lifecycle::NewEducateCharacter,
+    data: Option<&crate::player::gamedata::GameData>,
+    id: u32,
+    drop: &mut proto::Tbdrops,
+) -> Result<(), ()> {
+    if EXHAUSTED_CHOICES.contains(&id) {
+        let reward = super::new_packets::give_rewards(tb, data, Vec::new(), vec![(2, 301, 200)]);
+        drop.benefit_drop.extend(reward.benefit_drop);
+        return Ok(());
+    }
+    add_active_benefit(tb, id);
+    record_benefit(character, id)?;
+    drop.benefit_drop.push(proto::Tbdrop {
+        r#type: BUFF_DROP_TYPE,
+        id,
+        number: 1,
+    });
+    if let Some(pool) = data.and_then(|data| {
+        super::new_packets::buff_effects(data, id)
+            .filter(|row| super::new_rules::field(row, "trigger") == Some(13))
+            .filter(|row| super::new_rules::matches(data, tb, &row["condition"]))
+            .flat_map(|row| row["effect"].as_array().into_iter().flatten())
+            .find_map(|effect| {
+                (effect[0].as_u64() == Some(14) && effect[1].as_u64() == Some(u64::from(id)))
+                    .then(|| reading_pool(data, id))
+                    .flatten()
+            })
+    }) {
+        let held = exclusions(data, tb);
+        if let Some(reward) = random_entries(&pool, &held, 1).ok_or(())?.first() {
+            add_active_benefit(tb, *reward);
+            record_benefit(character, *reward)?;
+            drop.benefit_drop.push(proto::Tbdrop {
+                r#type: BUFF_DROP_TYPE,
+                id: *reward,
+                number: 1,
+            });
+        }
+    }
+    Ok(())
+}
+
 fn decode_permanent(
     character: &crate::educate::new_lifecycle::NewEducateCharacter,
 ) -> Option<proto::Tbpermanent> {
@@ -543,7 +650,7 @@ pub fn request_choices(
             .and_then(|state| state.characters.get_mut(&request.id))
             .ok_or(())?;
         let mut tb = decode_tb(character).ok_or(())?;
-        let pool = entry_pool(request.id).ok_or(())?;
+        let held = exclusions(ctx.gamedata, &tb);
         let priority = if tb
             .fsm
             .priority_fsm
@@ -566,38 +673,21 @@ pub fn request_choices(
             priority.cache.push(proto::Tbfsmcache::default());
         }
         let cache_slot = &mut priority.cache[0];
-        let choice = cache_slot.cache_nin1.first_mut();
-        let choice = if let Some(choice) = choice {
-            if choice.selects.is_empty() {
-                let excluded: Vec<_> = tb.benefit.actives.iter().map(|active| active.id).collect();
-                let choices = random_entries(pool, &excluded, 3).ok_or(())?;
-                choice.selects = choices
-                    .into_iter()
-                    .map(|id| proto::Tbdrop {
-                        r#type: BUFF_DROP_TYPE,
-                        id,
-                        number: 1,
-                    })
-                    .collect();
-            }
-            choice
-        } else {
-            let excluded: Vec<_> = tb.benefit.actives.iter().map(|active| active.id).collect();
-            let choices = random_entries(pool, &excluded, 3).ok_or(())?;
-            cache_slot.cache_nin1.push(proto::Tbfsmcachenin1 {
-                selects: choices
-                    .into_iter()
-                    .map(|id| proto::Tbdrop {
-                        r#type: BUFF_DROP_TYPE,
-                        id,
-                        number: 1,
-                    })
-                    .collect(),
-                reroll_count: vec![0; 3],
-                is_from_shop: 0,
-            });
-            cache_slot.cache_nin1.last_mut().ok_or(())?
-        };
+        if cache_slot.cache_nin1.is_empty() {
+            cache_slot.cache_nin1.push(proto::Tbfsmcachenin1::default());
+        }
+        let choice = &mut cache_slot.cache_nin1[0];
+        if choice.selects.is_empty() {
+            let shop_pool = (choice.is_from_shop != 0).then_some(priority.current_node);
+            let kind = if matches!(shop_pool, Some(1000 | 3200103)) {
+                TAROT_DROP_TYPE
+            } else {
+                BUFF_DROP_TYPE
+            };
+            let pool = choice_pool(ctx.gamedata, request.id, shop_pool, kind).ok_or(())?;
+            choice.selects = draw_choices(&pool, &held, kind).ok_or(())?;
+            choice.reroll_count = vec![0; choice.selects.len()];
+        }
         cache = Some(choice.clone());
         character.tb = tb.encode_to_vec();
         Ok::<_, ()>(())
@@ -630,15 +720,19 @@ pub fn make_choice(
             .first_mut()
             .and_then(|cache| cache.cache_nin1.first_mut())
             .ok_or(())?;
-        let selected = choice
-            .selects
-            .get(request.index.saturating_sub(1) as usize)
-            .ok_or(())?;
+        let index = request.index.checked_sub(1).ok_or(())? as usize;
+        let selected = choice.selects.get(index).ok_or(())?;
         let selected_id = selected.id;
         let selected_drop_type = selected.r#type;
         if selected.number <= 0
-            || !pool_for_choice(request.id, selected_drop_type)
-                .is_some_and(|pool| pool.contains(&selected_id))
+            || (!EXHAUSTED_CHOICES.contains(&selected_id)
+                && !choice_pool(
+                    ctx.gamedata,
+                    request.id,
+                    (choice.is_from_shop != 0).then_some(state.current_node),
+                    selected_drop_type,
+                )
+                .is_some_and(|pool| pool.contains(&selected_id)))
         {
             return Err(());
         }
@@ -663,20 +757,10 @@ pub fn make_choice(
                     id: selected_id,
                     number: 1,
                 });
-                if let Some(mut permanent) = decode_permanent(character) {
-                    if !permanent.tarot_archive.contains(&selected_id) {
-                        permanent.tarot_archive.push(selected_id);
-                    }
-                    character.permanent = permanent.encode_to_vec();
-                }
+                record_benefit(character, selected_id)?;
             }
         } else {
-            add_active_benefit(&mut tb, selected_id);
-            drop.benefit_drop.push(proto::Tbdrop {
-                r#type: BUFF_DROP_TYPE,
-                id: selected_id,
-                number: 1,
-            });
+            grant_choice(&mut tb, character, ctx.gamedata, selected_id, &mut drop)?;
         }
         tb.fsm.priority_fsm.remove(0);
         character.tb = tb.encode_to_vec();
@@ -701,6 +785,7 @@ pub fn refresh_choice(
             .and_then(|state| state.characters.get_mut(&request.id))
             .ok_or(())?;
         let mut tb = decode_tb(character).ok_or(())?;
+        let mut excluded = exclusions(ctx.gamedata, &tb);
         let state = tb.fsm.priority_fsm.first_mut().ok_or(())?;
         if state.system_no != CHOOSE_SYSTEM {
             return Err(());
@@ -710,12 +795,25 @@ pub fn refresh_choice(
             .first_mut()
             .and_then(|cache| cache.cache_nin1.first_mut())
             .ok_or(())?;
-        let index = request.index.saturating_sub(1) as usize;
+        let index = request.index.checked_sub(1).ok_or(())? as usize;
         if index >= choice.selects.len() {
             return Err(());
         }
         let selected = choice.selects[index].clone();
-        let entries = pool_for_choice(request.id, selected.r#type).ok_or(())?;
+        if choice
+            .selects
+            .iter()
+            .any(|entry| EXHAUSTED_CHOICES.contains(&entry.id))
+        {
+            return Err(());
+        }
+        let entries = choice_pool(
+            ctx.gamedata,
+            request.id,
+            (choice.is_from_shop != 0).then_some(state.current_node),
+            selected.r#type,
+        )
+        .ok_or(())?;
         let limit = if selected.r#type == TAROT_DROP_TYPE {
             1
         } else {
@@ -724,11 +822,12 @@ pub fn refresh_choice(
         if choice.reroll_count.get(index).copied().unwrap_or(0) >= limit {
             return Err(());
         }
-        let mut excluded: Vec<_> = choice.selects.iter().map(|entry| entry.id).collect();
-        excluded.extend(tb.benefit.actives.iter().map(|active| active.id));
-        let replacement = random_entries(entries, &excluded, 1)
-            .and_then(|ids| ids.first().copied())
-            .ok_or(())?;
+        excluded.extend(choice.selects.iter().map(|entry| entry.id));
+        let replacement = random_entries(&entries, &excluded, 1)
+            .ok_or(())?
+            .first()
+            .copied()
+            .unwrap_or(EXHAUSTED_CHOICES[0]);
         let refresh_resource = CHOICE_REFRESH_RESOURCES
             .iter()
             .find(|(character_id, _)| *character_id == request.id)
@@ -745,7 +844,9 @@ pub fn refresh_choice(
         }
         resource.value -= 1;
         choice.selects[index].id = replacement;
-        choice.selects[index].r#type = selected.r#type;
+        if EXHAUSTED_CHOICES.contains(&replacement) {
+            choice.selects[index].r#type = BUFF_DROP_TYPE;
+        }
         if choice.reroll_count.len() <= index {
             choice.reroll_count.resize(index + 1, 0);
         }

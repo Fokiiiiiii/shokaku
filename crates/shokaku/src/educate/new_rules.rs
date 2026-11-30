@@ -197,6 +197,12 @@ pub(super) fn triggered(data: Option<&GameData>, tb: &proto::Tbinfo, trigger: u3
                     }
                     Some(14) => {
                         let Some(id) = u32_value(value) else { continue };
+                        if trigger == 17 && matches!(id, 38111811 | 38211811) {
+                            let attribute = 301 + super::new_packets::random_below(4);
+                            let amount = if id == 38111811 { 150 } else { 300 };
+                            rewards.push((1, attribute, amount));
+                            continue;
+                        }
                         let next = if id == active.id {
                             data.child2_benefit_list
                                 .get(&id)

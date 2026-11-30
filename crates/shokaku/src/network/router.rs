@@ -176,12 +176,32 @@ impl Router {
         self
     }
 
-    pub fn authed_many<P, F>(mut self, handler: F) -> Self
+    pub fn authed_many<P, F>(self, handler: F) -> Self
     where
         P: Packet + 'static,
         P::Request: 'static,
         P::Response: Default + 'static,
         F: Fn(&Ctx<'_>, Commander, P::Request) -> Option<Vec<P::Response>> + Send + Sync + 'static,
+    {
+        self.authed_many_with_pushes::<P, _>(move |ctx, commander, request| {
+            Some(
+                handler(ctx, commander, request)?
+                    .into_iter()
+                    .map(Reply::from)
+                    .collect(),
+            )
+        })
+    }
+
+    pub fn authed_many_with_pushes<P, F>(mut self, handler: F) -> Self
+    where
+        P: Packet + 'static,
+        P::Request: 'static,
+        P::Response: Default + 'static,
+        F: Fn(&Ctx<'_>, Commander, P::Request) -> Option<Vec<Reply<P::Response>>>
+            + Send
+            + Sync
+            + 'static,
     {
         assert!(
             !self.handlers.contains_key(&P::REQUEST),
@@ -198,10 +218,11 @@ impl Router {
             }
             let commander = Commander(session.authenticated?);
             let request = P::Request::decode(frame.payload.as_slice()).ok()?;
-            handler(ctx, commander, request)?
-                .into_iter()
-                .map(|response| reply(frame, P::RESPONSE, &response))
-                .collect()
+            let mut output = Vec::new();
+            for response in handler(ctx, commander, request)? {
+                output.extend(frames(frame, P::RESPONSE, response)?);
+            }
+            Some(output)
         }));
         self
     }
