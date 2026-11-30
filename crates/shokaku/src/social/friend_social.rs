@@ -150,6 +150,30 @@ pub fn search(ctx: &Ctx<'_>, commander: Commander, req: Cs50001) -> Option<Sc500
             player: Some(player),
         });
     }
+    if let Some(friend) = super::friend_social_extra::social_state(ctx, commander)?
+        .friends
+        .iter()
+        .filter_map(|bytes| FriendInfo::decode(bytes.as_slice()).ok())
+        .find(|friend| match req.r#type {
+            0 => keyword.parse::<u32>().ok() == Some(friend.id),
+            1 => !keyword.is_empty() && keyword == friend.name,
+            _ => false,
+        })
+    {
+        return Some(Sc50002 {
+            result: RESULT_OK,
+            player: Some(DetailInfo {
+                id: friend.id,
+                name: friend.name,
+                lv: friend.lv,
+                adv: friend.adv,
+                display: friend.display,
+                online: friend.online,
+                pre_online_time: friend.pre_online_time,
+                ..Default::default()
+            }),
+        });
+    }
     let rival = ctx.player_state?.read(Some(commander.0), |doc| {
         doc.exercise_rivals
             .as_deref()

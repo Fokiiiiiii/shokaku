@@ -196,6 +196,8 @@ pub struct PlayerDocument {
     pub compensation: Option<crate::mail::compensation::CompensationState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub island: Option<crate::island::snapshot::IslandState>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub island_public_snapshots: BTreeMap<u32, Vec<u8>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub island_task_refresh_legacy: Option<crate::island::task_refresh::RefreshState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -206,6 +208,8 @@ pub struct PlayerDocument {
     pub island_order_week: u32,
     #[serde(default)]
     pub island_feedback_day: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub island_login_day: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub island_task_refresh: Option<crate::island::packets::TaskRefreshState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -242,6 +246,8 @@ pub struct PlayerDocument {
     pub instagram_posts: Option<crate::social::instagram_actions::PostState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_room_id: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unlocked_emojis: Option<std::collections::BTreeSet<u32>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub theme_lists: Option<crate::backyard::theme_lists::ThemeLists>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -282,6 +288,8 @@ pub struct PlayerDocument {
         Option<Vec<crate::fleet::technology::FleetTechnologyAttrAddition>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub friend_social: Option<crate::social::friend_social::FriendSocialState>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub local_peers: BTreeMap<u32, crate::social::friend_social_extra::LocalPeer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub social_messages: Option<crate::social::chat::SocialMessageState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -699,17 +707,20 @@ impl Default for PlayerDocument {
             fleet_technology: None,
             fleet_technology_attr_additions: None,
             friend_social: None,
+            local_peers: BTreeMap::new(),
             social_messages: None,
             new_educate: None,
             world: None,
             world_meta: None,
             world_boss: None,
             island: None,
+            island_public_snapshots: BTreeMap::new(),
             island_task_refresh_legacy: None,
             island_order_period: None,
             island_restaurant_day: 0,
             island_order_week: 0,
             island_feedback_day: 0,
+            island_login_day: None,
             island_task_refresh: None,
             island_themes: None,
             island_card_picture: None,
@@ -747,6 +758,7 @@ impl Default for PlayerDocument {
             commission_offers: BTreeMap::new(),
             chapter_auto_run: None,
             chat_room_id: None,
+            unlocked_emojis: None,
             region: String::new(),
             account_id: 0,
             commander_id: 0,

@@ -397,6 +397,7 @@ fn audit_s16_commissions_unlock_refresh_and_keep_claimed_rewards_on_login() {
     state
         .write(Some(ACCOUNT), |doc| {
             doc.gm.as_mut().unwrap().commander_level = Some(12);
+            doc.chat_room_id = Some(7);
             Ok::<_, ()>(())
         })
         .unwrap()
@@ -484,6 +485,7 @@ fn audit_s16_commissions_unlock_refresh_and_keep_claimed_rewards_on_login() {
     let profile = Sc11003::decode(frames[&11003][0].as_slice()).unwrap();
     let base = Sc11003::decode(initial[&11003][0].as_slice()).unwrap();
     assert_eq!(profile.collect_attack_count, base.collect_attack_count + 1);
+    assert_eq!(profile.chat_room_id, 7);
     assert_eq!(balance(&profile, 1), balance(&base, 1) + 20);
     assert_eq!(balance(&profile, 16), balance(&base, 16));
     state

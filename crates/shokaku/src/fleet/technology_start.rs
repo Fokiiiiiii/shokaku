@@ -51,6 +51,8 @@ pub struct TechnologyResearchState {
     pub blueprint_started_at: u32,
     #[serde(default)]
     pub blueprint_cold_time: u32,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub blueprint_paused: BTreeMap<u32, u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blueprint_ship: Option<Vec<u8>>,
     #[serde(default)]
@@ -70,6 +72,24 @@ pub struct TechnologyResearchState {
 }
 
 impl TechnologyResearchState {
+    pub(crate) fn blueprint_ships(&self) -> impl Iterator<Item = &Vec<u8>> {
+        self.blueprint_ship
+            .iter()
+            .chain(self.unlocked_blueprint_ships.values())
+    }
+
+    pub(crate) fn migrate_blueprint_ship(&mut self) {
+        if let Some(bytes) = self.blueprint_ship.take() {
+            self.unlocked_blueprint_ships
+                .entry(self.blueprint_id)
+                .or_insert(bytes);
+            self.blueprint_id = 0;
+            self.blueprint_started_at = 0;
+            self.blueprint_level = 0;
+            self.blueprint_exp = 0;
+        }
+    }
+
     pub fn valid(&self) -> bool {
         ((self.tech_id == 0 && self.refresh_id == 0 && self.finish_time == 0)
             || (self.tech_id != 0 && self.refresh_id != 0 && self.finish_time != 0))

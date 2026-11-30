@@ -1,6 +1,6 @@
 use crate::{
     inventory::ledger::{Cost, Drop, DropKind, Inventory, Ledger},
-    network::router::{Commander, Ctx},
+    network::router::{Commander, Ctx, Reply},
     proto::*,
 };
 use prost::Message;
@@ -39,7 +39,7 @@ fn take(items: &mut Vec<PbIslandItem>, id: u32, count: u32) -> Option<()> {
     Some(())
 }
 
-fn add(items: &mut Vec<PbIslandItem>, id: u32, count: u32) -> Option<()> {
+pub(crate) fn add(items: &mut Vec<PbIslandItem>, id: u32, count: u32) -> Option<()> {
     if let Some(item) = items.iter_mut().find(|item| item.id == id) {
         item.num = item.num.checked_add(count)?;
     } else {
@@ -271,7 +271,7 @@ pub fn convert(ctx: &Ctx<'_>, commander: Commander, request: Cs21014) -> Option<
     })
 }
 
-pub fn buy(ctx: &Ctx<'_>, commander: Commander, request: Cs21018) -> Option<Sc21019> {
+pub fn buy(ctx: &Ctx<'_>, commander: Commander, request: Cs21018) -> Option<Reply<Sc21019>> {
     let data = ctx.gamedata?;
     let config = &data.island;
     let result = transaction(
@@ -280,6 +280,7 @@ pub fn buy(ctx: &Ctx<'_>, commander: Commander, request: Cs21018) -> Option<Sc21
         |snapshot, inventory, mut ledger, region, now, activity_points| {
             let anchor = crate::island::shop::anchor(region);
             let mut drops = Vec::new();
+            let mut book_items = Vec::new();
             if snapshot.island.private_data.as_ref()?.shop_list.is_empty()
                 || request.goods_list.is_empty()
             {
@@ -364,6 +365,14 @@ pub fn buy(ctx: &Ctx<'_>, commander: Commander, request: Cs21018) -> Option<Sc21
                     if matches!(*drop_kind, 1 | 2 | ISLAND_ITEM) {
                         ledger =
                             grant(snapshot, inventory, &ledger, *drop_kind, *drop_id, quantity)?;
+                        if *drop_kind == ISLAND_ITEM {
+                            let book = &mut snapshot.island.private_data.as_mut()?.view_book;
+                            if let Some(item) =
+                                super::book::record_item(book, config, *drop_id, quantity)
+                            {
+                                add(&mut book_items, item.id, item.num)?;
+                            }
+                        }
                         drops.push(drop);
                     } else if *drop_kind == 8 && kind == ISLAND_ITEM {
                         let item = data.world_config("item_virtual_data_statistics", *drop_id)?;
@@ -387,18 +396,25 @@ pub fn buy(ctx: &Ctx<'_>, commander: Commander, request: Cs21018) -> Option<Sc21
                     .pt
                     .checked_add(goods_config.pt_award.checked_mul(count)?)?;
             }
-            Some((drops, ledger))
+            Some(((drops, book_items), ledger))
         },
     )?;
     Some(match result {
-        Ok(drop_list) => Sc21019 {
-            result: 0,
-            drop_list,
-        },
-        Err(()) => Sc21019 {
+        Ok((drop_list, item_list)) => {
+            let reply = Reply::from(Sc21019 {
+                result: 0,
+                drop_list,
+            });
+            if item_list.is_empty() {
+                reply
+            } else {
+                reply.with_push(21342, &Sc21342 { item_list })
+            }
+        }
+        Err(()) => Reply::from(Sc21019 {
             result: 1,
             drop_list: Vec::new(),
-        },
+        }),
     })
 }
 

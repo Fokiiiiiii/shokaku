@@ -167,14 +167,17 @@ fn drop_for_plan(plan: &PlanConfig) -> Vec<proto::Tbdrop> {
         .collect()
 }
 
-fn add_plan_rewards(tb: &mut proto::Tbinfo, drops: &[proto::Tbdrop]) {
+fn add_plan_rewards(tb: &mut proto::Tbinfo, data: Option<&GameData>, drops: &[proto::Tbdrop]) {
     for drop in drops {
         if drop.number <= 0 {
             continue;
         }
         let values = match drop.r#type {
             1 => &mut tb.res.attrs,
-            2 => &mut tb.res.resource,
+            2 => {
+                super::new_packets::add_resource(tb, data, drop.id, drop.number);
+                continue;
+            }
             _ => continue,
         };
         if let Some(value) = values.iter_mut().find(|value| value.key == drop.id) {
@@ -375,7 +378,7 @@ pub fn next_plan(
         cache.cur_index = next.key;
         tb.fsm.current_node = config.node;
         let drops = drop_for_plan(config);
-        add_plan_rewards(&mut tb, &drops);
+        add_plan_rewards(&mut tb, ctx.gamedata, &drops);
         character.tb = tb.encode_to_vec();
         Ok::<_, ()>((config.node, drops))
     })?;
@@ -475,7 +478,7 @@ pub fn skip_schedule(
             (remaining, cache.plans.last().map_or(0, |plan| plan.key))
         };
         let drops = plan_drops(&remaining);
-        add_plan_rewards(&mut tb, &drops);
+        add_plan_rewards(&mut tb, ctx.gamedata, &drops);
         if let Some(cache) = tb
             .fsm
             .cache
@@ -688,7 +691,7 @@ pub fn upgrade_favor(
             id: item,
             number: amount,
         };
-        add_plan_rewards(&mut tb, std::slice::from_ref(&reward));
+        add_plan_rewards(&mut tb, ctx.gamedata, std::slice::from_ref(&reward));
         character.tb = tb.encode_to_vec();
         Ok::<_, ()>(proto::Tbdrop {
             r#type: kind,

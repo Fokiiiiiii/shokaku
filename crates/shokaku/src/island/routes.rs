@@ -59,7 +59,7 @@ pub(crate) fn register(router: Router) -> Router {
         .authed::<crate::island::name::IslandName, _>(crate::island::name::route)
         .authed::<crate::island::shop::IslandShop, _>(crate::island::shop::route)
         .authed::<crate::island::shop_ops::Convert, _>(crate::island::shop_ops::convert)
-        .authed::<crate::island::shop_ops::Buy, _>(crate::island::shop_ops::buy)
+        .authed_with_pushes::<crate::island::shop_ops::Buy, _>(crate::island::shop_ops::buy)
         .authed::<crate::island::shop_ops::Refresh, _>(crate::island::shop_ops::refresh)
         .authed::<crate::island::packets::SeasonOrOrderSync, _>(
             crate::island::packets::season_or_order_sync,

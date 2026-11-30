@@ -68,6 +68,22 @@ struct TaskEntry {
     submit_time: u32,
 }
 impl TaskState {
+    pub(crate) fn merge_research_progress(
+        &mut self,
+        base: &Sc20001,
+        research: Option<&crate::fleet::technology_start::TechnologyResearchState>,
+    ) {
+        for (&id, &progress) in research.into_iter().flat_map(|state| &state.task_progress) {
+            if let Some(mut entry) = self.get(id, base)
+                && entry.submit_time == 0
+                && progress > entry.progress
+            {
+                entry.progress = progress;
+                self.entries.insert(id, entry);
+            }
+        }
+    }
+
     pub(crate) fn manual_entry(&self, id: u32, base: &Sc20001) -> Option<(u32, u32, u32)> {
         self.get(id, base)
             .map(|entry| (entry.progress, entry.accept_time, entry.submit_time))
@@ -522,6 +538,7 @@ pub fn submit_one(ctx: &Ctx<'_>, commander: Commander, request: Cs20005) -> Opti
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let row = data.tasks.get(&request.id).ok_or(())?;
         let mut state = doc.tasks.clone().unwrap_or_default();
+        state.merge_research_progress(&base, doc.technology_research.as_ref());
         if !claimable_today(request.id, &state, now, region)
             || !crate::guild::weekly_technology::claimable_private_task(doc, request.id, now)
         {
@@ -605,6 +622,7 @@ pub fn submit(ctx: &Ctx<'_>, commander: Commander, request: Cs20011) -> Option<R
     let dorm_task = crate::dorm3d::weekly::config(data).map(|(id, _, _)| id);
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let mut state = doc.tasks.clone().unwrap_or_default();
+        state.merge_research_progress(&base, doc.technology_research.as_ref());
         let ids: Vec<_> = request
             .id_list
             .iter()

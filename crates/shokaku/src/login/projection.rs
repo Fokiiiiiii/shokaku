@@ -484,9 +484,7 @@ pub fn project_with_data(
                 state.catchup =
                     crate::fleet::technology_queue_blueprint::catchup_projection(&research);
             }
-            if !research.offers.is_empty() {
-                state.refresh_list = crate::fleet::technology_research::refresh_list(research);
-            }
+            crate::fleet::technology_research::project_research(&mut state, research, now);
             payload = state.encode_to_vec();
         }
         if original.packet_id == 64000
@@ -569,11 +567,7 @@ pub fn project_with_data(
             && let Some(research) = &doc.technology_research
         {
             let mut state = crate::proto::Sc63100::decode(payload.as_slice()).ok()?;
-            if let Some(blueprint) =
-                crate::fleet::technology_queue_blueprint::blueprint_projection(research)
-            {
-                state.blueprint_list = vec![blueprint];
-            }
+            crate::fleet::technology_queue_blueprint::project_blueprints(&mut state, research);
             state.cold_time = research.blueprint_cold_time;
             let day = now.saturating_add(8 * 60 * 60) / 86_400;
             if research.blueprint_pursued_day == day {
@@ -818,8 +812,10 @@ pub fn project_with_data(
             use prost::Message;
             let mut state = crate::proto::Sc20001::decode(payload.as_slice()).ok()?;
             for task in &mut state.info {
-                if let Some(progress) = research.task_progress.get(&task.id) {
-                    task.progress = *progress;
+                if task.submit_time == 0
+                    && let Some(progress) = research.task_progress.get(&task.id)
+                {
+                    task.progress = task.progress.max(*progress);
                 }
             }
             payload = state.encode_to_vec();
@@ -841,6 +837,11 @@ pub fn project_with_data(
             if let Some(count) = doc.commission_completion_count {
                 let mut wire = WireMessage::parse(&payload)?;
                 wire.set_varint(16, u64::from(count));
+                payload = wire.encode();
+            }
+            if let Some(room) = doc.chat_room_id {
+                let mut wire = WireMessage::parse(&payload)?;
+                wire.set_varint(19, u64::from(room));
                 payload = wire.encode();
             }
             if let Some(level) = doc.gm.as_ref().and_then(|gm| gm.commander_level) {
@@ -1237,15 +1238,10 @@ fn saved_ship_records(
 ) -> Option<Vec<crate::proto::Shipinfo>> {
     let research = doc.technology_research.as_ref();
     research
-        .and_then(|state| state.blueprint_ship.as_ref())
         .into_iter()
+        .flat_map(|state| state.blueprint_ships())
         .chain(doc.regular_build_exchange_ships.values())
         .chain(doc.support_shop.iter().flat_map(|shop| shop.ships.values()))
-        .chain(
-            research
-                .into_iter()
-                .flat_map(|state| state.unlocked_blueprint_ships.values()),
-        )
         .chain(doc.meta_ship_updates.values())
         .map(|bytes| crate::proto::Shipinfo::decode(bytes.as_slice()).ok())
         .filter(|ship| {
@@ -1531,6 +1527,12 @@ mod tests {
                 tech_id: 31,
                 refresh_id: 4,
                 finish_time: 21_601,
+                queue: vec![
+                    crate::fleet::technology_queue_blueprint::ResearchQueueEntry {
+                        id: 32,
+                        finish_time: 10_801,
+                    },
+                ],
                 ..Default::default()
             }),
             ..Default::default()
@@ -1547,10 +1549,21 @@ mod tests {
             .unwrap();
         let state = crate::proto::Sc63000::decode(frame.payload.as_slice()).unwrap();
         assert_eq!(
+            state.refresh_list,
+            [crate::proto::Technologyrefresh {
+                id: 4,
+                target: 0,
+                technologys: vec![crate::proto::Technologyinfo {
+                    id: 31,
+                    time: 21_601,
+                }],
+            }]
+        );
+        assert_eq!(
             state.queue,
             [crate::proto::Technologyinfo {
-                id: 31,
-                time: 21_601,
+                id: 32,
+                time: 10_801,
             }]
         );
     }

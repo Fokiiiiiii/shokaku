@@ -63,16 +63,11 @@ impl<'a> Roster<'a> {
         doc: &PlayerDocument,
     ) -> BTreeSet<u32> {
         if let Some(research) = &doc.technology_research {
-            owned.extend(
-                research
-                    .unlocked_blueprint_ships
-                    .values()
-                    .filter_map(|bytes| {
-                        crate::proto::Shipinfo::decode(bytes.as_slice())
-                            .ok()
-                            .map(|ship| ship.id)
-                    }),
-            );
+            owned.extend(research.blueprint_ships().filter_map(|bytes| {
+                crate::proto::Shipinfo::decode(bytes.as_slice())
+                    .ok()
+                    .map(|ship| ship.id)
+            }));
         }
         owned.extend(doc.regular_build_exchange_ships.keys().copied());
         if let Some(gm) = &doc.gm {
@@ -163,7 +158,7 @@ impl<'a> Roster<'a> {
         {
             bytes
         } else if let Some(bytes) = self.doc.technology_research.as_ref().and_then(|research| {
-            research.unlocked_blueprint_ships.values().find(|bytes| {
+            research.blueprint_ships().find(|bytes| {
                 crate::proto::Shipinfo::decode(bytes.as_slice()).is_ok_and(|ship| ship.id == id)
             })
         }) {

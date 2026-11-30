@@ -22,7 +22,6 @@ const IRONBLOOD_TIMES: [u32; 9] = [
 const MAX_TECHSET_ENTRIES: usize = 256;
 const MAX_TECHSET_SHIP_TYPE: u32 = 30;
 const MAX_TECHSET_ATTR_TYPE: u32 = 12;
-const MAX_TECHSET_VALUE: u32 = 100;
 const REWARDS: [Drop; 3] = [
     Drop {
         kind: DropKind::Item,
@@ -104,7 +103,6 @@ impl FleetTechnologyAttrAddition {
             && values.iter().all(|value| {
                 (1..=MAX_TECHSET_SHIP_TYPE).contains(&value.ship_type)
                     && (1..=MAX_TECHSET_ATTR_TYPE).contains(&value.attr_type)
-                    && value.set_value <= MAX_TECHSET_VALUE
                     && seen.insert((value.ship_type, value.attr_type))
             })
     }
@@ -122,6 +120,40 @@ pub fn set_attr_addition(ctx: &Ctx<'_>, commander: Commander, req: Cs64009) -> O
         .collect::<Vec<_>>();
     if !FleetTechnologyAttrAddition::valid_list(&values) {
         return Some(Sc64010 { result: INVALID });
+    }
+    if let Some(rows) = ctx
+        .gamedata
+        .and_then(|data| data.world_table("fleet_tech_ship_template"))
+    {
+        let mut maximums = BTreeMap::<(u32, u32), u32>::new();
+        for row in rows.values() {
+            for (types, attr, value) in [
+                ("add_get_shiptype", "add_get_attr", "add_get_value"),
+                ("add_level_shiptype", "add_level_attr", "add_level_value"),
+            ] {
+                let (Some(attr), Some(value)) = (row[attr].as_u64(), row[value].as_u64()) else {
+                    continue;
+                };
+                for ship in row[types]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| v.as_u64())
+                {
+                    let total = maximums.entry((ship as u32, attr as u32)).or_default();
+                    *total = total.saturating_add(value as u32);
+                }
+            }
+        }
+        if values.iter().any(|value| {
+            value.set_value
+                > maximums
+                    .get(&(value.ship_type, value.attr_type))
+                    .copied()
+                    .unwrap_or(0)
+        }) {
+            return Some(Sc64010 { result: INVALID });
+        }
     }
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         doc.fleet_technology_attr_additions = Some(values);

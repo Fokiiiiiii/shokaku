@@ -10,6 +10,28 @@ fn starts_open(id: u32, unlock_type: u32) -> bool {
     unlock_type == 0 || STARTING_PLACES.contains(&id)
 }
 
+fn default_collect_slots(config: &IslandConfig, id: u32) -> Vec<u32> {
+    let Some(rows) = config
+        .setting_value("mining_default_slot")
+        .and_then(|value| value.as_array())
+    else {
+        return Vec::new();
+    };
+    let Some(value) = rows
+        .iter()
+        .find(|entry| entry.get(0).and_then(|v| v.as_u64()) == Some(u64::from(id)))
+        .and_then(|row| row.get(1))
+    else {
+        return Vec::new();
+    };
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|id| u32::try_from(id.as_u64()?).ok())
+        .collect()
+}
+
 pub(crate) fn refresh(public: &mut PbIslandPublic, config: &IslandConfig) {
     let unlocked = |kind, effect| {
         public.ability_list.iter().any(|id| {
@@ -19,9 +41,6 @@ pub(crate) fn refresh(public: &mut PbIslandPublic, config: &IslandConfig) {
                 .is_some_and(|a| a.r#type == kind && a.effect == effect)
         })
     };
-    let defaults = config
-        .setting_value("mining_default_slot")
-        .and_then(|value| value.as_array());
     for (&id, place) in &config.production_places {
         if !starts_open(id, place.unlock_type) && !unlocked(2, id) {
             continue;
@@ -38,26 +57,10 @@ pub(crate) fn refresh(public: &mut PbIslandPublic, config: &IslandConfig) {
                 public.build_list.len() - 1
             });
         let building = &mut public.build_list[index];
-        building
-            .build_collect
-            .get_or_insert_with(|| PbIslandBuildCollect {
-                collect_list: defaults
-                    .into_iter()
-                    .flatten()
-                    .find_map(|entry| {
-                        (entry.get(0)?.as_u64()? == u64::from(id)).then(|| {
-                            entry
-                                .get(1)
-                                .and_then(|list| list.as_array())
-                                .into_iter()
-                                .flatten()
-                                .filter_map(|node| u32::try_from(node.as_u64()?).ok())
-                                .collect()
-                        })
-                    })
-                    .unwrap_or_default(),
-                ..Default::default()
-            });
+        let collect = building.build_collect.get_or_insert_with(Default::default);
+        if collect.collect_list.is_empty() {
+            collect.collect_list = default_collect_slots(config, id);
+        }
         for (&slot_id, slot) in &config.production_slots {
             if slot.place != id || (slot.unlock_type != 0 && !unlocked(9, slot_id)) {
                 continue;

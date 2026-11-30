@@ -13,6 +13,8 @@ pub struct Presence {
     pub sync: Vec<u8>,
     #[serde(default)]
     pub map_id: u32,
+    #[serde(skip)]
+    pub visiting: Option<u32>,
     #[serde(default, rename = "heartbeat", skip_serializing)]
     _heartbeat: u32,
 }
@@ -40,12 +42,28 @@ packet!(Queue, Cs21208, Sc21203, 21208, 21203);
 packet!(Control, Cs21209, Sc21210, 21209, 21210);
 packet!(Sync, Cs21211, Sc21210, 21211, 21212);
 
+pub(crate) fn matches_island(
+    doc: &crate::player::document::PlayerDocument,
+    island_id: u32,
+) -> bool {
+    island_id
+        == doc
+            .island_presence
+            .as_ref()
+            .and_then(|presence| presence.visiting)
+            .unwrap_or(doc.commander_id)
+}
+
 pub fn exit(ctx: &Ctx<'_>, commander: Commander, req: Cs21204) -> Option<Sc21205> {
-    if req.island_id != commander.0 {
+    let state = ctx.player_state?;
+    if !state.read(Some(commander.0), |doc| matches_island(doc, req.island_id))? {
         return Some(Sc21205 { result: 1 });
     }
     ctx.player_state?
         .write_island_presence(commander.0, None, |doc| {
+            if !matches_island(doc, req.island_id) {
+                return Err(());
+            }
             doc.island_presence = None;
             Ok::<_, ()>(Sc21205 { result: 0 })
         })?

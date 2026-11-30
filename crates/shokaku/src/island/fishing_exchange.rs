@@ -127,15 +127,80 @@ pub fn enter(ctx: &Ctx<'_>, commander: Commander, req: Cs21202) -> Option<Sc2120
         .code
         .as_deref()
         .filter(|code| !code.is_empty() && *code != "0");
-    let saved_code = code.and_then(|_| {
-        ctx.player_state?.read(Some(commander.0), |doc| {
-            let island = Sc21201::decode(doc.island.as_ref()?.snapshot.as_slice())
-                .ok()?
-                .island;
-            Some(island.private_data?.invite_code)
-        })?
-    });
-    let target = resolve_entry(commander.0, req.island_id, code, saved_code.as_deref());
+    let state = ctx.player_state?;
+    let seed = ctx
+        .snapshot
+        .and_then(|snapshot| Sc50000::decode(snapshot.payload(50000)?).ok());
+    let result = state.write_island_presence(commander.0, None, |doc| {
+        let owner = doc.commander_id;
+        let own_code = doc
+            .island
+            .as_ref()
+            .and_then(|saved| Sc21201::decode(saved.snapshot.as_slice()).ok())
+            .and_then(|island| {
+                island
+                    .island
+                    .private_data
+                    .map(|private| private.invite_code)
+            });
+        let target = if (code.is_none() && req.island_id == owner)
+            || (req.island_id == 0 && code.is_some() && own_code.as_deref() == code)
+        {
+            owner
+        } else {
+            if code.is_some() && req.island_id != 0 {
+                return Err(());
+            }
+            let allowed = |id: u32, peer: &crate::social::friend_social_extra::LocalPeer| {
+                let island = peer.island()?;
+                let private = island.island.private_data?;
+                let flags = island.island.public_data.flag_list;
+                if private.black_list.contains(&owner) {
+                    return None;
+                }
+                if let Some(code) = code {
+                    return (flags.contains(&4) && private.invite_code == code).then_some(id);
+                }
+                let friend = doc.friend_social.as_ref().map_or_else(
+                    || {
+                        seed.as_ref().is_some_and(|seed| {
+                            seed.friend_list.iter().any(|profile| profile.id == id)
+                        })
+                    },
+                    |social| {
+                        social.friends.iter().any(|bytes| {
+                            FriendInfo::decode(bytes.as_slice())
+                                .is_ok_and(|profile| profile.id == id)
+                        })
+                    },
+                );
+                (private.white_list.contains(&owner)
+                    || flags.contains(&1)
+                    || (flags.contains(&2) && friend))
+                    .then_some(id)
+            };
+            if code.is_some() {
+                doc.local_peers
+                    .iter()
+                    .find_map(|(&id, peer)| allowed(id, peer))
+                    .ok_or(())?
+            } else {
+                allowed(
+                    req.island_id,
+                    doc.local_peers.get(&req.island_id).ok_or(())?,
+                )
+                .ok_or(())?
+            }
+        };
+        let presence = doc.island_presence.get_or_insert_with(Default::default);
+        if presence.visiting != (target != owner).then_some(target) {
+            *presence = Default::default();
+        }
+        presence.visiting = (target != owner).then_some(target);
+        presence.map_id = 0;
+        Ok(target)
+    })?;
+    let target = result.ok();
     Some(Sc21203 {
         result: u32::from(target.is_none()),
         player_list: target
@@ -146,19 +211,6 @@ pub fn enter(ctx: &Ctx<'_>, commander: Commander, req: Cs21202) -> Option<Sc2120
         pos: 0,
         cd: 0,
     })
-}
-
-fn resolve_entry(
-    owner: u32,
-    requested: u32,
-    code: Option<&str>,
-    saved: Option<&str>,
-) -> Option<u32> {
-    match code {
-        None if requested == owner => Some(owner),
-        Some(code) if requested == 0 && !code.is_empty() && saved == Some(code) => Some(owner),
-        _ => None,
-    }
 }
 
 fn entering_player(ctx: &Ctx<'_>, commander: Commander) -> PbPlayer {

@@ -18,6 +18,34 @@ packet!(Condition, Cs21340, Sc21341, 21340);
 packet!(Unlock, Cs21343, Sc21344, 21343);
 packet!(Points, Cs21345, Sc21346, 21345);
 
+pub(crate) fn record_item(
+    book: &mut PbViewBook,
+    config: &super::config::IslandConfig,
+    id: u32,
+    num: u32,
+) -> Option<PbIslandItem> {
+    if num == 0
+        || !config
+            .book
+            .values()
+            .any(|entry| entry.r#type == 3 && entry.unlock_id == id)
+    {
+        return None;
+    }
+    super::shop_ops::add(&mut book.item_list, id, num)?;
+    if let Some(cond) = book.cond_list.iter_mut().find(|cond| cond.r#type == 3) {
+        if !cond.unlock_ids.contains(&id) {
+            cond.unlock_ids.push(id);
+        }
+    } else {
+        book.cond_list.push(PbBookCond {
+            r#type: 3,
+            unlock_ids: vec![id],
+        });
+    }
+    Some(PbIslandItem { id, num })
+}
+
 fn update<T>(
     ctx: &Ctx<'_>,
     commander: Commander,

@@ -253,14 +253,15 @@ fn next_slot(
     };
     slot.order_lv = old.order_lv.max(1);
     slot.view_flag = 0;
-    let target = reward(old, config, false)
+    let target = reward(&slot, config, false)
         .1
         .saturating_mul(config.number("order_award_coefficient").unwrap_or(100))
         / 100;
     if let Some((&id, item)) = config
         .items
         .iter()
-        .find(|(_, item)| item.r#type == 1 && item.order_price > 0 && item.tech_id == 0)
+        .filter(|(_, item)| item.r#type == 1 && item.order_price > 0 && item.tech_id == 0)
+        .min_by_key(|&(&id, _)| (old.cost.iter().any(|cost| cost.id == id), id))
     {
         let count = target
             .saturating_add(item.order_price.saturating_sub(1))

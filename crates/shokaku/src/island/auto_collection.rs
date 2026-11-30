@@ -60,6 +60,11 @@ fn add_inner(s: &mut Sc21201, c: &IslandConfig, now: u32, req: &Cs21537) -> Opti
         .iter_mut()
         .find(|a| a.id == req.area_id)?;
     let f = c.formulas.get(&a.formula_id)?;
+    let mut extra = build
+        .appoint_list
+        .iter()
+        .find(|area| area.id == req.area_id)
+        .map_or_else(Default::default, |area| c.ranch_extra(area));
     let mut end = a.start_time;
     let done = a
         .cost_time_list
@@ -80,9 +85,10 @@ fn add_inner(s: &mut Sc21201, c: &IslandConfig, now: u32, req: &Cs21537) -> Opti
         .find(|ship| ship.id == a.ship_id);
     if a.ship_id != WORKER_ID {
         let ship = ship?;
-        ship.power = ship
-            .power
-            .checked_sub(f.stamina_cost.max(1).checked_mul(req.add_num)?)?;
+        ship.power = ship.power.checked_sub(
+            c.delegation_power(ship, req.build_id, f.stamina_cost)
+                .checked_mul(req.add_num)?,
+        )?;
         ship.recover_time = a
             .start_time
             .saturating_add(a.cost_time_list.iter().sum::<u32>())
@@ -97,7 +103,9 @@ fn add_inner(s: &mut Sc21201, c: &IslandConfig, now: u32, req: &Cs21537) -> Opti
     let items = &mut s.island.private_data.as_mut()?.item_list;
     for [id, n] in &f.commission_cost {
         let item = items.iter_mut().find(|x| x.id == *id)?;
-        item.num = item.num.checked_sub(n.checked_mul(req.add_num)?)?;
+        item.num = item
+            .num
+            .checked_sub(n.checked_add(extra.cost_extra)?.checked_mul(req.add_num)?)?;
     }
     items.retain(|x| x.num > 0);
     let times = vec![
@@ -107,12 +115,23 @@ fn add_inner(s: &mut Sc21201, c: &IslandConfig, now: u32, req: &Cs21537) -> Opti
                 .max(1);
         req.add_num as usize
     ];
+    extra.num = 1;
+    let times_extra = if !a.times_extra.is_empty() || extra.main_extra != 0 || extra.cost_extra != 0
+    {
+        a.times_extra
+            .resize(a.cost_time_list.len(), PbIslandPartEffect::default());
+        let extras = vec![extra; req.add_num as usize];
+        a.times_extra.extend_from_slice(&extras);
+        extras
+    } else {
+        Vec::new()
+    };
     a.cost_time_list.extend_from_slice(&times);
     a.max_times += req.add_num;
     Some(Sc21538 {
         result: 0,
         cost_time_list: times,
-        times_extra: vec![],
+        times_extra,
     })
 }
 pub fn add(ctx: &Ctx<'_>, commander: Commander, req: Cs21537) -> Option<Sc21538> {

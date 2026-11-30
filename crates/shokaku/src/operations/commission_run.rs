@@ -631,6 +631,9 @@ pub fn finish(
                 .collect_attack_count,
         );
         doc.commission_completion_count = Some(count.saturating_add(1));
+        crate::ship::meta_character::record_training(ctx, doc, |rule| {
+            u32::from(rule["sub_type"].as_u64() == Some(80))
+        });
         doc.commission_runs.insert(
             request.id,
             CommissionRun {

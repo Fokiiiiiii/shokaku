@@ -16,6 +16,189 @@ fn request<R: Message + Default>(stream: &mut TcpStream, id: u16, message: impl 
 }
 
 #[test]
+fn island_purchase_unlocks_item_book_and_preserves_collection_history() {
+    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
+        return;
+    };
+    let path = std::path::PathBuf::from(path);
+    let login = Snapshot::load(&path, Region::Jp, 190001).unwrap();
+    let id = login.authenticated_profile(190001).unwrap().commander_id;
+    let (server, state_path, _, _) = common::start(&path, &login);
+    drop(server);
+    let data = common::gamedata_dir();
+    for (file, json) in [
+        (
+            "island_shop_template",
+            r#"{"10":{"shop_type":1,"goods_id":[101]}}"#,
+        ),
+        (
+            "island_shop_normal_template",
+            r#"{"10":{"exist_time":"always","unlock":[],"refresh_time":0}}"#,
+        ),
+        (
+            "island_shop_goods",
+            r#"{"101":{"time":"always","limited_num":0,"resource_consume":[41,1000,10],"items":[[41,1000,60]]}}"#,
+        ),
+        (
+            "island_illustrated_guide",
+            r#"{"31":{"type":3,"unlock_id":1000,"collect_add":20,"collect_star":[[30,10],[100,10]]}}"#,
+        ),
+    ] {
+        std::fs::write(data.join(format!("{file}.json")), json).unwrap();
+    }
+    let mut doc: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    let seed = PbIslandItem { id: 1000, num: 10 };
+    let island = Sc21201 {
+        island: PbIsland {
+            public_data: PbIslandPublic {
+                id,
+                level: 1,
+                storage_level: 1,
+                agora_level: 1,
+                ..Default::default()
+            },
+            private_data: Some(PbIslandPrivate {
+                item_list: vec![seed],
+                ..Default::default()
+            }),
+        },
+        ..Default::default()
+    };
+    doc["island"] = serde_json::json!({ "snapshot": island.encode_to_vec() });
+    std::fs::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    let (server, _, mut auth) = common::launch(&path, &state_path, Some(&data));
+    common::login(&mut auth);
+    let shop: Sc21017 = request(&mut auth, 21016, Cs21016 { shop_id: 10 });
+    assert_eq!(shop.result, 0);
+    let purchase = Cs21018 {
+        goods_list: vec![Kvdata2 {
+            key: 10,
+            value1: 101,
+            value2: 1,
+        }],
+    };
+    for _ in 0..2 {
+        let bought: Sc21019 = request(&mut auth, 21018, purchase.clone());
+        assert_eq!(bought.result, 0);
+        let push = read_frame(&mut auth).unwrap().unwrap();
+        assert_eq!((push.packet_id, push.packet_index), (21342, 0));
+        assert_eq!(
+            Sc21342::decode(push.payload.as_slice()).unwrap().item_list,
+            [PbIslandItem { id: 1000, num: 60 }]
+        );
+    }
+    let unlocked: Sc21344 = request(&mut auth, 21343, Cs21343 { book_ids: vec![31] });
+    assert_eq!(unlocked.result, 0);
+    drop(auth);
+    drop(server);
+
+    let (server, _, mut auth) = common::launch(&path, &state_path, Some(&data));
+    common::login(&mut auth);
+    let saved: Sc21201 = request(&mut auth, 21200, Cs21200 { island_id: id });
+    let private = saved.island.private_data.unwrap();
+    assert_eq!(private.item_list, [PbIslandItem { id: 1000, num: 110 }]);
+    assert_eq!(
+        private.view_book.item_list,
+        [PbIslandItem { id: 1000, num: 120 }]
+    );
+    assert_eq!(private.view_book.book_list, [31]);
+    let points: Sc21346 = request(&mut auth, 21345, Cs21345 { book_ids: vec![31] });
+    assert_eq!(points.result, 0);
+    assert_eq!(
+        points.collect_list[0].star_list,
+        [
+            PbLvCollect { lv: 30, value: 10 },
+            PbLvCollect { lv: 100, value: 10 }
+        ]
+    );
+    drop(auth);
+    drop(server);
+    std::fs::remove_file(state_path).unwrap();
+    std::fs::remove_dir_all(data).unwrap();
+}
+
+#[test]
+fn island_login_achievement_claim_uses_persisted_days() {
+    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
+        return;
+    };
+    let path = std::path::PathBuf::from(path);
+    let login = Snapshot::load(&path, Region::Jp, 190001).unwrap();
+    let id = login.authenticated_profile(190001).unwrap().commander_id;
+    let (server, state_path, _, mut auth) = common::start(&path, &login);
+    common::login(&mut auth);
+    let mut island: Sc21201 = request(&mut auth, 21200, Cs21200 { island_id: id });
+    let events = &mut island
+        .island
+        .private_data
+        .as_mut()
+        .unwrap()
+        .achievement_sys
+        .achieve_list;
+    assert_eq!(events[0].value, 1);
+    events[0].value = 14;
+    drop(auth);
+    drop(server);
+    let data = common::gamedata_dir();
+    std::fs::write(
+        data.join("island_achievement.json"),
+        r#"{"1011":{"target_type":13,"target_value1":0,"target_num":15,"award":[[45,10421,1]]}}"#,
+    )
+    .unwrap();
+    let mut doc: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    doc["island"]["snapshot"] = serde_json::to_value(island.encode_to_vec()).unwrap();
+    let today = doc["island_login_day"].as_u64().unwrap();
+    doc["island_login_day"] = (today - 86_400 * 3).into();
+    std::fs::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    let (server, _, mut auth) = common::launch(&path, &state_path, Some(&data));
+    common::login(&mut auth);
+    let early: Sc21051 = request(
+        &mut auth,
+        21050,
+        Cs21050 {
+            id_list: vec![1011],
+        },
+    );
+    assert_ne!(early.result, 0);
+    for _ in 0..2 {
+        let island: Sc21201 = request(&mut auth, 21200, Cs21200 { island_id: id });
+        assert_eq!(
+            island
+                .island
+                .private_data
+                .unwrap()
+                .achievement_sys
+                .achieve_list[0]
+                .value,
+            15
+        );
+    }
+    let award: Sc21051 = request(
+        &mut auth,
+        21050,
+        Cs21050 {
+            id_list: vec![1011],
+        },
+    );
+    assert_eq!(award.result, 0);
+    assert_eq!(award.drop_list[0].id, 10421);
+    let repeat: Sc21051 = request(
+        &mut auth,
+        21050,
+        Cs21050 {
+            id_list: vec![1011],
+        },
+    );
+    assert_ne!(repeat.result, 0);
+    drop(auth);
+    drop(server);
+    std::fs::remove_file(state_path).unwrap();
+    std::fs::remove_dir_all(data).unwrap();
+}
+
+#[test]
 fn island_unlock_purchase_and_season_rank_survive_restart() {
     let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
         return;
