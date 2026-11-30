@@ -74,6 +74,7 @@ pub fn select_catchup_target(ctx: &Ctx<'_>, commander: Commander, req: Cs63011) 
             {
                 return Err(());
             }
+            state.catchup_counts.entry(req.version).or_default();
         }
         state.catchup_version = if req.target == 0 { 0 } else { req.version };
         state.catchup_target = req.target;
@@ -103,7 +104,7 @@ pub fn join_research_queue(ctx: &Ctx<'_>, commander: Commander, req: Cs63013) ->
         state.tech_id = 0;
         state.refresh_id = 0;
         state.finish_time = 0;
-        next_offers(state, now);
+        next_offers(state, now, ctx.gamedata);
         Ok(refresh_list(state))
     })?;
     Some(match result {
@@ -181,14 +182,18 @@ pub fn start_blueprint_development(
             return Err(());
         }
         let state = doc.technology_research.get_or_insert_with(Default::default);
+        state.migrate_blueprint_ship();
         if state.blueprint_id != 0
             || state.blueprint_cold_time > now
-            || state.queue.iter().any(|entry| entry.finish_time > now)
+            || state
+                .unlocked_blueprint_ships
+                .contains_key(&req.blueprint_id)
         {
             return Err(());
         }
         state.blueprint_id = req.blueprint_id;
         state.blueprint_started_at = now;
+        state.blueprint_paused.remove(&req.blueprint_id);
         state.blueprint_cold_time = now.saturating_add(BLUEPRINT_COLD_TIME_SECONDS);
         Ok(())
     })?;
@@ -201,24 +206,14 @@ pub fn start_blueprint_development(
 pub fn queue_projection(
     state: &crate::fleet::technology_start::TechnologyResearchState,
 ) -> Vec<Technologyinfo> {
-    let mut queue: Vec<_> = state
+    state
         .queue
         .iter()
         .map(|entry| Technologyinfo {
             id: entry.id,
             time: entry.finish_time,
         })
-        .collect();
-    if state.tech_id != 0 {
-        queue.insert(
-            0,
-            Technologyinfo {
-                id: state.tech_id,
-                time: state.finish_time,
-            },
-        );
-    }
-    queue
+        .collect()
 }
 
 pub fn catchup_projection(
@@ -227,19 +222,24 @@ pub fn catchup_projection(
     crate::proto::Technologycatchup {
         version: state.catchup_version,
         target: state.catchup_target,
-        pursuings: state
-            .catchup_counts
-            .iter()
-            .map(|(&version, counts)| crate::proto::Techpursuing {
-                version,
-                number: counts.get(&0).copied().unwrap_or(0),
-                dr_numbers: counts
-                    .iter()
-                    .filter(|&(&id, _)| id != 0)
-                    .map(|(&id, &number)| crate::proto::DrNumber { id, number })
-                    .collect(),
-            })
-            .collect(),
+        pursuings: {
+            let mut counts = state.catchup_counts.clone();
+            if state.catchup_version != 0 {
+                counts.entry(state.catchup_version).or_default();
+            }
+            counts
+                .iter()
+                .map(|(&version, counts)| crate::proto::Techpursuing {
+                    version,
+                    number: counts.get(&0).copied().unwrap_or(0),
+                    dr_numbers: counts
+                        .iter()
+                        .filter(|&(&id, _)| id != 0)
+                        .map(|(&id, &number)| crate::proto::DrNumber { id, number })
+                        .collect(),
+                })
+                .collect()
+        },
     }
 }
 
@@ -258,6 +258,43 @@ pub fn blueprint_projection(
         exp: state.blueprint_exp,
         start_duration: Some(0),
     })
+}
+
+pub(crate) fn project_blueprints(
+    packet: &mut crate::proto::Sc63100,
+    state: &crate::fleet::technology_start::TechnologyResearchState,
+) {
+    use crate::proto::{Bluprintinfo, Shipinfo};
+    let active = blueprint_projection(state).into_iter();
+    let unlocked = state
+        .unlocked_blueprint_ships
+        .iter()
+        .filter_map(|(&id, bytes)| {
+            let ship = Shipinfo::decode(bytes.as_slice()).ok()?;
+            let strength = ship.strength_list.first();
+            Some(Bluprintinfo {
+                id,
+                ship_id: ship.id,
+                blue_print_level: strength.map_or(0, |row| row.id),
+                exp: strength.map_or(0, |row| row.exp),
+                ..Default::default()
+            })
+        });
+    let paused = state
+        .blueprint_paused
+        .iter()
+        .map(|(&id, &duration)| Bluprintinfo {
+            id,
+            start_duration: Some(duration),
+            ..Default::default()
+        });
+    for row in paused.chain(active).chain(unlocked) {
+        if let Some(existing) = packet.blueprint_list.iter_mut().find(|r| r.id == row.id) {
+            *existing = row;
+        } else {
+            packet.blueprint_list.push(row);
+        }
+    }
 }
 
 #[cfg(test)]

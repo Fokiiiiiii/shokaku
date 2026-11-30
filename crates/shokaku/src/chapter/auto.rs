@@ -1,6 +1,6 @@
 use crate::{
     inventory::ledger::{Cost, Drop, DropKind, Inventory},
-    network::router::{Commander, Ctx},
+    network::router::{Commander, Ctx, Reply},
     packet::Packet,
     proto::{self, Sc13001},
 };
@@ -187,26 +187,51 @@ pub fn project(payload: &[u8], state: &AutoOps, now: u32, region: &str) -> Optio
 
 pub fn flush(
     ctx: &Ctx<'_>,
-    _commander: Commander,
+    commander: Commander,
     request: proto::Cs13009,
-) -> Option<proto::Sc13010> {
+) -> Option<Reply<proto::Sc13010>> {
     if request.r#type != 0 {
-        return Some(proto::Sc13010 {
-            result: 1,
-            collection_list: Vec::new(),
-        });
+        return Some(
+            proto::Sc13010 {
+                result: 1,
+                collection_list: Vec::new(),
+            }
+            .into(),
+        );
     }
-    let payload = ctx.snapshot?.payload(13002)?;
-    let state = ctx.player_state?.read(Some(_commander.0), |doc| {
-        crate::operations::commission_run::projected_events(payload, doc)
-    })??;
-    let list = proto::Sc13002::decode(state.as_slice())
-        .ok()?
-        .collection_list;
-    Some(proto::Sc13010 {
+    let snapshot = ctx.snapshot?;
+    let player = ctx.player_state?;
+    let payload = snapshot.payload(13002)?;
+    let project = |doc: &crate::player::document::PlayerDocument| {
+        let bytes = crate::operations::commission_run::projected_events(payload, doc)?;
+        proto::Sc13002::decode(bytes.as_slice()).ok()
+    };
+    let (state, slots_changed) = if let Some(data) = ctx.gamedata {
+        player
+            .write(Some(commander.0), |doc| {
+                let old_slots = project(doc).ok_or(())?.max_team;
+                let state = crate::operations::commission_run::refresh(
+                    snapshot,
+                    data,
+                    doc,
+                    ctx.clock.unix_seconds(),
+                )
+                .ok_or(())?;
+                let slots_changed = state.max_team != old_slots;
+                Ok::<_, ()>((state, slots_changed))
+            })?
+            .ok()?
+    } else {
+        (player.read(Some(commander.0), project)??, false)
+    };
+    let mut reply = Reply::from(proto::Sc13010 {
         result: 0,
-        collection_list: list,
-    })
+        collection_list: state.collection_list.clone(),
+    });
+    if slots_changed {
+        reply = reply.with_push(13002, &state);
+    }
+    Some(reply)
 }
 
 pub fn start(

@@ -88,7 +88,7 @@ fn room_players(ctx: &Ctx<'_>, commander: Commander, room: PlayRoomState) -> Opt
     Some(room_data(
         commander.0,
         room,
-        player_data(snapshot, commander.0, profile.level)?,
+        player_data(ctx, commander, profile.level)?,
     ))
 }
 

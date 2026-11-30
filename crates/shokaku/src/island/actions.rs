@@ -67,19 +67,35 @@ pub fn flags(ctx: &Ctx<'_>, commander: Commander, request: Cs21002) -> Option<Sc
     })
 }
 
+pub(crate) fn reset_invite_day(
+    snapshot: &mut Sc21201,
+    now: u32,
+    region: &str,
+    reset: &mut Option<u32>,
+) {
+    let anchor = match region {
+        "EN" => 1_606_114_800,
+        "CN" | "TW" => 1_606_060_800,
+        _ => 1_606_057_200,
+    };
+    let next = crate::island::config::next_boundary(now, anchor, crate::island::config::DAY);
+    if *reset != Some(next)
+        && let Some(private) = snapshot.island.private_data.as_mut()
+    {
+        private.daily_list.retain(|entry| entry.key != 4);
+        *reset = Some(next);
+    }
+}
+
 fn refresh(
     snapshot: &mut Sc21201,
     commander: u32,
     now: u32,
-    anchor: u32,
+    region: &str,
     reset: &mut Option<u32>,
 ) -> Option<String> {
+    reset_invite_day(snapshot, now, region, reset);
     let private = snapshot.island.private_data.as_mut()?;
-    let next = crate::island::config::next_boundary(now, anchor, crate::island::config::DAY);
-    if *reset != Some(next) {
-        private.daily_list.retain(|entry| entry.key != 4);
-        *reset = Some(next);
-    }
     let refresh = !private.invite_code.is_empty();
     if refresh
         && private
@@ -110,12 +126,7 @@ pub fn invite(ctx: &Ctx<'_>, commander: Commander, request: Cs21008) -> Option<S
         if request.r#type != 0 {
             return None;
         }
-        let anchor = match region {
-            "EN" => 1_606_114_800,
-            "CN" | "TW" => 1_606_060_800,
-            _ => 1_606_057_200,
-        };
-        refresh(s, commander.0, now, anchor, reset)
+        refresh(s, commander.0, now, region, reset)
     })?;
     Some(match result {
         Ok(invite_code) => Sc21009 {
@@ -138,15 +149,15 @@ mod tests {
         let mut snapshot = crate::island::snapshot::initial(123, None);
         let anchor = 1_606_057_200;
         let mut reset = None;
-        let first = refresh(&mut snapshot, 123, anchor + 10, anchor, &mut reset).unwrap();
-        let second = refresh(&mut snapshot, 123, anchor + 20, anchor, &mut reset).unwrap();
+        let first = refresh(&mut snapshot, 123, anchor + 10, "JP", &mut reset).unwrap();
+        let second = refresh(&mut snapshot, 123, anchor + 20, "JP", &mut reset).unwrap();
         assert_ne!(first, second);
-        assert!(refresh(&mut snapshot, 123, anchor + 30, anchor, &mut reset).is_none());
+        assert!(refresh(&mut snapshot, 123, anchor + 30, "JP", &mut reset).is_none());
         let third = refresh(
             &mut snapshot,
             123,
             anchor + crate::island::config::DAY,
-            anchor,
+            "JP",
             &mut reset,
         )
         .unwrap();

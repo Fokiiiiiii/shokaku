@@ -5,7 +5,7 @@ use crate::{
 };
 use prost::Message;
 
-#[derive(Clone, PartialEq, Message)]
+#[derive(Clone, PartialEq, Message, serde::Serialize)]
 pub struct Request {
     #[prost(uint32, required, tag = "1")]
     pub track_typ: u32,
@@ -28,4 +28,8 @@ impl Packet for Track {
     type Response = Empty;
 }
 
-pub fn route(_ctx: &Ctx<'_>, _commander: Commander, _request: Option<Request>) {}
+pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Option<Request>) {
+    if let Some(request) = request {
+        crate::network::tracking_packets::record(ctx, commander, Track::REQUEST, &request);
+    }
+}

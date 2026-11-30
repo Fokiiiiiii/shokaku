@@ -26,7 +26,7 @@ pub(crate) fn register(router: Router) -> Router {
         )
         .authed::<crate::chapter::queries::RemasterInfo, _>(crate::chapter::queries::remaster_info)
         .authed::<crate::chapter::auto_time::AddTime, _>(crate::chapter::auto_time::route)
-        .authed::<crate::chapter::auto::Flush, _>(crate::chapter::auto::flush)
+        .authed_with_pushes::<crate::chapter::auto::Flush, _>(crate::chapter::auto::flush)
         .authed::<crate::chapter::auto::Start, _>(crate::chapter::auto::start)
         .authed::<crate::chapter::auto::End, _>(crate::chapter::auto::end)
         .authed::<crate::chapter::auto::StartWorld, _>(crate::chapter::auto::start_world)

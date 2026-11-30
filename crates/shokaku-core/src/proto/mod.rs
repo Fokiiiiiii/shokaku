@@ -15686,6 +15686,8 @@ pub struct Sc21430 {
     pub next_time: u32,
     #[prost(message, repeated, tag = "3")]
     pub appoint_list: Vec<PbShipOrderAppoint>,
+    #[prost(message, optional, tag = "4")]
+    pub slot: Option<PbIslandOrderShipSlot>,
 }
 
 impl crate::packet::Required for Sc21430 {
@@ -16418,6 +16420,64 @@ pub struct Sc23098 {
 
 impl crate::packet::Required for Sc23098 {
     const REQUIRED: &'static [u32] = &[1, 2, 3];
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Sc23102 {
+    #[prost(uint32, required, tag = "1")]
+    pub real_card: u32,
+    #[prost(message, repeated, tag = "2")]
+    pub card_list: Vec<PtgcCheatBarCard>,
+    #[prost(uint32, required, tag = "3")]
+    pub user_id: u32,
+    #[prost(uint32, required, tag = "4")]
+    pub auto_time: u32,
+    #[prost(uint32, required, tag = "5")]
+    pub turn_num: u32,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Sc23105 {
+    #[prost(uint32, required, tag = "1")]
+    pub r#type: u32,
+    #[prost(uint32, required, tag = "2")]
+    pub user_id: u32,
+    #[prost(uint32, repeated, tag = "3", packed = "false")]
+    pub return_list: Vec<u32>,
+    #[prost(uint32, required, tag = "4")]
+    pub next_user_id: u32,
+    #[prost(uint32, required, tag = "5")]
+    pub next_type: u32,
+    #[prost(uint32, required, tag = "6")]
+    pub auto_time: u32,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Sc23115 {
+    #[prost(uint32, required, tag = "1")]
+    pub user_id: u32,
+    #[prost(uint32, required, tag = "2")]
+    pub state: u32,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Cs23111 {
+    #[prost(uint32, required, tag = "1")]
+    pub r#type: u32,
+}
+
+impl crate::packet::Required for Cs23111 {
+    const REQUIRED: &'static [u32] = &[1];
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Sc23112 {
+    #[prost(uint32, required, tag = "1")]
+    pub result: u32,
+}
+
+impl crate::packet::Required for Sc23112 {
+    const REQUIRED: &'static [u32] = &[1];
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
@@ -19230,6 +19290,12 @@ pub struct Sc50101 {
 
 impl crate::packet::Required for Sc50101 {
     const REQUIRED: &'static [u32] = &[1, 2, 3];
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Sc50013 {
+    #[prost(uint32, required, tag = "1")]
+    pub id: u32,
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
@@ -31153,4 +31219,18 @@ pub struct Sc23408 {
 
 impl crate::packet::Required for Sc23408 {
     const REQUIRED: &'static [u32] = &[1, 2, 4];
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Sc23412 {
+    #[prost(uint32, required, tag = "1")]
+    pub round: u32,
+    #[prost(uint32, required, tag = "2")]
+    pub opt_type: u32,
+    #[prost(uint32, required, tag = "3")]
+    pub user_id: u32,
+}
+
+impl crate::packet::Required for Sc23412 {
+    const REQUIRED: &'static [u32] = &[1, 2, 3];
 }

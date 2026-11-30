@@ -160,6 +160,15 @@ fn island_peer_gift_tags_and_overview_use_configured_state() {
         "snapshot": serde_json::to_value(peer_island.encode_to_vec()).unwrap()
     });
     std::fs::write(&peer_state_path, serde_json::to_vec(&peer_doc).unwrap()).unwrap();
+    let mut doc: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    let cached_public = PbIslandPublic {
+        level: 1,
+        ..peer_island.island.public_data.clone()
+    };
+    doc["island_public_snapshots"] =
+        serde_json::json!({peer_id.to_string(): cached_public.encode_to_vec()});
+    std::fs::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
 
     let (server, _, mut auth) = common::launch_with_peer_states(
         &path,

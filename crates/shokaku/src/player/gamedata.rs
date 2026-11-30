@@ -306,6 +306,12 @@ pub struct BlueprintStrengthen {
     pub need_lv: Option<u32>,
     #[serde(default)]
     pub effect_attr: Value,
+    #[serde(default)]
+    pub effect_breakout: u32,
+    #[serde(default)]
+    pub effect_skill: Value,
+    #[serde(default)]
+    pub change_skill: Value,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -385,6 +391,8 @@ pub(crate) struct Expedition {
     pub(crate) exp: Option<u64>,
     #[serde(default, deserialize_with = "unsigned_value")]
     pub(crate) exp_commander: Option<u64>,
+    #[serde(default, deserialize_with = "unsigned_value")]
+    pub(crate) level: Option<u64>,
     #[serde(rename = "type", default, deserialize_with = "unsigned_value")]
     pub(crate) kind: Option<u64>,
     #[serde(default, deserialize_with = "present_value")]
@@ -476,6 +484,7 @@ pub struct CommanderAbilityGroup {
 #[derive(Clone, Debug)]
 #[cfg_attr(test, derive(Default))]
 pub struct GameData {
+    pub(crate) emoji_templates: BTreeMap<u32, Value>,
     pub(crate) charge_products: BTreeMap<u32, Value>,
     pub(crate) equipment_compositions: BTreeMap<u32, Value>,
     pub(crate) equipment_templates: BTreeMap<u32, Value>,
@@ -666,6 +675,8 @@ impl GameData {
         let mut world_tables = BTreeMap::new();
         for name in [
             "technology_data_template",
+            "fleet_tech_ship_template",
+            "task_meta_data_template",
             "arena_data_rank",
             "skill_need_exp",
             "benefit_buff_template",
@@ -730,6 +741,9 @@ impl GameData {
             "black_friday_battlepass_event_award",
             "child_event_special",
             "child_plan",
+            "child_data",
+            "child_item",
+            "child_site_option",
             "activity_event_sign",
             "activity_event_chequer",
             "activity_coloring_template",
@@ -855,6 +869,7 @@ impl GameData {
             meta_breakout,
             meta_breakout_rows,
             meta_skill_tasks,
+            emoji_templates: source.values("emoji_template")?,
             gamesets,
             user_levels: source.values("user_level")?,
             player_resources: source.values("player_resource")?,
@@ -1190,7 +1205,7 @@ impl GameData {
                 .filter(|(threshold, _)| *threshold <= u64::from(ordinal))
                 .max_by_key(|(threshold, _)| *threshold)
                 .and_then(|(_, discount)| u32::try_from(discount).ok())?;
-            let cost = u64::from(price) * u64::from(100u32.saturating_sub(discount)) / 100;
+            let cost = u64::from(price) * u64::from(discount.min(100)) / 100;
             total = total.checked_add(u32::try_from(cost).ok()?)?;
         }
         Some(total)
@@ -1276,6 +1291,14 @@ impl GameData {
     }
 
     pub fn blueprint_level_exp(&self, template_id: u32, level: u32) -> Option<u32> {
+        self.blueprint_level_config(template_id, level)?.need_exp
+    }
+
+    pub(crate) fn blueprint_level_config(
+        &self,
+        template_id: u32,
+        level: u32,
+    ) -> Option<&BlueprintStrengthen> {
         let group = self.ship_template(template_id)?.group_type;
         let blueprint = self.blueprints.as_ref()?.get(&group)?;
         let id = if level < 30 {
@@ -1285,7 +1308,7 @@ impl GameData {
                 .fate_strengthen
                 .get(level.saturating_sub(30) as usize)?
         };
-        self.blueprint_strengthens.as_ref()?.get(&id)?.need_exp
+        self.blueprint_strengthens.as_ref()?.get(&id)
     }
     pub fn blueprint_max_fate_level(&self, template_id: u32) -> Option<u32> {
         let group = self.ship_template(template_id)?.group_type;
@@ -1337,6 +1360,16 @@ impl GameData {
             .as_u64()
             .or_else(|| row["exp"].as_u64())
             .filter(|&exp| exp > 0)
+    }
+
+    pub(crate) fn commission_slots(&self, level: u32) -> Option<u32> {
+        u32::try_from(
+            self.user_levels
+                .get(&level)?
+                .get("max_collection")?
+                .as_u64()?,
+        )
+        .ok()
     }
 
     pub fn resource_limit(&self, level: u32, resource_type: u32) -> Option<u32> {

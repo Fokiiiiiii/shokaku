@@ -265,9 +265,36 @@ pub fn visit(
         (0, _) => None,
         (target, Some(state)) => state
             .read(Some(commander.0), |doc| {
-                (target == doc.commander_id)
-                    .then(|| crate::backyard::ops::read_snapshot(ctx, doc))
-                    .flatten()
+                if target == doc.commander_id {
+                    return crate::backyard::ops::read_snapshot(ctx, doc);
+                }
+                let friend = doc.friend_social.as_ref().is_some_and(|social| {
+                    social.friends.iter().any(|bytes| {
+                        proto::FriendInfo::decode(bytes.as_slice())
+                            .is_ok_and(|profile| profile.id == target)
+                    })
+                }) || (doc.friend_social.is_none()
+                    && ctx
+                        .snapshot
+                        .and_then(|snapshot| proto::Sc50000::decode(snapshot.payload(50000)?).ok())
+                        .is_some_and(|social| {
+                            social
+                                .friend_list
+                                .iter()
+                                .any(|profile| profile.id == target)
+                        }));
+                if !friend {
+                    return None;
+                }
+                proto::Sc19001::decode(
+                    doc.local_peers
+                        .get(&target)?
+                        .backyard
+                        .as_ref()?
+                        .snapshot
+                        .as_slice(),
+                )
+                .ok()
             })
             .flatten(),
         (target, None) => ctx.snapshot.and_then(|snapshot| {

@@ -40,6 +40,579 @@ impl Drop for TempDir {
     }
 }
 
+fn load_reward_test_player(path: &std::path::Path) -> PlayerState {
+    PlayerState::load(
+        path,
+        Region::Jp,
+        AuthenticatedProfile {
+            account_id: 77,
+            commander_id: 77,
+            level: 1,
+        },
+        &Default::default(),
+    )
+    .unwrap()
+}
+
+fn reward_test_save(temp: &TempDir) -> std::path::PathBuf {
+    let path = temp.0.join("state.json");
+    std::fs::write(
+        &path,
+        r#"{"region":"JP","account_id":77,"commander_id":77,"exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]},"guild_membership":"not_joined"}"#,
+    )
+    .unwrap();
+    path
+}
+
+fn edit_reward_test_character(
+    player: &PlayerState,
+    id: u32,
+    edit: impl FnOnce(&mut proto::Tbinfo),
+) {
+    player
+        .write(Some(77), |doc| {
+            let character = doc
+                .new_educate
+                .as_mut()
+                .unwrap()
+                .characters
+                .get_mut(&id)
+                .unwrap();
+            let mut tb = proto::Tbinfo::decode(character.tb.as_slice()).unwrap();
+            edit(&mut tb);
+            character.tb = tb.encode_to_vec();
+            Ok::<_, ()>(())
+        })
+        .unwrap()
+        .ok()
+        .unwrap();
+}
+
+fn reward_test_resource(tb: &proto::Tbinfo, id: u32) -> u32 {
+    tb.res
+        .resource
+        .iter()
+        .find(|entry| entry.key == id)
+        .unwrap()
+        .value
+}
+
+#[test]
+fn plan_skip_and_favor_rewards_respect_jp_resource_limit() {
+    use shokaku::{
+        educate::{new_flow, new_lifecycle},
+        player::gamedata::GameData,
+    };
+
+    let Some(data_path) = std::env::var_os("SHOKAKU_TEST_GAMEDATA") else {
+        return;
+    };
+    let data = GameData::load(data_path).unwrap();
+    let temp = TempDir::new();
+    let path = reward_test_save(&temp);
+    let player = load_reward_test_player(&path);
+    let ctx = Ctx {
+        player_state: Some(&player),
+        gamedata: Some(&data),
+        grant: None,
+        snapshot: None,
+        clock: &FixedClock(100),
+    };
+    let commander = Commander(77);
+    for (id, plan, mood, favor) in [(1, 1105, 2, 4), (2, 1205, 302, 304)] {
+        let inspect = || new_lifecycle::request(&ctx, commander, proto::Cs29001 { id }).unwrap();
+        assert_eq!(inspect().result, 0);
+        edit_reward_test_character(&player, id, |tb| {
+            tb.fsm.system_no = 5;
+            tb.fsm.current_node = 0;
+            tb.fsm.cache[0].cache_plan = vec![proto::Tbfsmcacheplan {
+                cur_index: 0,
+                plans: vec![proto::Kvdata {
+                    key: 1,
+                    value: plan,
+                }],
+            }];
+            tb.res
+                .resource
+                .iter_mut()
+                .find(|entry| entry.key == mood)
+                .unwrap()
+                .value = 99;
+        });
+        let skipped = new_flow::skip_schedule(&ctx, commander, proto::Cs29046 { id }).unwrap();
+        assert_eq!(skipped.result, 0);
+        assert_eq!(
+            skipped.drop.base_drop,
+            [proto::Tbdrop {
+                r#type: 2,
+                id: mood,
+                number: 3
+            }]
+        );
+        assert_eq!(reward_test_resource(&inspect().tb, mood), 100);
+
+        edit_reward_test_character(&player, id, |tb| {
+            tb.res
+                .resource
+                .iter_mut()
+                .find(|entry| entry.key == mood)
+                .unwrap()
+                .value = 99;
+            tb.res
+                .resource
+                .iter_mut()
+                .find(|entry| entry.key == favor)
+                .unwrap()
+                .value = 100;
+        });
+        let upgraded = new_flow::upgrade_favor(&ctx, commander, proto::Cs29027 { id }).unwrap();
+        assert_eq!(upgraded.result, 0);
+        assert_eq!(
+            upgraded.drop.base_drop,
+            [proto::Tbdrop {
+                r#type: 2,
+                id: mood,
+                number: 8
+            }]
+        );
+        let saved = inspect().tb;
+        assert_eq!(saved.favor_lv, 1);
+        assert_eq!(reward_test_resource(&saved, mood), 100);
+    }
+}
+
+#[test]
+fn new_educate_audit_plan_upgrade_excludes_personality() {
+    use shokaku::{
+        educate::{new_flow, new_lifecycle},
+        player::gamedata::GameData,
+    };
+    let Some(data_path) = std::env::var_os("SHOKAKU_TEST_GAMEDATA") else {
+        return;
+    };
+    let data = GameData::load(data_path).unwrap();
+    let temp = TempDir::new();
+    let path = reward_test_save(&temp);
+    let player = load_reward_test_player(&path);
+    let ctx = Ctx {
+        player_state: Some(&player),
+        gamedata: Some(&data),
+        grant: None,
+        snapshot: None,
+        clock: &FixedClock(100),
+    };
+    let commander = Commander(77);
+    for plan_ids in [vec![1107], vec![]] {
+        assert_eq!(
+            new_lifecycle::request(&ctx, commander, proto::Cs29001 { id: 1 })
+                .unwrap()
+                .result,
+            0
+        );
+        edit_reward_test_character(&player, 1, |tb| {
+            tb.round.round = 6;
+            tb.fsm.system_no = 4;
+            tb.plan.plan_upgrade.clear();
+            for attr in &mut tb.res.attrs {
+                attr.value = match attr.key {
+                    101 => 1000,
+                    102 => 300,
+                    103 | 104 => 200,
+                    201 => 155,
+                    _ => 0,
+                };
+            }
+        });
+        assert_eq!(
+            new_flow::upgrade_plan(&ctx, commander, proto::Cs29044 { id: 1, plan_ids })
+                .unwrap()
+                .result,
+            0
+        );
+        let plan = new_lifecycle::request(&ctx, commander, proto::Cs29001 { id: 1 })
+            .unwrap()
+            .tb
+            .plan;
+        assert!(plan.plan_upgrade.contains(&1108));
+        assert!(!plan.plan_upgrade.contains(&1109));
+    }
+}
+
+#[test]
+fn new_educate_audit_benefits_are_applied_and_archived() {
+    use shokaku::{
+        educate::{new_choices, new_final, new_lifecycle},
+        player::gamedata::GameData,
+    };
+    let Some(data_path) = std::env::var_os("SHOKAKU_TEST_GAMEDATA") else {
+        return;
+    };
+    let data = GameData::load(data_path).unwrap();
+    let temp = TempDir::new();
+    let path = reward_test_save(&temp);
+    let player = load_reward_test_player(&path);
+    let ctx = Ctx {
+        player_state: Some(&player),
+        gamedata: Some(&data),
+        grant: None,
+        snapshot: None,
+        clock: &FixedClock(100),
+    };
+    let commander = Commander(77);
+    let inspect = |id| new_lifecycle::request(&ctx, commander, proto::Cs29001 { id }).unwrap();
+    for (id, choice_id) in [(1, 1001), (2, 3830008)] {
+        assert_eq!(inspect(id).result, 0);
+        edit_reward_test_character(&player, id, |tb| {
+            if id == 1 {
+                tb.fsm.system_no = 2;
+                tb.fsm.cache[0].cache_talent = vec![proto::Tbfsmcachetalent {
+                    talents: vec![choice_id],
+                    finished: 0,
+                    ..Default::default()
+                }];
+            } else {
+                tb.fsm.priority_fsm = vec![proto::Tbfsm {
+                    system_no: 100,
+                    cache: vec![proto::Tbfsmcache {
+                        cache_nin1: vec![proto::Tbfsmcachenin1 {
+                            selects: vec![proto::Tbdrop {
+                                r#type: 4,
+                                id: choice_id,
+                                number: 1,
+                            }],
+                            reroll_count: vec![0],
+                            is_from_shop: 0,
+                        }],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }];
+            }
+        });
+        let granted = if id == 1 {
+            let result = new_choices::select_talent(
+                &ctx,
+                commander,
+                proto::Cs29023 {
+                    id,
+                    talent: choice_id,
+                },
+            )
+            .unwrap();
+            assert_eq!(result.result, 0);
+            result.drop
+        } else {
+            let result =
+                new_choices::make_choice(&ctx, commander, proto::Cs29103 { id, index: 1 }).unwrap();
+            assert_eq!(result.result, 0);
+            result.drop
+        };
+        let saved = inspect(id);
+        assert!(saved.permanent.tarot_archive.contains(&choice_id));
+        if id == 2 {
+            let reading = granted
+                .benefit_drop
+                .iter()
+                .find(|drop| drop.id != choice_id)
+                .unwrap()
+                .id;
+            assert!([3810021, 3810031, 3810041, 3810051, 3810061].contains(&reading));
+            assert!(saved.permanent.tarot_archive.contains(&reading));
+            assert!(
+                saved
+                    .tb
+                    .benefit
+                    .actives
+                    .iter()
+                    .any(|active| active.id == reading)
+            );
+        }
+    }
+
+    let id = 2;
+    edit_reward_test_character(&player, id, |tb| {
+        tb.benefit.actives = vec![proto::Tbbf {
+            id: 3810021,
+            round: 1,
+            is_pending: 0,
+        }];
+        tb.fsm.priority_fsm = vec![proto::Tbfsm {
+            system_no: 101,
+            ..Default::default()
+        }];
+    });
+    let upgraded = new_final::upgrade_entry(
+        &ctx,
+        commander,
+        proto::Cs29122 {
+            id,
+            affixid: 3810021,
+        },
+    )
+    .unwrap();
+    assert_eq!(upgraded.result, 0);
+    let saved = inspect(id);
+    assert!(saved.permanent.tarot_archive.contains(&3820021));
+    assert_eq!(saved.tb.benefit.actives[0].id, 3820021);
+
+    edit_reward_test_character(&player, id, |tb| {
+        tb.round.round = 5;
+        tb.fsm.system_no = 6;
+        tb.fsm.current_node = 0;
+        tb.fsm.cache[0].cache_eval.clear();
+        tb.benefit.actives = vec![proto::Tbbf {
+            id: 3811181,
+            round: 5,
+            is_pending: 0,
+        }];
+    });
+    let assessment =
+        new_lifecycle::assess(&ctx, commander, proto::Cs29013 { id, rank: 1 }).unwrap();
+    assert_eq!(assessment.result, 0);
+    assert_eq!(assessment.drop.benefit_drop.len(), 1);
+    let reward = &assessment.drop.benefit_drop[0];
+    assert!((301..=304).contains(&reward.id));
+    assert_eq!((reward.r#type, reward.number), (1, 150));
+    drop(player);
+    let reopened = load_reward_test_player(&path);
+    let saved = new_lifecycle::request(
+        &Ctx {
+            player_state: Some(&reopened),
+            gamedata: Some(&data),
+            grant: None,
+            snapshot: None,
+            clock: &FixedClock(100),
+        },
+        commander,
+        proto::Cs29001 { id },
+    )
+    .unwrap();
+    assert_eq!(
+        saved
+            .tb
+            .res
+            .attrs
+            .iter()
+            .find(|attr| attr.key == reward.id)
+            .unwrap()
+            .value,
+        150
+    );
+    assert!(saved.permanent.tarot_archive.contains(&3820021));
+}
+
+#[test]
+fn new_educate_audit_shop_choices_and_exhaustion_persist() {
+    use shokaku::{
+        educate::{new_choices, new_lifecycle, new_packets},
+        player::gamedata::GameData,
+    };
+    let Some(data_path) = std::env::var_os("SHOKAKU_TEST_GAMEDATA") else {
+        return;
+    };
+    let data = GameData::load(data_path).unwrap();
+    let temp = TempDir::new();
+    let path = reward_test_save(&temp);
+    let player = load_reward_test_player(&path);
+    let ctx = Ctx {
+        player_state: Some(&player),
+        gamedata: Some(&data),
+        grant: None,
+        snapshot: None,
+        clock: &FixedClock(100),
+    };
+    let commander = Commander(77);
+    let id = 2;
+    let readings = [3810021, 3810031, 3810041, 3810051, 3810061];
+    assert_eq!(
+        new_lifecycle::request(&ctx, commander, proto::Cs29001 { id })
+            .unwrap()
+            .result,
+        0
+    );
+    edit_reward_test_character(&player, id, |tb| {
+        tb.fsm.system_no = 4;
+        tb.fsm.cache[0].cache_site = vec![proto::Tbfsmcachesite {
+            shops: vec![3112],
+            ..Default::default()
+        }];
+        tb.res
+            .resource
+            .iter_mut()
+            .find(|res| res.key == 301)
+            .unwrap()
+            .value = 1000;
+        tb.benefit.actives = readings[..2]
+            .iter()
+            .map(|&id| proto::Tbbf {
+                id,
+                round: 1,
+                is_pending: 0,
+            })
+            .collect();
+    });
+    let bought = new_packets::shopping(
+        &ctx,
+        commander,
+        proto::Cs29066 {
+            id,
+            shop: 3112,
+            num: 1,
+        },
+    )
+    .unwrap();
+    assert_eq!(bought.result, 0);
+    assert_eq!(bought.drop.base_drop[0].id, 3830008);
+    let request = |ctx: &Ctx<'_>| {
+        new_choices::request_choices(ctx, commander, proto::Cs29107 { id }).unwrap()
+    };
+    let cache = request(&ctx).cache.unwrap();
+    assert_eq!(cache.is_from_shop, 1);
+    assert_eq!(cache.selects.len(), 3);
+    assert!(
+        cache
+            .selects
+            .iter()
+            .all(|entry| readings[2..].contains(&entry.id))
+    );
+    let refreshed =
+        new_choices::refresh_choice(&ctx, commander, proto::Cs29105 { id, index: 2 }).unwrap();
+    assert_eq!(refreshed.result, 0);
+    let refreshed = refreshed.cache.unwrap();
+    assert_eq!(refreshed.selects[1].id, 3839997);
+    assert_eq!(refreshed.reroll_count, [0, 1, 0]);
+    drop(player);
+    let reopen = load_reward_test_player(&path);
+    let reopened_ctx = Ctx {
+        player_state: Some(&reopen),
+        gamedata: Some(&data),
+        grant: None,
+        snapshot: None,
+        clock: &FixedClock(100),
+    };
+    assert_eq!(request(&reopened_ctx).cache.unwrap(), refreshed);
+    let saved = new_lifecycle::request(&reopened_ctx, commander, proto::Cs29001 { id }).unwrap();
+    assert_eq!(reward_test_resource(&saved.tb, 306), 4);
+    assert_eq!(saved.tb.fsm.priority_fsm[0].current_node, 3830008);
+
+    edit_reward_test_character(&reopen, id, |tb| {
+        let choice = &mut tb.fsm.priority_fsm[0].cache[0].cache_nin1[0];
+        choice.selects.clear();
+        tb.benefit.actives = readings
+            .iter()
+            .map(|&id| proto::Tbbf {
+                id,
+                round: 1,
+                is_pending: 0,
+            })
+            .collect();
+    });
+    let exhausted = request(&reopened_ctx).cache.unwrap();
+    assert_eq!(
+        exhausted
+            .selects
+            .iter()
+            .map(|drop| drop.id)
+            .collect::<Vec<_>>(),
+        [3839997, 3839998, 3839999]
+    );
+    let picked =
+        new_choices::make_choice(&reopened_ctx, commander, proto::Cs29103 { id, index: 1 })
+            .unwrap();
+    assert_eq!(picked.result, 0);
+    assert_eq!(
+        picked.drop.benefit_drop,
+        [proto::Tbdrop {
+            r#type: 2,
+            id: 301,
+            number: 200
+        }]
+    );
+    let saved = new_lifecycle::request(&reopened_ctx, commander, proto::Cs29001 { id }).unwrap();
+    assert_eq!(reward_test_resource(&saved.tb, 301), 900);
+}
+
+#[test]
+fn lucky_coupon_grants_and_persists_the_rolled_shop_reward() {
+    use shokaku::{
+        educate::{new_lifecycle, new_packets},
+        player::gamedata::GameData,
+    };
+
+    let Some(data_path) = std::env::var_os("SHOKAKU_TEST_GAMEDATA") else {
+        return;
+    };
+    let data = GameData::load(data_path).unwrap();
+    let temp = TempDir::new();
+    let path = reward_test_save(&temp);
+    let player = load_reward_test_player(&path);
+    let ctx = Ctx {
+        player_state: Some(&player),
+        gamedata: Some(&data),
+        grant: None,
+        snapshot: None,
+        clock: &FixedClock(100),
+    };
+    let commander = Commander(77);
+    let id = 1;
+    let shop = 20;
+    let request = || proto::Cs29001 { id };
+    assert_eq!(
+        new_lifecycle::request(&ctx, commander, request())
+            .unwrap()
+            .result,
+        0
+    );
+    edit_reward_test_character(&player, id, |tb| {
+        tb.fsm.system_no = 4;
+        tb.fsm.current_node = 0;
+        tb.fsm.cache[0].cache_site = vec![proto::Tbfsmcachesite {
+            shops: vec![shop, 1],
+            ..Default::default()
+        }];
+        tb.res
+            .resource
+            .iter_mut()
+            .find(|entry| entry.key == 1)
+            .unwrap()
+            .value = 200;
+    });
+
+    let buy =
+        |shop| new_packets::shopping(&ctx, commander, proto::Cs29066 { id, shop, num: 1 }).unwrap();
+    let fixed = buy(1);
+    assert_eq!(fixed.result, 0);
+    assert_eq!(fixed.drop.benefit_drop[0].number, 10);
+    let coupon = buy(shop);
+    assert_eq!(coupon.result, 0);
+    let [reward] = coupon.drop.benefit_drop.as_slice() else {
+        panic!(
+            "expected one coupon reward, got {:?}",
+            coupon.drop.benefit_drop
+        );
+    };
+    assert_eq!((reward.r#type, reward.id), (2, 1));
+    assert!((20..=100).contains(&reward.number));
+    assert_ne!(buy(shop).result, 0);
+
+    drop(player);
+    let reloaded = load_reward_test_player(&path);
+    let ctx = Ctx {
+        player_state: Some(&reloaded),
+        gamedata: Some(&data),
+        grant: None,
+        snapshot: None,
+        clock: &FixedClock(100),
+    };
+    let saved = new_lifecycle::request(&ctx, commander, request())
+        .unwrap()
+        .tb;
+    assert_eq!(
+        reward_test_resource(&saved, 1),
+        200 - 15 - 50 + reward.number as u32
+    );
+}
+
 #[test]
 fn map_tests_with_the_same_timestamp_get_separate_save_directories() {
     let parent = TempDir::new();

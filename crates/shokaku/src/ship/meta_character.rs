@@ -12,9 +12,10 @@ use prost::Message;
 use serde::{Deserialize, Serialize};
 
 const INVALID: u32 = 1;
-const META_SKILL_SWITCHES_PER_DAY: u32 = 10;
+const META_SKILL_SWITCHES_PER_DAY: u32 = 1;
 const SERVER_DAY_OFFSET: u32 = 8 * 60 * 60;
 const META_SKILL_DAILY_EXP_MAX: u32 = 30_000;
+const META_SKILL_DOUBLE_EXP_MAX: u32 = 9_000;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -29,17 +30,34 @@ pub struct MetaTacticsState {
     pub skill_exp: std::collections::BTreeMap<u32, u32>,
     #[serde(default)]
     pub day_exp: u32,
+    #[serde(default)]
+    pub double_exp: u32,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub task_counts: std::collections::BTreeMap<u32, std::collections::BTreeMap<u32, u32>>,
 }
 
 impl MetaTacticsState {
+    fn reset_day(&mut self, today: u32) {
+        if self.day != today {
+            self.day = today;
+            self.switches_used = 0;
+            self.day_exp = 0;
+            self.double_exp = 0;
+            self.task_counts.clear();
+        }
+    }
+
     pub fn valid(&self) -> bool {
-        self.switches_used <= META_SKILL_SWITCHES_PER_DAY
+        self.switches_used <= 10
             && self.skill_exp.len() <= 64
             && self
                 .skill_exp
                 .values()
                 .all(|exp| *exp <= META_SKILL_DAILY_EXP_MAX)
             && self.day_exp <= META_SKILL_DAILY_EXP_MAX
+            && self.double_exp <= META_SKILL_DOUBLE_EXP_MAX
+            && self.task_counts.len() <= 64
+            && self.task_counts.values().all(|rows| rows.len() <= 256)
             && (self.selected_skill > 0 || !self.skill_exp.is_empty())
     }
 }
@@ -124,16 +142,6 @@ pub(super) fn owned_ship(ctx: &Ctx<'_>, commander: Commander, ship_id: u32) -> O
         let bytes = crate::login::snapshot::normalize_snapshot_ship(&bytes)?;
         Shipinfo::decode(bytes.as_slice()).ok()
     })?
-}
-
-fn save_ship(ctx: &Ctx<'_>, commander: Commander, ship: &Shipinfo) -> Option<bool> {
-    let bytes = ship.encode_to_vec();
-    ctx.player_state?
-        .write(Some(commander.0), |doc| {
-            doc.meta_ship_updates.insert(ship.id, bytes);
-            Ok::<_, ()>(())
-        })
-        .map(|result| result.is_ok())
 }
 
 fn meta<'a>(
@@ -283,6 +291,134 @@ fn day(ctx: &Ctx<'_>) -> u32 {
     ctx.clock.unix_seconds().saturating_add(SERVER_DAY_OFFSET) / 86_400
 }
 
+pub(crate) fn record_battle_training(
+    ctx: &Ctx<'_>,
+    doc: &mut crate::player::document::PlayerDocument,
+    request: &crate::proto::Cs40003,
+    world: bool,
+    level: u64,
+) {
+    if doc.meta_tactics.is_empty() {
+        return;
+    }
+    let groups = {
+        let (Some(snapshot), Some(data)) = (ctx.snapshot, ctx.gamedata) else {
+            return;
+        };
+        let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, doc);
+        request
+            .statistics
+            .iter()
+            .filter_map(|stat| {
+                let ship = roster.ship(stat.ship_id)?;
+                Some(data.ship_template(ship.template_id)?.group_type)
+            })
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let kills = u32::try_from(request.kill_id_list.len()).unwrap_or(u32::MAX);
+    let target = |rule: &serde_json::Value, field: &str| {
+        rule[field]
+            .as_u64()
+            .or_else(|| rule[field].as_str()?.parse().ok())
+            .unwrap_or(0)
+    };
+    record_training(ctx, doc, |rule| {
+        let group = target(rule, "target_id_2");
+        let meets_target = level >= target(rule, "target_id")
+            && (group == 0 || u32::try_from(group).is_ok_and(|group| groups.contains(&group)));
+        match (world, rule["sub_type"].as_u64()) {
+            (false, Some(20 | 180)) | (true, Some(302)) if meets_target => 1,
+            (false, Some(11)) | (true, Some(300)) => kills,
+            _ => 0,
+        }
+    });
+}
+
+pub(crate) fn record_training(
+    ctx: &Ctx<'_>,
+    doc: &mut crate::player::document::PlayerDocument,
+    amount: impl Fn(&serde_json::Value) -> u32,
+) {
+    let (Some(snapshot), Some(data)) = (ctx.snapshot, ctx.gamedata) else {
+        return;
+    };
+    let trained = {
+        let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, doc);
+        doc.meta_tactics
+            .iter()
+            .filter_map(|(&id, state)| {
+                let ship = Shipinfo::decode(roster.ship_bytes(id)?.as_slice()).ok()?;
+                let skill = ship
+                    .skill_id_list
+                    .into_iter()
+                    .find(|skill| skill.skill_id == state.selected_skill)?;
+                (skill.skill_lv > 0 && skill.skill_lv < data.skill(skill.skill_id)?.max_level)
+                    .then_some((id, skill))
+            })
+            .collect::<Vec<_>>()
+    };
+    for (id, skill) in trained {
+        let Some(config) = data.meta_skill_task(skill.skill_id, skill.skill_lv) else {
+            continue;
+        };
+        let Some(tasks) = config["skill_levelup_task"].as_array() else {
+            continue;
+        };
+        let state = doc
+            .meta_tactics
+            .get_mut(&id)
+            .expect("selected tactics state");
+        state.reset_day(day(ctx));
+        for task in tasks {
+            let Some(task_id) = task[0].as_u64().and_then(|id| u32::try_from(id).ok()) else {
+                continue;
+            };
+            let Some(rule) = data.world_config("task_meta_data_template", task_id) else {
+                continue;
+            };
+            let limit = task[1]
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .unwrap_or(0);
+            let reward = task[2]
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .unwrap_or(0);
+            let count = amount(rule);
+            if count == 0 || reward == 0 {
+                continue;
+            }
+            let saved = state
+                .task_counts
+                .entry(skill.skill_id)
+                .or_default()
+                .entry(task_id)
+                .or_default();
+            let count = if limit == 0 {
+                count
+            } else {
+                count.min(limit.saturating_sub(*saved))
+            };
+            *saved = saved.saturating_add(count);
+            let base = reward
+                .saturating_mul(count)
+                .min(META_SKILL_DAILY_EXP_MAX - state.day_exp);
+            let bonus = base
+                .min(META_SKILL_DOUBLE_EXP_MAX - state.double_exp)
+                .min(META_SKILL_DAILY_EXP_MAX - state.day_exp - base);
+            state.day_exp += base + bonus;
+            state.double_exp += bonus;
+            let exp = state
+                .skill_exp
+                .entry(skill.skill_id)
+                .or_insert(skill.skill_exp);
+            *exp = exp
+                .saturating_add(base + bonus)
+                .min(number(config, "need_exp").unwrap_or(META_SKILL_DAILY_EXP_MAX));
+        }
+    }
+}
+
 pub fn switch(ctx: &Ctx<'_>, commander: Commander, req: Cs63307) -> Option<Sc63308> {
     let Some((ship, data)) = meta(ctx, commander, req.ship_id) else {
         return Some(Sc63308 {
@@ -295,8 +431,10 @@ pub fn switch(ctx: &Ctx<'_>, commander: Commander, req: Cs63307) -> Option<Sc633
         .iter()
         .find(|entry| entry.skill_id == req.skill_id);
     let valid_skill = skill.is_some_and(|entry| {
-        data.skill(req.skill_id)
-            .is_some_and(|template| entry.skill_lv < template.max_level)
+        entry.skill_lv != 0
+            && data
+                .skill(req.skill_id)
+                .is_some_and(|template| entry.skill_lv < template.max_level)
     });
     if !valid_skill {
         return Some(Sc63308 {
@@ -307,10 +445,7 @@ pub fn switch(ctx: &Ctx<'_>, commander: Commander, req: Cs63307) -> Option<Sc633
     let current_day = day(ctx);
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let tactics = doc.meta_tactics.entry(req.ship_id).or_default();
-        if tactics.day != current_day {
-            tactics.day = current_day;
-            tactics.switches_used = 0;
-        }
+        tactics.reset_day(current_day);
         if tactics.selected_skill != req.skill_id {
             if tactics.switches_used >= META_SKILL_SWITCHES_PER_DAY {
                 return Err(());
@@ -318,7 +453,7 @@ pub fn switch(ctx: &Ctx<'_>, commander: Commander, req: Cs63307) -> Option<Sc633
             tactics.switches_used += 1;
         }
         tactics.selected_skill = req.skill_id;
-        Ok::<_, ()>(META_SKILL_SWITCHES_PER_DAY - tactics.switches_used)
+        Ok::<_, ()>(META_SKILL_SWITCHES_PER_DAY.saturating_sub(tactics.switches_used))
     })?;
     Some(Sc63308 {
         result: if result.is_ok() { 0 } else { INVALID },
@@ -358,7 +493,13 @@ pub fn level_up(ctx: &Ctx<'_>, commander: Commander, req: Cs63309) -> Option<Sc6
             switch_cnt: 0,
         });
     };
-    if skill.skill_lv >= template.max_level || skill.skill_exp < need_exp {
+    let exp = ctx.player_state?.read(Some(commander.0), |doc| {
+        doc.meta_tactics
+            .get(&req.ship_id)
+            .and_then(|state| state.skill_exp.get(&req.skill_id).copied())
+            .unwrap_or(skill.skill_exp)
+    })?;
+    if skill.skill_lv >= template.max_level || exp < need_exp {
         return Some(Sc63310 {
             result: INVALID,
             switch_cnt: 0,
@@ -366,17 +507,17 @@ pub fn level_up(ctx: &Ctx<'_>, commander: Commander, req: Cs63309) -> Option<Sc6
     }
     skill.skill_lv += 1;
     skill.skill_exp = 0;
-    let saved = save_ship(ctx, commander, &ship)?;
-    let remaining = ctx.player_state?.read(Some(commander.0), |doc| {
-        let tactics = doc.meta_tactics.get(&req.ship_id);
-        let used = tactics
-            .filter(|t| t.day == day(ctx))
-            .map_or(0, |t| t.switches_used);
-        META_SKILL_SWITCHES_PER_DAY.saturating_sub(used)
+    let result = ctx.player_state?.write(Some(commander.0), |doc| {
+        let state = doc.meta_tactics.entry(req.ship_id).or_default();
+        state.reset_day(day(ctx));
+        state.skill_exp.insert(req.skill_id, 0);
+        state.task_counts.remove(&req.skill_id);
+        doc.meta_ship_updates.insert(ship.id, ship.encode_to_vec());
+        Ok::<_, ()>(META_SKILL_SWITCHES_PER_DAY.saturating_sub(state.switches_used))
     })?;
     Some(Sc63310 {
-        result: if saved { 0 } else { INVALID },
-        switch_cnt: remaining,
+        result: if result.is_ok() { 0 } else { INVALID },
+        switch_cnt: result.unwrap_or(0),
     })
 }
 
@@ -387,7 +528,7 @@ pub fn unlock(ctx: &Ctx<'_>, commander: Commander, req: Cs63311) -> Option<Sc633
     let Some(template) = data.ship_template(ship.template_id) else {
         return Some(Sc63312 { result: INVALID });
     };
-    let skill_ids = &template.buff_list;
+    let skill_ids = &template.buff_list_display;
     let Some(unlock_material) = data
         .meta_skill_task(req.skill_id, 1)
         .and_then(|row| row.get("skill_unlock"))
@@ -416,7 +557,7 @@ pub fn unlock(ctx: &Ctx<'_>, commander: Commander, req: Cs63311) -> Option<Sc633
         || ship
             .skill_id_list
             .iter()
-            .any(|skill| skill.skill_id == req.skill_id)
+            .any(|skill| skill.skill_id == req.skill_id && skill.skill_lv != 0)
     {
         return Some(Sc63312 { result: INVALID });
     }
@@ -425,6 +566,8 @@ pub fn unlock(ctx: &Ctx<'_>, commander: Commander, req: Cs63311) -> Option<Sc633
         &snapshot.frame(11003)?.payload,
         &snapshot.frame(15001)?.payload,
     )?;
+    ship.skill_id_list
+        .retain(|skill| skill.skill_id != req.skill_id);
     ship.skill_id_list.push(crate::proto::Shipskill {
         skill_id: req.skill_id,
         skill_lv: 1,
@@ -443,6 +586,7 @@ pub fn unlock(ctx: &Ctx<'_>, commander: Commander, req: Cs63311) -> Option<Sc633
             )
             .map_err(|_| ())?;
         let state = doc.meta_tactics.entry(req.ship_id).or_default();
+        state.reset_day(day(ctx));
         state.skill_exp.insert(req.skill_id, 0);
         if state.selected_skill == 0 {
             state.selected_skill = req.skill_id;
@@ -489,10 +633,10 @@ pub fn tactics_info(ctx: &Ctx<'_>, commander: Commander, req: Cs63313) -> Option
         .collect();
     Some(Sc63314 {
         ship_id: req.ship_id,
-        double_exp: 0,
+        double_exp: if current { state.double_exp } else { 0 },
         exp: if current { state.day_exp } else { 0 },
         skill_id: state.selected_skill,
-        tasks: task_snapshot(data, &ship),
+        tasks: task_snapshot(data, &ship, current.then_some(&state)),
         switch_cnt: META_SKILL_SWITCHES_PER_DAY.saturating_sub(if current {
             state.switches_used
         } else {
@@ -502,7 +646,11 @@ pub fn tactics_info(ctx: &Ctx<'_>, commander: Commander, req: Cs63313) -> Option
     })
 }
 
-fn task_snapshot(data: &crate::player::gamedata::GameData, ship: &Shipinfo) -> Vec<FinishTask> {
+fn task_snapshot(
+    data: &crate::player::gamedata::GameData,
+    ship: &Shipinfo,
+    state: Option<&MetaTacticsState>,
+) -> Vec<FinishTask> {
     let mut tasks = Vec::new();
     for skill in &ship.skill_id_list {
         let Some(rows) = data
@@ -513,13 +661,18 @@ fn task_snapshot(data: &crate::player::gamedata::GameData, ship: &Shipinfo) -> V
             continue;
         };
         tasks.extend(rows.iter().filter_map(|task| {
+            let task_id = task
+                .get(0)?
+                .as_u64()
+                .and_then(|id| u32::try_from(id).ok())?;
             Some(FinishTask {
                 skill_id: skill.skill_id,
-                task_id: task
-                    .get(0)?
-                    .as_u64()
-                    .and_then(|id| u32::try_from(id).ok())?,
-                finish_cnt: 0,
+                task_id,
+                finish_cnt: state
+                    .and_then(|state| state.task_counts.get(&skill.skill_id))
+                    .and_then(|rows| rows.get(&task_id))
+                    .copied()
+                    .unwrap_or(0),
             })
         }));
     }
@@ -658,14 +811,7 @@ pub fn quick_tactics(ctx: &Ctx<'_>, commander: Commander, req: Cs63319) -> Optio
         *ledger = inventory.spend(ledger, &costs).map_err(|_| ())?;
         let state = doc.meta_tactics.entry(req.ship_id).or_default();
         state.skill_exp.insert(req.skill_id, exp);
-        if state.day != today {
-            state.day = today;
-            state.day_exp = 0;
-        }
-        state.day_exp = state
-            .day_exp
-            .saturating_add(added_exp)
-            .min(META_SKILL_DAILY_EXP_MAX);
+        state.reset_day(today);
         doc.meta_ship_updates.insert(req.ship_id, ship_bytes);
         Ok::<_, ()>(())
     })?;
@@ -776,6 +922,7 @@ mod tests {
             switches_used: 2,
             skill_exp: std::collections::BTreeMap::from([(800040, 2_000)]),
             day_exp: 4_000,
+            ..MetaTacticsState::default()
         };
         assert!(state.valid());
         assert_eq!(state.skill_exp.get(&800040), Some(&2_000));

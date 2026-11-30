@@ -12,6 +12,7 @@ pub const EVENT_IDS: &[u32] = &[
     1804, 1805, 1806, 1807, 1808, 1809, 1901, 1902, 1903, 1904, 1905, 99901,
 ];
 pub const MAX_ROUNDS: usize = 5;
+pub const ROUND_RESULT_SECONDS: u32 = 3;
 
 pub struct SelectEvent;
 impl Packet for SelectEvent {
@@ -55,14 +56,57 @@ impl AuctionGameState {
 
 const LOCAL_EVENTS: [u32; 3] = [201, 401, 501];
 pub(super) const BOT_ID: u32 = u32::MAX;
-const COLLECTION_ID: u32 = 8;
-const COLLECTION_VALUE: u32 = 195_426;
+const LOT: [(u32, u32, u32); 4] = [
+    (8, 5, 195_426),
+    (106, 1, 9_053),
+    (108, 1, 3_844),
+    (109, 1, 1_814),
+];
+
+fn lot_items() -> Vec<PtgcBidKingItem> {
+    LOT.iter()
+        .enumerate()
+        .map(|(index, &(id, rarity, price))| PtgcBidKingItem {
+            uid: index as u32 + 1,
+            id,
+            rarity,
+            price,
+            pos: vec![PtgcBidKingItemPos {
+                x: index as u32 + 1,
+                y: 1,
+            }],
+        })
+        .collect()
+}
 
 fn effect(id: u32) -> PtgcBidKingEventEffect {
+    let count = match id {
+        201 => 4,
+        401 => 2,
+        501 => 1,
+        _ => 0,
+    };
+    let mut item_list = if count > 0 { lot_items() } else { Vec::new() };
+    for i in 0..count {
+        let mut random = [0; 4];
+        let _ = getrandom::fill(&mut random);
+        let offset = u32::from_le_bytes(random) as usize % (item_list.len() - i);
+        item_list.swap(i, i + offset);
+    }
+    item_list.truncate(count);
+    for item in &mut item_list {
+        if id != 501 {
+            item.id = 0;
+            item.price = 0;
+        }
+        if id == 201 {
+            item.rarity = 0;
+        }
+    }
     PtgcBidKingEventEffect {
         event_id: id,
         int_value: 0,
-        item_list: Vec::new(),
+        item_list,
     }
 }
 
@@ -107,9 +151,10 @@ pub fn select_event(
             .into(),
         );
     };
+    let effect = effect(request.event_id);
     let mut reply = Reply::from(Sc23403 {
         result: 0,
-        public_event_effect: effect(request.event_id),
+        public_event_effect: effect.clone(),
     });
     if matched {
         reply = reply.with_push(
@@ -126,7 +171,7 @@ pub fn select_event(
                         event_id: 201,
                     },
                 ],
-                event_effect: None,
+                event_effect: Some(effect),
             },
         );
     }
@@ -161,25 +206,36 @@ pub fn bid(ctx: &Ctx<'_>, commander: Commander, request: Cs23405) -> Option<Repl
             if round == MAX_ROUNDS as u32 {
                 state.settled = true;
                 let won = request.price >= bot_price;
+                let item_list = lot_items();
+                let item_value = item_list.iter().map(|item| item.price).sum::<u32>();
                 let gold = if won {
                     (economy.currency - request.price)
-                        .saturating_add(COLLECTION_VALUE)
+                        .saturating_add(item_value)
                         .min(super::auctiongame_economy::CURRENCY_CEILING)
                 } else {
                     economy.currency
                 };
                 let change_gold = gold as i32 - economy.currency as i32;
                 economy.currency = gold;
+                let results = &mut economy.results;
+                results.played = results.played.saturating_add(1);
+                if won {
+                    let profit = item_value as i32 - request.price as i32;
+                    results.won = results.won.saturating_add(1);
+                    results.max_profit = results.max_profit.max(profit.max(0) as u32);
+                    results.total_profit = results.total_profit.saturating_add(profit);
+                    results.total_bid_price = results.total_bid_price.saturating_add(request.price);
+                    results.total_item_price = results.total_item_price.saturating_add(item_value);
+                    for item in &item_list {
+                        if !results.collection_ids.contains(&item.id) {
+                            results.collection_ids.push(item.id);
+                        }
+                    }
+                }
                 settlement = Some(Sc23408 {
                     bid_user_id: if won { commander.0 } else { BOT_ID },
                     bid_price: request.price.max(bot_price),
-                    item_list: vec![PtgcBidKingItem {
-                        uid: 1,
-                        id: COLLECTION_ID,
-                        rarity: 5,
-                        price: COLLECTION_VALUE,
-                        pos: vec![PtgcBidKingItemPos { x: 1, y: 1 }],
-                    }],
+                    item_list,
                     change_gold,
                 });
             }
@@ -188,9 +244,11 @@ pub fn bid(ctx: &Ctx<'_>, commander: Commander, request: Cs23405) -> Option<Repl
             state.bids.remove(0);
         }
         state.bids.push(request.price);
-        if round != 0 && settlement.is_none() {
-            state.round += 1;
-            state.next_round_at = now.saturating_add(3);
+        if round != 0 {
+            state.next_round_at = now.saturating_add(ROUND_RESULT_SECONDS);
+            if settlement.is_none() {
+                state.round += 1;
+            }
         }
         Ok((round, bot_price, settlement))
     })?;
@@ -204,20 +262,22 @@ pub fn bid(ctx: &Ctx<'_>, commander: Commander, request: Cs23405) -> Option<Repl
     };
     let mut reply = Reply::from(Sc23406 { result: 0 });
     if round > 0 {
+        let next_at = now.saturating_add(ROUND_RESULT_SECONDS);
+        let winner = settlement.as_ref().map(|settlement| settlement.bid_user_id);
         reply = reply.with_push(
             23407,
             &Sc23407 {
-                timestamp: now.saturating_add(3),
+                timestamp: next_at,
                 bid_list: vec![
                     PtgcBidKingPlayerBid {
                         user_id: commander.0,
                         price: request.price,
-                        state: 0,
+                        state: u32::from(winner == Some(commander.0)),
                     },
                     PtgcBidKingPlayerBid {
                         user_id: BOT_ID,
                         price: bot_price,
-                        state: 0,
+                        state: u32::from(winner == Some(BOT_ID)),
                     },
                 ],
             },
@@ -225,7 +285,7 @@ pub fn bid(ctx: &Ctx<'_>, commander: Commander, request: Cs23405) -> Option<Repl
         reply = if let Some(settlement) = settlement {
             reply.with_push(23408, &settlement)
         } else {
-            reply.with_push(23401, &round_push(round + 1, now.saturating_add(3)))
+            reply.with_push(23401, &round_push(round + 1, next_at))
         };
     }
     Some(reply)

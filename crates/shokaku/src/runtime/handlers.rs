@@ -288,6 +288,7 @@ impl Handlers {
                 };
                 let now = shokaku::network::router::Clock::unix_seconds(ctx.clock);
                 shokaku::shop::charge::deliver_month_rewards(ctx, id);
+                let _ = shokaku::operations::commission_run::refresh_for_login(ctx, id);
                 state
                     .read(Some(id), |doc| {
                         shokaku::login::projection::project_with_data(
@@ -343,7 +344,7 @@ impl Handlers {
     }
 }
 
-pub(crate) fn delay_auction_round(
+pub(crate) fn schedule_auction_push(
     bytes: &mut Vec<u8>,
     writer: &Arc<shokaku::network::transport::GameWriter>,
     generation: &Arc<std::sync::atomic::AtomicUsize>,
@@ -355,13 +356,18 @@ pub(crate) fn delay_auction_round(
         let Ok(Some(frame)) = read_frame(&mut input) else {
             return;
         };
+        if matches!(frame.packet_id, 23400 | 23412) {
+            generation.fetch_add(1, Ordering::Relaxed);
+        }
         if matches!(frame.packet_id, 23401 | 23408) {
             let next = bytes.split_off(offset);
             let writer = Arc::downgrade(writer);
             let generation = Arc::clone(generation);
             let this = generation.load(Ordering::Relaxed);
             std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_secs(3));
+                std::thread::sleep(Duration::from_secs(u64::from(
+                    shokaku::minigame::auctiongame_packets::ROUND_RESULT_SECONDS,
+                )));
                 if generation.load(Ordering::Relaxed) == this
                     && let Some(writer) = writer.upgrade()
                 {

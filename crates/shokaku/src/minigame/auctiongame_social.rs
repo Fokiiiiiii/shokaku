@@ -4,7 +4,7 @@ use crate::{
     player::store::StoreError,
     proto::{
         Cs23409, Cs23413, Cs23416, Cs23418, PtgcBidKingPlayer, PtgcPlayer, Sc11003, Sc23400,
-        Sc23410, Sc23414, Sc23415, Sc23417, Sc23419,
+        Sc23410, Sc23412, Sc23414, Sc23415, Sc23417, Sc23419,
     },
 };
 use prost::Message;
@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 pub const RESULT_INVALID: u32 = 1;
 pub const AUCTION_SESSION_IDS: [u32; 4] = [1, 2, 3, 4];
+const SESSION_TICKETS: [u32; 4] = [100, 5_000, 20_000, 0];
 pub const AUCTION_EMOJI_IDS: [u32; 9] = [2001, 2002, 2003, 2004, 2005, 2006, 2007, 2008, 2009];
 pub const AUCTION_EMOJI_COOLDOWN_SECONDS: u32 = 5;
 pub const AUCTION_GAME_LINE: u32 = 10;
@@ -71,11 +72,17 @@ impl Packet for QuickMatch {
     type Response = Sc23419;
 }
 
-pub fn forfeit(ctx: &Ctx<'_>, commander: Commander, request: Cs23409) -> Option<Sc23410> {
+pub fn forfeit(ctx: &Ctx<'_>, commander: Commander, request: Cs23409) -> Option<Reply<Sc23410>> {
     let result = ctx.player_state?.write(Some(commander.0), |document| {
         if request.arg != 1 {
             return Err(RESULT_INVALID);
         }
+        let game = document
+            .auction_game
+            .as_ref()
+            .filter(|game| !game.settled && game.round > 0)
+            .ok_or(RESULT_INVALID)?;
+        let round = game.round - u32::from(ctx.clock.unix_seconds() < game.next_round_at);
         let state = document
             .auction_game_social
             .get_or_insert_with(AuctionGameSocialState::default);
@@ -83,10 +90,21 @@ pub fn forfeit(ctx: &Ctx<'_>, commander: Commander, request: Cs23409) -> Option<
             return Err(RESULT_INVALID);
         }
         state.forfeited = true;
-        Ok(())
+        Ok(round)
     })?;
-    Some(Sc23410 {
-        result: result_code(result),
+    Some(match result {
+        Ok(round) => Reply::from(Sc23410 { result: 0 }).with_push(
+            23412,
+            &Sc23412 {
+                round,
+                opt_type: 3,
+                user_id: commander.0,
+            },
+        ),
+        Err(_) => Sc23410 {
+            result: RESULT_INVALID,
+        }
+        .into(),
     })
 }
 
@@ -167,6 +185,19 @@ pub fn quick_match(
         let state = document
             .auction_game_social
             .get_or_insert_with(AuctionGameSocialState::default);
+        if !state.forfeited
+            && document
+                .auction_game
+                .as_ref()
+                .is_some_and(|game| ctx.clock.unix_seconds() < game.next_round_at)
+        {
+            return Err(RESULT_INVALID);
+        }
+        let economy = document
+            .auction_game_economy
+            .get_or_insert_with(Default::default);
+        let ticket = SESSION_TICKETS[(request.r#type - 1) as usize];
+        economy.currency = economy.currency.checked_sub(ticket).ok_or(RESULT_INVALID)?;
         state.session_id = Some(request.r#type);
         state.forfeited = false;
         state.emoji_switch = 0;

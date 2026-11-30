@@ -1,6 +1,6 @@
 use crate::{
     gm::command as gm,
-    inventory::ledger::{Drop, DropKind, Inventory},
+    inventory::ledger::{Cost, Drop, DropKind, Inventory, Ledger},
     network::router::{Commander, Ctx, Reply},
     player::document::PlayerDocument,
     player::gamedata::{self, GameData},
@@ -437,33 +437,95 @@ fn configured_rewards(
     (!rewards.is_empty()).then_some(rewards)
 }
 
-fn purchase(data: &GameData, event: &mut EventState, request: &Cs11202) -> Option<Vec<Dropinfo>> {
+fn purchase(
+    data: &GameData,
+    event: &mut EventState,
+    request: &Cs11202,
+    inventory: &Inventory,
+    ledger: &mut Ledger,
+) -> Option<Vec<Dropinfo>> {
     let id = request.arg1?;
     let count = request.arg2.filter(|count| *count > 0)?;
     let goods = data.world_config("activity_shop_template", id)?;
-    let currency = if request.activity_id == SHOP {
-        POINT_ITEM
-    } else {
-        751
-    };
-    if number(goods, "activity")? != request.activity_id
-        || number(goods, "resource_type")? != currency
-    {
+    if request.cmd != 1 || number(goods, "activity")? != request.activity_id {
         return None;
     }
-    let cost = number(goods, "resource_num")?.checked_mul(count)?;
+    let currency = number(goods, "resource_type")?;
+    let category = number(goods, "resource_category")?;
+    let mut cost = number(goods, "resource_num")?.checked_mul(count)?;
     let bought = event.purchases.entry(id).or_default();
     let limit = number(goods, "num_limit")?;
-    if (limit != 0 && bought.checked_add(count)? > limit) || cost > event.points - event.spent {
+    let total = bought.checked_add(count)?;
+    if limit != 0 && total > limit {
         return None;
     }
-    *bought += count;
-    event.spent += cost;
+    match (request.activity_id, category, currency) {
+        (SHOP, 8, POINT_ITEM) => {
+            if cost > event.points - event.spent {
+                return None;
+            }
+            event.spent += cost;
+            cost = 0;
+        }
+        (PAST_MAP_SHOP, 1, 751) => {
+            let legacy_cost = cost.min(event.points - event.spent);
+            event.spent += legacy_cost;
+            cost -= legacy_cost;
+        }
+        (_, 1 | 2, _) => {}
+        _ => return None,
+    }
+    if cost != 0 {
+        *ledger = inventory
+            .spend(
+                ledger,
+                &[Cost {
+                    kind: DropKind::from_lua(category),
+                    id: currency,
+                    count: u64::from(cost),
+                }],
+            )
+            .ok()?;
+    }
+    *bought = total;
     Some(vec![Dropinfo {
         r#type: number(goods, "commodity_type")?,
         id: number(goods, "commodity_id")?,
         number: number(goods, "num")?.checked_mul(count)?,
     }])
+}
+
+pub(crate) fn project_shop_currency(
+    payload: &[u8],
+    state: &EventState,
+    now: u32,
+) -> Option<Vec<u8>> {
+    let Some(event) = state.event(PAST_MAP).filter(|event| event.open(now)) else {
+        return Some(payload.to_vec());
+    };
+    use crate::wire::{WireField, WireMessage, WireValue};
+    let mut wire = WireMessage::parse(payload)?;
+    let mut resource = WireMessage::default();
+    resource.set_varint(1, 751);
+    resource.set_varint(2, u64::from(event.points - event.spent));
+    for field in &mut wire.fields {
+        if let (5, WireValue::LengthDelimited(bytes)) = (field.tag, &mut field.value) {
+            let mut row = WireMessage::parse(bytes)?;
+            if row.last_varint(1) == Some(751) {
+                let count = row
+                    .last_varint(2)?
+                    .saturating_add(u64::from(event.points - event.spent));
+                row.set_varint(2, count.min(u64::from(u32::MAX)));
+                *bytes = row.encode();
+                return Some(wire.encode());
+            }
+        }
+    }
+    wire.fields.push(WireField {
+        tag: 5,
+        value: WireValue::LengthDelimited(resource.encode()),
+    });
+    Some(wire.encode())
 }
 
 fn reward_ship(ctx: &Ctx<'_>, doc: &mut PlayerDocument, template_id: u32) -> Option<Shipinfo> {
@@ -562,14 +624,14 @@ pub(crate) fn operation(
             .cloned()
             .filter(|event| event.open(now))
             .ok_or(())?;
+        let mut ledger = doc.inventory.clone().unwrap_or_default();
         let rewards = match request.activity_id {
             POINTS | PAST_MAP_POINTS | PAST_POINTS => {
                 configured_rewards(data, &mut event, request, now)
             }
-            _ => purchase(data, &mut event, request),
+            _ => purchase(data, &mut event, request, &inventory, &mut ledger),
         }
         .ok_or(())?;
-        let mut ledger = doc.inventory.clone().unwrap_or_default();
         let mut ships = Vec::new();
         for reward in &rewards {
             match reward.r#type {

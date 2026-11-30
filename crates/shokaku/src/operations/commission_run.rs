@@ -1,7 +1,9 @@
 use crate::{
     inventory::ledger::{Cost, Drop, DropKind, Inventory},
+    login::snapshot::Snapshot,
     network::router::{Commander, Ctx},
     packet::Packet,
+    player::{document::PlayerDocument, gamedata::GameData},
     proto::{self, Sc13002},
 };
 use prost::Message;
@@ -14,13 +16,19 @@ pub const UNKNOWN_RANGE_REWARD_USES_MINIMUM: bool = true;
 const GREAT_SUCCESS_PERCENT: u32 = 10;
 const DAILY_INITIAL_OFFERS: u32 = 4;
 const DAILY_RESOURCE_OFFERS: u32 = 10;
-const SERVER_DAY_OFFSET_SECONDS: u32 = 9 * 3600;
+const DAY_SECONDS: u32 = 86_400;
+const DAILY_GRACE: u32 = 12 * 3600;
+const NIGHT_OFFERS: usize = 4;
+const NIGHT_KIND: u32 = 5;
+const UNLOCK_LEVEL: u32 = 12;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CommissionDaily {
     pub day: u32,
     pub drawn: u32,
+    #[serde(default)]
+    pub max_team: u32,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -32,6 +40,8 @@ pub struct CommissionRun {
     pub completed: bool,
     #[serde(default)]
     pub offered: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub over_time: Option<u32>,
 }
 
 pub struct Start;
@@ -61,7 +71,13 @@ pub fn projected_events(
         &doc.commission_finished,
         &doc.commission_offers,
     )?;
-    project(&legacy, &doc.commission_runs)
+    let mut state = active_events(&project(&legacy, &doc.commission_runs)?)?;
+    if let Some(daily) = &doc.commission_daily
+        && daily.max_team != 0
+    {
+        state.max_team = daily.max_team;
+    }
+    Some(state.encode_to_vec())
 }
 
 pub fn project(payload: &[u8], runs: &BTreeMap<u32, CommissionRun>) -> Option<Vec<u8>> {
@@ -72,6 +88,9 @@ pub fn project(payload: &[u8], runs: &BTreeMap<u32, CommissionRun>) -> Option<Ve
     for event in &mut state.collection_list {
         if let Some(run) = runs.get(&event.id) {
             event.finish_time = run.finish_time;
+            if let Some(over_time) = run.over_time {
+                event.over_time = over_time;
+            }
             event.ship_id_list.clone_from(&run.ship_ids);
         }
     }
@@ -83,7 +102,7 @@ pub fn project(payload: &[u8], runs: &BTreeMap<u32, CommissionRun>) -> Option<Ve
             state.collection_list.push(proto::Collectioninfo {
                 id,
                 finish_time: run.finish_time,
-                over_time: 0,
+                over_time: run.over_time.unwrap_or_default(),
                 ship_id_list: run.ship_ids.clone(),
             });
         }
@@ -93,6 +112,207 @@ pub fn project(payload: &[u8], runs: &BTreeMap<u32, CommissionRun>) -> Option<Ve
 
 fn number(row: &Value, name: &str) -> Option<u32> {
     u32::try_from(row.get(name)?.as_u64()?).ok()
+}
+
+fn commander_level(snapshot: &Snapshot, doc: &PlayerDocument, data: &GameData) -> Option<u32> {
+    let payload = snapshot.payload(11003)?;
+    let level = doc.gm.as_ref().and_then(|gm| gm.commander_level);
+    let projected = match level {
+        Some(level) => crate::gm::command::project_level(payload, level)?,
+        None => payload.to_vec(),
+    };
+    let projected = match &doc.battle_packets {
+        Some(battle) => battle
+            .cooperative_progress
+            .project(&projected, Some(data))?,
+        None => projected,
+    };
+    Some(proto::Sc11003::decode(projected.as_slice()).ok()?.level)
+}
+
+fn daily_kind(kind: Option<u32>) -> bool {
+    matches!(kind, Some(1 | 4 | 6))
+}
+
+fn night_end(data: &GameData, local: u32, offset: u32) -> Option<u32> {
+    let begin = data
+        .gameset_number("night_collection_begin")?
+        .checked_mul(3600)?;
+    let end = data
+        .gameset_number("night_collection_end")?
+        .checked_mul(3600)?;
+    let second = local % DAY_SECONDS;
+    let day = local - second;
+    if begin > end && second >= begin {
+        Some(
+            day.checked_add(DAY_SECONDS)?
+                .checked_add(end)?
+                .saturating_sub(offset),
+        )
+    } else if second < end && (begin > end || second >= begin) {
+        Some(day.checked_add(end)?.saturating_sub(offset))
+    } else {
+        None
+    }
+}
+
+fn offer(doc: &mut PlayerDocument, id: u32, over_time: u32) {
+    doc.commission_runs.insert(
+        id,
+        CommissionRun {
+            offered: true,
+            over_time: Some(over_time),
+            ..Default::default()
+        },
+    );
+    doc.commission_cancellations.remove(&id);
+    doc.commission_finished.remove(&id);
+    doc.commission_starts.remove(&id);
+}
+
+pub(crate) fn refresh(
+    snapshot: &Snapshot,
+    data: &GameData,
+    doc: &mut PlayerDocument,
+    now: u32,
+) -> Option<Sc13002> {
+    let payload = snapshot.payload(13002)?;
+    let current = active_events(&projected_events(payload, doc)?)?;
+    let level = commander_level(snapshot, doc, data)?;
+    if data.collection_templates.is_empty() || (current.max_team == 0 && level < UNLOCK_LEVEL) {
+        return Some(current);
+    }
+    let offset = match doc.region.as_str() {
+        "JP" | "KR" => 9 * 3600,
+        "CN" | "TW" => 8 * 3600,
+        _ => 0,
+    };
+    let local = now.saturating_add(offset);
+    let day = local / DAY_SECONDS;
+    let max_team = data
+        .commission_slots(level)
+        .unwrap_or(current.max_team.max(2));
+    let first = doc
+        .commission_daily
+        .as_ref()
+        .is_none_or(|daily| daily.max_team == 0);
+    let rollover = doc
+        .commission_daily
+        .as_ref()
+        .is_some_and(|daily| daily.day != day);
+    let kind = |id| {
+        data.collection_templates
+            .get(&id)
+            .and_then(|row| number(row, "type"))
+    };
+    let mut occupied = BTreeSet::new();
+    let mut night_available = false;
+    let mut daily_available = 0;
+    for event in current.collection_list {
+        let event_kind = kind(event.id);
+        let mut over_time = event.over_time;
+        if event.finish_time == 0 {
+            if rollover && daily_kind(event_kind) && over_time == 0 {
+                over_time = (day * DAY_SECONDS + DAILY_GRACE).saturating_sub(offset);
+                offer(doc, event.id, over_time);
+            }
+            if over_time != 0 && over_time <= now {
+                doc.commission_runs.insert(
+                    event.id,
+                    CommissionRun {
+                        completed: true,
+                        ..Default::default()
+                    },
+                );
+                continue;
+            }
+        }
+        occupied.insert(event.id);
+        night_available |= event_kind == Some(NIGHT_KIND);
+        if daily_kind(event_kind) && over_time == 0 {
+            daily_available += 1;
+        }
+    }
+    let candidates =
+        |occupied: &BTreeSet<u32>, kinds: &[u32], count: usize, prefer_starter: bool| {
+            let mut ids = data
+                .collection_templates
+                .iter()
+                .filter(|&(&id, row)| {
+                    number(row, "type").is_some_and(|kind| kinds.contains(&kind))
+                        && number(row, "lv").unwrap_or(1) <= level
+                        && number(row, "time").unwrap_or(0) == 0
+                        && !occupied.contains(&id)
+                })
+                .map(|(&id, _)| id)
+                .collect::<Vec<_>>();
+            if !ids.is_empty() && !prefer_starter {
+                let shift = day as usize % ids.len();
+                ids.rotate_left(shift);
+            }
+            ids.truncate(count);
+            ids
+        };
+    let mut drawn = doc.commission_daily.as_ref().map_or(0, |daily| daily.drawn);
+    if first || rollover {
+        let count = if rollover {
+            DAILY_INITIAL_OFFERS
+        } else {
+            DAILY_INITIAL_OFFERS.saturating_sub(daily_available)
+        };
+        let starter = first && daily_available == 0 && !occupied.contains(&101);
+        let mut ids = Vec::new();
+        if starter
+            && kind(101) == Some(1)
+            && data
+                .collection_templates
+                .get(&101)
+                .and_then(|row| number(row, "lv"))
+                .unwrap_or(1)
+                <= level
+        {
+            ids.push(101);
+            occupied.insert(101);
+        }
+        let remaining = count.saturating_sub(ids.len() as u32) as usize;
+        ids.extend(candidates(&occupied, &[4, 6], remaining, starter));
+        ids.extend(candidates(
+            &occupied,
+            &[1],
+            count as usize - ids.len(),
+            starter,
+        ));
+        occupied.extend(ids.iter().copied());
+        drawn = if rollover || drawn == 0 {
+            ids.len() as u32 + if rollover { 0 } else { daily_available }
+        } else {
+            drawn
+        };
+        for id in ids {
+            offer(doc, id, 0);
+        }
+    }
+    if !night_available && let Some(until) = night_end(data, local, offset) {
+        for id in candidates(&occupied, &[NIGHT_KIND], NIGHT_OFFERS, false) {
+            offer(doc, id, until);
+        }
+    }
+    doc.commission_daily = Some(CommissionDaily {
+        day,
+        drawn,
+        max_team,
+    });
+    active_events(&projected_events(payload, doc)?)
+}
+
+pub fn refresh_for_login(ctx: &Ctx<'_>, id: u32) -> Option<()> {
+    let (snapshot, data, state) = (ctx.snapshot?, ctx.gamedata?, ctx.player_state?);
+    state
+        .write(Some(id), |doc| {
+            refresh(snapshot, data, doc, ctx.clock.unix_seconds()).ok_or(())
+        })?
+        .ok()?;
+    Some(())
 }
 
 fn roster_ship(roster: &crate::login::roster::Roster<'_>, id: u32) -> Option<proto::Shipinfo> {
@@ -114,12 +334,10 @@ pub fn start(
     let rows = &config.collection_templates;
     let row = rows.get(&request.id);
     let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
-    let event_payload = snapshot.payload(13002)?.to_vec();
     let now = ctx.clock.unix_seconds();
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let row = row.ok_or(())?;
-        let event_state =
-            active_events(&projected_events(&event_payload, doc).ok_or(())?).ok_or(())?;
+        let event_state = refresh(snapshot, config, doc, now).ok_or(())?;
         let event = event_state
             .collection_list
             .iter()
@@ -218,6 +436,7 @@ pub fn start(
                 finish_time: now.saturating_add(collect_time),
                 ship_ids: request.ship_id_list.clone(),
                 completed: false,
+                over_time: Some(event.over_time),
                 offered: doc
                     .commission_runs
                     .get(&request.id)
@@ -232,13 +451,12 @@ pub fn start(
 }
 
 fn reward_entries(row: &Value, resources: &BTreeMap<u32, Value>) -> Vec<proto::Dropinfo> {
-    let resource_ids = resources
-        .iter()
-        .filter_map(|(&id, row)| {
-            let item_id = u32::try_from(row.get("itemid")?.as_u64()?).ok()?;
-            Some((item_id, id))
-        })
-        .collect::<BTreeMap<_, _>>();
+    let mut resource_ids = BTreeMap::from([(59001, 1), (59002, 2)]);
+    for (&id, row) in resources {
+        if let Some(item_id) = number(row, "itemid") {
+            resource_ids.entry(item_id).or_insert(id);
+        }
+    }
     row.get("drop_display")
         .and_then(Value::as_array)
         .into_iter()
@@ -338,7 +556,6 @@ pub fn finish(
     let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
     let event_payload = snapshot.payload(13002)?;
     let now = ctx.clock.unix_seconds();
-    let level = proto::Sc11003::decode(snapshot.payload(11003)?).ok()?.level;
     let mut entropy = [0; 8];
     let _ = getrandom::fill(&mut entropy);
     let random = u64::from_le_bytes(entropy);
@@ -351,6 +568,8 @@ pub fn finish(
     };
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let row = config.collection_templates.get(&request.id).ok_or(())?;
+        let level = commander_level(snapshot, doc, config).ok_or(())?;
+        let current = refresh(snapshot, config, doc, now).ok_or(())?;
         let run = doc
             .commission_runs
             .get(&request.id)
@@ -359,7 +578,7 @@ pub fn finish(
                 if doc.commission_cancellations.contains(&request.id) {
                     return None;
                 }
-                let event = active_events(&projected_events(event_payload, doc)?)?
+                let event = current
                     .collection_list
                     .into_iter()
                     .find(|event| event.id == request.id)?;
@@ -368,6 +587,7 @@ pub fn finish(
                     ship_ids: event.ship_id_list.clone(),
                     completed: false,
                     offered: false,
+                    over_time: Some(event.over_time),
                 })
             })
             .ok_or(())?;
@@ -405,6 +625,15 @@ pub fn finish(
             academy.ship_updates.insert(ship.id, ship.encode_to_vec());
         }
         doc.inventory = Some(next_ledger);
+        let count = doc.commission_completion_count.unwrap_or(
+            proto::Sc11003::decode(snapshot.payload(11003).ok_or(())?)
+                .map_err(|_| ())?
+                .collect_attack_count,
+        );
+        doc.commission_completion_count = Some(count.saturating_add(1));
+        crate::ship::meta_character::record_training(ctx, doc, |rule| {
+            u32::from(rule["sub_type"].as_u64() == Some(80))
+        });
         doc.commission_runs.insert(
             request.id,
             CommissionRun {
@@ -412,43 +641,31 @@ pub fn finish(
                 ship_ids: Vec::new(),
                 completed: true,
                 offered: false,
+                over_time: None,
             },
         );
         let existing = active_events(&projected_events(event_payload, doc).ok_or(())?).ok_or(())?;
-        let day = now.saturating_add(SERVER_DAY_OFFSET_SECONDS) / 86_400;
-        let daily = doc.commission_daily.get_or_insert(CommissionDaily {
-            day,
-            drawn: DAILY_INITIAL_OFFERS,
-        });
-        if daily.day != day {
-            *daily = CommissionDaily {
-                day,
-                drawn: DAILY_INITIAL_OFFERS,
-            };
-        }
-        let drawn = daily.drawn;
-        if let Some(id) = next_commission(
-            &config.collection_templates,
-            row,
-            request.id,
-            level,
-            &existing,
-            (random >> 32) as u32,
-            drawn,
-        ) {
-            if [1, 4, 6].contains(&number(row, "type").unwrap_or(0)) {
+        let drawn = doc
+            .commission_daily
+            .as_ref()
+            .map_or(DAILY_INITIAL_OFFERS, |daily| daily.drawn);
+        if run.over_time.unwrap_or(0) == 0
+            && let Some(id) = next_commission(
+                &config.collection_templates,
+                row,
+                request.id,
+                level,
+                &existing,
+                (random >> 32) as u32,
+                drawn,
+            )
+        {
+            if daily_kind(number(row, "type"))
+                && let Some(daily) = doc.commission_daily.as_mut()
+            {
                 daily.drawn = daily.drawn.saturating_add(1);
             }
-            doc.commission_runs.insert(
-                id,
-                CommissionRun {
-                    finish_time: 0,
-                    ship_ids: Vec::new(),
-                    completed: false,
-                    offered: true,
-                },
-            );
-            doc.commission_cancellations.remove(&id);
+            offer(doc, id, 0);
             reply.new_collection.push(proto::Collectioninfo {
                 id,
                 finish_time: 0,
@@ -491,6 +708,7 @@ mod tests {
                         ship_ids: vec![4, 5],
                         completed: false,
                         offered: false,
+                        over_time: None,
                     },
                 )]),
             )
@@ -520,6 +738,7 @@ mod tests {
                 ship_ids: Vec::new(),
                 completed: true,
                 offered: false,
+                over_time: None,
             },
         )]);
         let projected =
@@ -559,6 +778,7 @@ mod tests {
                 ship_ids: vec![],
                 completed: false,
                 offered: true,
+                over_time: None,
             },
         )]);
         let projected =

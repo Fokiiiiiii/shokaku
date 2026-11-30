@@ -37,7 +37,7 @@ pub(super) fn parse_drop(row: &Value) -> Option<Dropinfo> {
     })
 }
 
-pub(super) fn grant(
+pub(crate) fn grant(
     ctx: &Ctx<'_>,
     doc: &mut PlayerDocument,
     inventory: Option<&Inventory>,
@@ -61,6 +61,10 @@ pub(super) fn grant(
                 crate::ship::dockyard::adjust_equipment(doc, id, i64::from(count)).ok_or(())?;
             }
             4 => ships.extend(grant_reward_ships(ctx, doc, id, count)?),
+            9 => {
+                ctx.gamedata.ok_or(())?.equip_skin_template(id).ok_or(())?;
+                crate::ship::dockyard::adjust_equip_skin(doc, id, i64::from(count)).ok_or(())?;
+            }
             8 => {
                 let data = ctx.gamedata.ok_or(())?;
                 let row = data
@@ -97,7 +101,7 @@ pub(super) fn grant(
     Ok(ships)
 }
 
-pub(super) fn grant_reward_ships(
+pub(crate) fn grant_reward_ships(
     ctx: &Ctx<'_>,
     doc: &mut PlayerDocument,
     id: u32,
@@ -122,13 +126,22 @@ pub(super) fn grant_reward_ships(
             .checked_add(1)
             .ok_or(())?;
         let template = data.ship_template(id).ok_or(())?;
-        let ship = crate::shop::protocols::build_ship(
+        let mut ship = crate::shop::protocols::build_ship(
             data,
             id,
             next.max(template.group_type),
             ctx.clock.unix_seconds(),
         )
         .ok_or(())?;
+        if data.is_meta(ship.template_id) {
+            for skill in &mut ship.skill_id_list {
+                skill.skill_lv = if data.meta_skill_task(skill.skill_id, 1).is_some() {
+                    0
+                } else {
+                    1
+                };
+            }
+        }
         if doc
             .support_shop
             .as_ref()
@@ -145,7 +158,7 @@ pub(super) fn grant_reward_ships(
     Ok(ships)
 }
 
-pub(super) fn with_ships<M>(reply: Reply<M>, ships: Vec<Shipinfo>) -> Reply<M> {
+pub(crate) fn with_ships<M>(reply: Reply<M>, ships: Vec<Shipinfo>) -> Reply<M> {
     if ships.is_empty() {
         reply
     } else {
@@ -167,7 +180,7 @@ impl PermanentState {
         }
     }
 
-    fn operation_info(&self, id: u32) -> Option<Activityinfo> {
+    pub(crate) fn operation_info(&self, id: u32) -> Option<Activityinfo> {
         Activityinfo::decode(self.operation_activities.get(&id)?.as_slice()).ok()
     }
 
@@ -231,6 +244,9 @@ pub(super) fn route(ctx: &Ctx<'_>, commander: Commander, req: Cs11202) -> Option
     let Some(kind) = template.get("type").and_then(number) else {
         return Some(failed.into());
     };
+    if kind == 134 {
+        return super::love_letter::accept(ctx, commander, req, template);
+    }
     if !matches!(
         kind,
         BUILD_POOL | VOTE | EXPEDITION | MANUAL_SIGN | exchange::COUPON

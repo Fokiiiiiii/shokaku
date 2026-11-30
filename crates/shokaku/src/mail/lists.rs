@@ -17,6 +17,8 @@ pub struct Mailbox {
     pub archive: BTreeMap<u32, Vec<u8>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) used_letter_groups: BTreeMap<u32, BTreeMap<u32, usize>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) received_letter_groups: BTreeMap<u32, BTreeMap<u32, usize>>,
 }
 
 impl Mailbox {
@@ -88,6 +90,12 @@ impl Mailbox {
 
     pub fn valid(&self) -> bool {
         self.inbox.len() + self.archive.len() <= MAX_MAILS
+            && self
+                .received_letter_groups
+                .values()
+                .flat_map(|groups| groups.values())
+                .try_fold(0usize, |total, count| total.checked_add(*count))
+                .is_some_and(|total| total <= MAX_MAILS)
             && self.inbox.iter().all(|(id, bytes)| {
                 *id != 0
                     && !self.archive.contains_key(id)

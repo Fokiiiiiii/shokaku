@@ -32,7 +32,7 @@ pub struct RequisitionResponse {
     pub ship_list: Vec<Shipinfo>,
 }
 
-#[derive(Clone, PartialEq, Message)]
+#[derive(Clone, PartialEq, Message, serde::Serialize)]
 pub struct SkinPreviewRequest {
     #[prost(uint32, optional, tag = "1")]
     pub flag: Option<u32>,
@@ -64,11 +64,22 @@ impl Packet for SkinPreview {
 }
 
 pub fn skin_preview(
-    _ctx: &Ctx<'_>,
-    _commander: Commander,
-    _req: SkinPreviewRequest,
+    ctx: &Ctx<'_>,
+    commander: Commander,
+    req: SkinPreviewRequest,
 ) -> Option<SkinPreviewResponse> {
-    Some(SkinPreviewResponse { ret: Some(0) })
+    let valid = matches!(req.flag, Some(0 | 1));
+    let recorded = valid
+        && (ctx.player_state.is_none()
+            || crate::network::tracking_packets::record(
+                ctx,
+                commander,
+                SkinPreview::REQUEST,
+                &req,
+            ));
+    Some(SkinPreviewResponse {
+        ret: Some(u32::from(!recorded)),
+    })
 }
 
 pub fn requisition(

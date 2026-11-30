@@ -1,8 +1,11 @@
+use super::technology_blueprint_ops::{
+    advance_blueprint, create_ship, owned_blueprint, save_blueprint,
+};
 use crate::{
     inventory::ledger::{Cost, DropKind, Inventory},
     network::router::{Commander, Ctx, Reply},
     packet::Packet,
-    proto::{Cs63210, Cs63212, Cs63214, Sc63211, Sc63213, Sc63215, Shipinfo, StrengthInfo},
+    proto::{Cs63210, Cs63212, Cs63214, Sc63211, Sc63213, Sc63215},
 };
 use prost::Message;
 
@@ -45,12 +48,10 @@ fn inventory(ctx: &Ctx<'_>) -> Option<Inventory> {
 pub fn speedup(ctx: &Ctx<'_>, commander: Commander, req: Cs63210) -> Option<Reply<Sc63211>> {
     let inventory = inventory(ctx)?;
     let data = ctx.gamedata?;
-    let task = ctx
+    let tasks = ctx
         .snapshot?
         .frame(20001)
-        .and_then(|frame| crate::proto::Sc20001::decode(frame.payload.as_slice()).ok())
-        .and_then(|state| state.info.into_iter().find(|task| task.id == req.task_id));
-    let task = task?;
+        .and_then(|frame| crate::proto::Sc20001::decode(frame.payload.as_slice()).ok())?;
     let target = data.task_target(req.task_id)?;
     let item_exp = data.blueprint_speedup_exp(req.blueprintid, req.itemid);
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
@@ -58,16 +59,22 @@ pub fn speedup(ctx: &Ctx<'_>, commander: Commander, req: Cs63210) -> Option<Repl
         let task_ids = data.blueprint_task_ids(req.blueprintid);
         if req.number == 0
             || (task_ids.first() != Some(&req.task_id) && task_ids.get(3) != Some(&req.task_id))
-            || task.submit_time != 0
             || target == 0
         {
             return Err(());
         }
-        let state = doc.technology_research.as_mut().ok_or(())?;
+        let state = doc.technology_research.as_ref().ok_or(())?;
         if state.blueprint_id != req.blueprintid
             || state.blueprint_started_at == 0
             || state.blueprint_ship.is_some()
         {
+            return Err(());
+        }
+        let task_state = doc.tasks.get_or_insert_with(Default::default);
+        task_state.merge_research_progress(&tasks, Some(state));
+        let (current, accepted, submitted) =
+            task_state.manual_entry(req.task_id, &tasks).ok_or(())?;
+        if submitted != 0 || current >= target {
             return Err(());
         }
         let ledger = doc.inventory.get_or_insert_with(Default::default);
@@ -81,19 +88,10 @@ pub fn speedup(ctx: &Ctx<'_>, commander: Commander, req: Cs63210) -> Option<Repl
                 }],
             )
             .map_err(|_| ())?;
-        let current = state
-            .task_progress
-            .get(&req.task_id)
-            .copied()
-            .unwrap_or(task.progress)
-            .max(task.progress);
-        if current >= target {
-            return Err(());
-        }
         let progress = current
             .saturating_add(req.number.saturating_mul(item_exp))
             .min(target);
-        state.task_progress.insert(req.task_id, progress);
+        task_state.manual_insert(req.task_id, progress, accepted, 0);
         Ok(progress)
     })?;
     Some(match result {
@@ -119,16 +117,11 @@ pub fn pursue(ctx: &Ctx<'_>, commander: Commander, req: Cs63212) -> Option<Sc632
         .saturating_add(SERVER_DAY_OFFSET_SECONDS)
         / 86_400;
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
+        let (group, mut ship) = owned_blueprint(ctx, doc, req.ship_id)?;
+        if !(1..=10_000).contains(&req.count) {
+            return Err(());
+        }
         let state = doc.technology_research.as_mut().ok_or(())?;
-        let bytes = state.blueprint_ship.as_ref().ok_or(())?;
-        let mut ship = Shipinfo::decode(bytes.as_slice()).map_err(|_| ())?;
-        if req.count == 0 || ship.id != req.ship_id {
-            return Err(());
-        }
-        let group = data.ship_template(ship.template_id).ok_or(())?.group_type;
-        if !data.is_blueprint(group) {
-            return Err(());
-        }
         let (_, item_exp) = data.blueprint_item(ship.template_id).ok_or(())?;
         let exp_added = req.count.checked_mul(item_exp).ok_or(())?;
         if state.blueprint_pursued_day != today {
@@ -149,45 +142,27 @@ pub fn pursue(ctx: &Ctx<'_>, commander: Commander, req: Cs63212) -> Option<Sc632
             data.blueprint_pursue_cost(group, ship.template_id, previous_count, req.count)
                 .ok_or(())?,
         );
-        let ledger = doc.inventory.get_or_insert_with(Default::default);
-        *ledger = inventory
-            .spend(
-                ledger,
-                &[Cost {
-                    kind: DropKind::Resource,
-                    id: GOLD_RESOURCE_ID,
-                    count: total_price,
-                }],
-            )
-            .map_err(|_| ())?;
-        let max_level = data.blueprint_max_level(ship.template_id).ok_or(())?;
-        let max_fate = data.blueprint_max_fate_level(ship.template_id).ok_or(())?;
-        let max_total = max_level.saturating_add(max_fate);
-        let mut level = state.blueprint_level.min(max_total);
-        let mut exp = state.blueprint_exp.saturating_add(exp_added);
-        while level < max_total {
-            let need = data
-                .blueprint_level_exp(ship.template_id, level)
-                .unwrap_or(0);
-            if need == 0 || exp < need {
-                break;
-            }
-            exp -= need;
-            level += 1;
+        if total_price != 0 {
+            let ledger = doc.inventory.get_or_insert_with(Default::default);
+            *ledger = inventory
+                .spend(
+                    ledger,
+                    &[Cost {
+                        kind: DropKind::Resource,
+                        id: GOLD_RESOURCE_ID,
+                        count: total_price,
+                    }],
+                )
+                .map_err(|_| ())?;
         }
-        if level == max_total {
-            exp = 0;
-        }
-        state.blueprint_level = level;
-        state.blueprint_exp = exp;
+        advance_blueprint(data, &mut ship, exp_added)?;
         if is_ur {
             state.blueprint_pursued_ur_count =
                 state.blueprint_pursued_ur_count.saturating_add(req.count);
         } else {
             state.blueprint_pursued_count = state.blueprint_pursued_count.saturating_add(req.count);
         }
-        ship.strength_list = vec![StrengthInfo { id: level, exp }];
-        state.blueprint_ship = Some(ship.encode_to_vec());
+        save_blueprint(doc, group, &ship)?;
         Ok(())
     })?;
     Some(Sc63213 {
@@ -198,7 +173,6 @@ pub fn pursue(ctx: &Ctx<'_>, commander: Commander, req: Cs63212) -> Option<Sc632
 pub fn unlock(ctx: &Ctx<'_>, commander: Commander, req: Cs63214) -> Option<Sc63215> {
     let data = ctx.gamedata?;
     let inventory = inventory(ctx)?;
-    let snapshot = ctx.snapshot?;
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         if !data.is_blueprint(req.group)
             || !data
@@ -207,47 +181,14 @@ pub fn unlock(ctx: &Ctx<'_>, commander: Commander, req: Cs63214) -> Option<Sc632
         {
             return Err(());
         }
-        let max_owned = snapshot
-            .frame(12001)
-            .and_then(|frame| crate::proto::Sc12001::decode(frame.payload.as_slice()).ok())
-            .into_iter()
-            .flat_map(|frame| frame.shiplist)
-            .chain(
-                snapshot
-                    .frames()
-                    .filter(|frame| frame.packet_id == 12010)
-                    .filter_map(|frame| {
-                        crate::proto::Sc12010::decode(frame.payload.as_slice()).ok()
-                    })
-                    .flat_map(|frame| frame.ship_list),
-            )
-            .map(|ship| ship.id)
-            .chain(doc.technology_research.iter().flat_map(|state| {
-                state
-                    .unlocked_blueprint_ships
-                    .values()
-                    .filter_map(|bytes| Shipinfo::decode(bytes.as_slice()).ok())
-                    .map(|ship| ship.id)
-            }))
-            .max()
-            .unwrap_or(0);
-        let mut config = crate::ship::grant::GrantConfig::default();
-        config.ships.mode = crate::ship::grant::ShipMode::Groups;
-        config.ships.groups = vec![req.group];
-        config.level = crate::ship::grant::Maximum::Value(1);
-        config.intimacy = crate::ship::grant::Maximum::Value(0);
-        config.oath = false;
-        config.retrofit = crate::ship::grant::Retrofit::None;
-        config.strength = crate::ship::grant::Retrofit::None;
-        config.id_offset = max_owned.saturating_add(1).saturating_sub(req.group);
-        config.create_time = ctx.clock.unix_seconds();
-        let mut ship = crate::ship::grant::build(data, &config)
-            .map_err(|_| ())?
-            .ships
-            .into_iter()
-            .next()
-            .ok_or(())?;
-        ship.id = max_owned.saturating_add(1).max(1);
+        let state = doc.technology_research.get_or_insert_with(Default::default);
+        state.migrate_blueprint_ship();
+        if state.blueprint_id == req.group
+            || state.unlocked_blueprint_ships.contains_key(&req.group)
+        {
+            return Err(());
+        }
+        let ship = create_ship(ctx, doc, req.group)?;
         let ledger = doc.inventory.get_or_insert_with(Default::default);
         *ledger = inventory
             .spend(
@@ -260,9 +201,7 @@ pub fn unlock(ctx: &Ctx<'_>, commander: Commander, req: Cs63214) -> Option<Sc632
             )
             .map_err(|_| ())?;
         let state = doc.technology_research.get_or_insert_with(Default::default);
-        if state.unlocked_blueprint_ships.contains_key(&req.group) {
-            return Err(());
-        }
+        state.blueprint_paused.remove(&req.group);
         state
             .unlocked_blueprint_ships
             .insert(req.group, ship.encode_to_vec());

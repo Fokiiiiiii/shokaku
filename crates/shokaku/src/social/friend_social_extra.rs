@@ -1,5 +1,5 @@
 use crate::{
-    network::router::{Commander, Ctx},
+    network::router::{Commander, Ctx, Reply},
     packet::Packet,
     player::store::StoreError,
     proto::*,
@@ -11,6 +11,40 @@ use std::collections::{BTreeMap, BTreeSet};
 const RESULT_OK: u32 = 0;
 const RESULT_INVALID: u32 = 9;
 const MAX_BATCH_IDS: usize = 1000;
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocalPeer {
+    pub profile: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backyard: Option<crate::backyard::ops::BackyardState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub island: Option<crate::island::snapshot::IslandState>,
+}
+
+impl LocalPeer {
+    pub(crate) fn profile(&self) -> Option<FriendInfo> {
+        FriendInfo::decode(self.profile.as_slice())
+            .ok()
+            .map(|mut profile| {
+                profile.online = 0;
+                profile
+            })
+    }
+
+    pub(crate) fn island(&self) -> Option<Sc21201> {
+        Sc21201::decode(self.island.as_ref()?.snapshot.as_slice()).ok()
+    }
+
+    pub(crate) fn valid(&self, id: u32) -> bool {
+        id != 0
+            && self
+                .profile()
+                .is_some_and(|profile| profile.id == id && !profile.name.is_empty())
+            && self.backyard.as_ref().is_none_or(|value| value.valid())
+            && self.island.as_ref().is_none_or(|value| value.valid(id))
+    }
+}
 
 pub struct Delete;
 impl Packet for Delete {
@@ -62,7 +96,7 @@ fn snapshot_social(ctx: &Ctx<'_>) -> Option<FriendSocialState> {
     Some(social)
 }
 
-fn social_state(ctx: &Ctx<'_>, commander: Commander) -> Option<FriendSocialState> {
+pub(super) fn social_state(ctx: &Ctx<'_>, commander: Commander) -> Option<FriendSocialState> {
     let fallback = snapshot_social(ctx)?;
     ctx.player_state?.read(Some(commander.0), |doc| {
         doc.friend_social.clone().unwrap_or(fallback)
@@ -107,6 +141,16 @@ fn available_profiles(
         .collect()
 }
 
+fn friend_from_player(player: PlayerInfo) -> FriendInfo {
+    FriendInfo {
+        id: player.id,
+        name: player.name,
+        lv: player.lv,
+        display: player.display,
+        ..Default::default()
+    }
+}
+
 fn player_info(friend: FriendInfo) -> PlayerInfo {
     PlayerInfo {
         id: friend.id,
@@ -116,7 +160,7 @@ fn player_info(friend: FriendInfo) -> PlayerInfo {
     }
 }
 
-pub fn delete(ctx: &Ctx<'_>, commander: Commander, req: Cs50011) -> Option<Sc50012> {
+pub fn delete(ctx: &Ctx<'_>, commander: Commander, req: Cs50011) -> Option<Reply<Sc50012>> {
     let fallback = snapshot_social(ctx)?;
     let state = ctx.player_state?;
     let result =
@@ -134,11 +178,15 @@ pub fn delete(ctx: &Ctx<'_>, commander: Commander, req: Cs50011) -> Option<Sc500
                 Ok(RESULT_INVALID)
             }
         })?;
-    Some(Sc50012 {
-        result: match result {
-            Ok(code) => code,
-            Err(StoreError::Rejected(())) | Err(StoreError::Persist(_)) => RESULT_INVALID,
-        },
+    let result = match result {
+        Ok(code) => code,
+        Err(StoreError::Rejected(())) | Err(StoreError::Persist(_)) => RESULT_INVALID,
+    };
+    let reply = Reply::from(Sc50012 { result });
+    Some(if result == RESULT_OK {
+        reply.with_push(50013, &Sc50013 { id: req.id })
+    } else {
+        reply
     })
 }
 
@@ -194,6 +242,10 @@ pub fn batch_profiles(ctx: &Ctx<'_>, commander: Commander, req: Cs50018) -> Opti
         .filter_map(|bytes| FriendInfo::decode(bytes.as_slice()).ok())
         .map(|friend| (friend.id, friend))
         .collect();
+    profiles.extend(social.requests.iter().filter_map(|bytes| {
+        let player = MsgInfo::decode(bytes.as_slice()).ok()?.player;
+        Some((player.id, friend_from_player(player)))
+    }));
     profiles.extend(social.blacklist.iter().filter_map(|bytes| {
         let profile = PlayerInfo::decode(bytes.as_slice()).ok()?;
         Some((
@@ -231,6 +283,13 @@ pub fn batch_profiles(ctx: &Ctx<'_>, commander: Commander, req: Cs50018) -> Opti
             );
         }
     }
+    ctx.player_state?.read(Some(commander.0), |doc| {
+        for id in &req.user_id_list {
+            if let Some(profile) = doc.local_peers.get(id).and_then(LocalPeer::profile) {
+                profiles.insert(*id, profile);
+            }
+        }
+    })?;
     let mut seen = BTreeSet::new();
     let user_list = req
         .user_id_list

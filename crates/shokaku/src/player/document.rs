@@ -158,6 +158,8 @@ pub struct PlayerDocument {
     pub attire: Option<crate::player::attire_packets::AttireState>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cheater_marks: Vec<crate::player::cheater_mark::CheaterMark>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tracking_events: Vec<crate::network::tracking_packets::TrackingEvent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tutorial: Option<crate::player::tutorial::TutorialState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -194,6 +196,8 @@ pub struct PlayerDocument {
     pub compensation: Option<crate::mail::compensation::CompensationState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub island: Option<crate::island::snapshot::IslandState>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub island_public_snapshots: BTreeMap<u32, Vec<u8>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub island_task_refresh_legacy: Option<crate::island::task_refresh::RefreshState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -243,6 +247,8 @@ pub struct PlayerDocument {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_room_id: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unlocked_emojis: Option<std::collections::BTreeSet<u32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub theme_lists: Option<crate::backyard::theme_lists::ThemeLists>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub theme_reports: Option<crate::backyard::theme_lifecycle::ThemeReports>,
@@ -252,6 +258,8 @@ pub struct PlayerDocument {
     pub commission_runs: BTreeMap<u32, crate::operations::commission_run::CommissionRun>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commission_daily: Option<crate::operations::commission_run::CommissionDaily>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commission_completion_count: Option<u32>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub commission_starts: BTreeMap<u32, crate::player::commission_started::StartedCommission>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -280,6 +288,8 @@ pub struct PlayerDocument {
         Option<Vec<crate::fleet::technology::FleetTechnologyAttrAddition>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub friend_social: Option<crate::social::friend_social::FriendSocialState>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub local_peers: BTreeMap<u32, crate::social::friend_social_extra::LocalPeer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub social_messages: Option<crate::social::chat::SocialMessageState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -425,6 +435,8 @@ pub struct PlayerDocument {
     pub limit_challenge: Option<crate::operations::challenge_requests::LimitChallengeState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub educate: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub educate_endings: Option<crate::educate::EndingCollection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub educate_character: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -668,6 +680,7 @@ impl Default for PlayerDocument {
             local_registration: None,
             attire: None,
             cheater_marks: Vec::new(),
+            tracking_events: Vec::new(),
             tutorial: None,
             main_tutorial: None,
             main_profile: None,
@@ -696,12 +709,14 @@ impl Default for PlayerDocument {
             fleet_technology: None,
             fleet_technology_attr_additions: None,
             friend_social: None,
+            local_peers: BTreeMap::new(),
             social_messages: None,
             new_educate: None,
             world: None,
             world_meta: None,
             world_boss: None,
             island: None,
+            island_public_snapshots: BTreeMap::new(),
             island_task_refresh_legacy: None,
             island_order_period: None,
             island_restaurant_day: 0,
@@ -739,11 +754,13 @@ impl Default for PlayerDocument {
             commission_cancellations: BTreeSet::new(),
             commission_runs: BTreeMap::new(),
             commission_daily: None,
+            commission_completion_count: None,
             commission_starts: BTreeMap::new(),
             commission_finished: BTreeSet::new(),
             commission_offers: BTreeMap::new(),
             chapter_auto_run: None,
             chat_room_id: None,
+            unlocked_emojis: None,
             region: String::new(),
             account_id: 0,
             commander_id: 0,
@@ -813,6 +830,7 @@ impl Default for PlayerDocument {
             challenge2: None,
             limit_challenge: None,
             educate: None,
+            educate_endings: None,
             educate_character: None,
             game_room_push: None,
             game_room_month: None,
