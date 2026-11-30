@@ -323,9 +323,9 @@ fn dockyard_changes_survive_reload_and_skin_removal() {
     assert_eq!(saved.last_varint(2), Some(target_template as u64));
     assert_eq!(saved.last_varint(19), Some(110));
     assert_eq!(
-        shokaku::wire::WireMessage::parse(saved.repeated(5).next().unwrap().as_bytes().unwrap())
-            .unwrap()
-            .last_varint(2),
+        state.read(Some(commander.0), |doc| {
+            doc.ship_equipment_build.as_ref().unwrap().ships[&ship_id][&1].skin_id
+        }),
         Some(3001)
     );
     assert_eq!(

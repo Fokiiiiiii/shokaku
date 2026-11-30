@@ -20,7 +20,7 @@ use std::{fs, path::Path};
 const COMMANDER: Commander = Commander(190001);
 const CLOCK: FixedClock = FixedClock(1_700_000_000);
 
-fn fixture(dir: &Path) -> Snapshot {
+fn fixture(dir: &Path, spweapon_capacity: u32) -> Snapshot {
     let snapshot = generate_created_without_data(
         NewAccount {
             name: "Fresh".into(),
@@ -36,7 +36,12 @@ fn fixture(dir: &Path) -> Snapshot {
         let mut payload = frame.payload.clone();
         if frame.packet_id == 14001 {
             let mut bag = Sc14001::decode(payload.as_slice()).unwrap();
-            bag.spweapon_bag_size = 20;
+            bag.spweapon_bag_size = spweapon_capacity;
+            bag.spweapon_list = vec![Spweaponinfo {
+                id: 100,
+                template_id: 100,
+                ..Default::default()
+            }];
             payload = bag.encode_to_vec();
         }
         frames.extend(encode_frame(frame.packet_id, frame.packet_index, &payload).unwrap());
@@ -82,10 +87,195 @@ fn inventory(snapshot: &Snapshot) -> Inventory {
     .unwrap()
 }
 
+fn projected_login(snapshot: &Snapshot, state: &PlayerState, id: u16) -> Vec<u8> {
+    use shokaku::protocol::{Frame, read_frame};
+    let login = state
+        .read(Some(COMMANDER.0), |doc| {
+            shokaku::login::projection::project(
+                snapshot,
+                COMMANDER.0,
+                &Frame {
+                    marker: 0,
+                    packet_id: 11001,
+                    packet_index: 1,
+                    payload: vec![8, 0],
+                },
+                doc,
+                CLOCK.0,
+            )
+            .unwrap()
+        })
+        .unwrap();
+    let mut bytes = login.as_slice();
+    while let Some(frame) = read_frame(&mut bytes).unwrap() {
+        if frame.packet_id == id {
+            return frame.payload;
+        }
+    }
+    panic!("missing login packet {id}");
+}
+
+#[test]
+fn meta_awakening_and_equipment_skin_transfer_survive_login() {
+    use shokaku::{ship::dockyard, wire::WireMessage};
+
+    let dir = common::gamedata_dir();
+    let snapshot = fixture(&dir, 20);
+    let state = load_state(&dir, &snapshot);
+    let template_id = 9704014;
+    for (name, content) in [
+        (
+            "ship_data_template",
+            r#"{"9704014":{"group_type":97040,"can_get_proficency":1,"equip_1":[1],"equip_3":[1]}}"#,
+        ),
+        (
+            "ship_data_statistics",
+            r#"{"9704014":{"name":"META","rarity":5,"nationality":97}}"#,
+        ),
+        (
+            "ship_level",
+            r#"{"105":{"level":105,"exp":100,"need_item_rarity5":[[2,9001,1]]},"106":{"level":106,"exp":100},"110":{"level":110,"level_limit":1}}"#,
+        ),
+        ("equip_skin_template", r#"{"12":{"equip_type":[1]}}"#),
+    ] {
+        fs::write(dir.join(format!("{name}.json")), content).unwrap();
+    }
+    let inv = inventory(&snapshot);
+    state
+        .write(Some(COMMANDER.0), |doc| {
+            for (id, with_skin) in [(501001, true), (501002, false)] {
+                let mut ship = WireMessage::parse(
+                    &Shipinfo {
+                        id,
+                        template_id,
+                        level: 105,
+                        exp: 120,
+                        max_level: 105,
+                        ..Default::default()
+                    }
+                    .encode_to_vec(),
+                )
+                .unwrap();
+                if with_skin {
+                    ship.set_length_delimited(5, vec![8, 42, 16, 12]);
+                    doc.meta_ship_updates.insert(id, ship.encode());
+                } else {
+                    doc.regular_build_exchange_ships.insert(id, ship.encode());
+                }
+            }
+            doc.inventory = Some(
+                inv.grant(
+                    &Default::default(),
+                    &[Drop {
+                        kind: DropKind::Item,
+                        id: 9001,
+                        count: 1,
+                    }],
+                )
+                .unwrap(),
+            );
+            Ok::<_, ()>(())
+        })
+        .unwrap()
+        .ok()
+        .unwrap();
+    let data = GameData::load(&dir).unwrap();
+    let context = ctx(&snapshot, &state, &data);
+    assert_eq!(
+        dockyard::upgrade_max_level(&context, COMMANDER, Cs12038 { ship_id: 501001 })
+            .unwrap()
+            .result,
+        0
+    );
+    for (ship_id, pos, equip_skin_id) in [(501001, 1, 0), (501002, 3, 12)] {
+        let response = dockyard::equip_skin(
+            &context,
+            COMMANDER,
+            Cs12036 {
+                ship_id,
+                pos,
+                equip_skin_id,
+            },
+        )
+        .unwrap();
+        assert_eq!(response.result, 0);
+    }
+    drop(state);
+    let state = load_state(&dir, &snapshot);
+    let payload = projected_login(&snapshot, &state, 12001);
+    let ships = Sc12001::decode(payload.as_slice()).unwrap().shiplist;
+    let source = ships.iter().find(|ship| ship.id == 501001).unwrap();
+    let target = ships.iter().find(|ship| ship.id == 501002).unwrap();
+    assert_eq!((source.max_level, source.level, source.exp), (110, 106, 20));
+    assert_eq!(
+        (
+            source.equip_info_list[0].id,
+            source.equip_info_list[0].skin_id
+        ),
+        (42, 0)
+    );
+    assert_eq!(
+        (
+            target.equip_info_list[2].id,
+            target.equip_info_list[2].skin_id
+        ),
+        (0, 12)
+    );
+    state
+        .read(Some(COMMANDER.0), |doc| {
+            assert_eq!(
+                inv.effective(doc.inventory.as_ref().unwrap())
+                    .balance(DropKind::Item, 9001),
+                0
+            );
+            assert!(!doc.equipment_skin_deltas.contains_key(&12));
+        })
+        .unwrap();
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn compensation_notification_uses_persisted_rewards_and_expiry() {
+    let dir = common::gamedata_dir();
+    let snapshot = fixture(&dir, 20);
+    let state = load_state(&dir, &snapshot);
+    state
+        .write(Some(COMMANDER.0), |doc| {
+            let rewards = [(1, CLOCK.0 + 50, 0), (2, CLOCK.0 + 100, 1), (3, CLOCK.0, 0)]
+                .map(|(id, timestamp, attach_flag)| {
+                    (
+                        id,
+                        TimeRewardInfo {
+                            id,
+                            timestamp,
+                            attach_flag,
+                            ..Default::default()
+                        }
+                        .encode_to_vec(),
+                    )
+                })
+                .into();
+            doc.compensation = Some(shokaku::mail::compensation::CompensationState { rewards });
+            Ok::<_, ()>(())
+        })
+        .unwrap()
+        .ok()
+        .unwrap();
+    drop(state);
+    let state = load_state(&dir, &snapshot);
+    let payload = projected_login(&snapshot, &state, 30101);
+    let notification = Sc30101::decode(payload.as_slice()).unwrap();
+    assert_eq!(
+        (notification.number, notification.max_timestamp),
+        (1, CLOCK.0 + 100)
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn newly_owned_meta_ship_can_repair_break_out_and_train() {
     let dir = common::gamedata_dir();
-    let snapshot = fixture(&dir);
+    let snapshot = fixture(&dir, 20);
     let state = load_state(&dir, &snapshot);
     for (name, json) in [
         (
@@ -204,9 +394,9 @@ fn newly_owned_meta_ship_can_repair_break_out_and_train() {
 }
 
 #[test]
-fn special_equipment_crafts_through_multiple_stages_and_equips_to_the_right_ship() {
+fn special_equipment_crafts_through_multiple_stages_and_uses_expanded_storage() {
     let dir = common::gamedata_dir();
-    let snapshot = fixture(&dir);
+    let snapshot = fixture(&dir, 1);
     let state = load_state(&dir, &snapshot);
     for (name, json) in [
         (
@@ -271,16 +461,29 @@ fn special_equipment_crafts_through_multiple_stages_and_equips_to_the_right_ship
         .unwrap();
 
     let context = ctx(&snapshot, &state, &data);
-    let response = spweapon::craft(
-        &context,
-        COMMANDER,
-        Cs14209 {
-            template_id: 100,
-            item_id_list: vec![9001],
-            spweapon_id_list: Vec::new(),
-        },
-    )
-    .unwrap();
+    let request = Cs14209 {
+        template_id: 100,
+        item_id_list: vec![9001],
+        spweapon_id_list: Vec::new(),
+    };
+    assert_eq!(
+        spweapon::craft(&context, COMMANDER, request.clone())
+            .unwrap()
+            .result,
+        1
+    );
+    state
+        .write(Some(COMMANDER.0), |doc| {
+            doc.normal_shop = Some(shokaku::shop::normal::NormalShopState {
+                capacities: [(0, 1)].into(),
+                ..Default::default()
+            });
+            Ok::<_, ()>(())
+        })
+        .unwrap()
+        .ok()
+        .unwrap();
+    let response = spweapon::craft(&context, COMMANDER, request).unwrap();
     assert_eq!(response.result, 0);
     let weapon = response.spweapon.unwrap();
     assert_eq!((weapon.template_id, weapon.pt), (102, 6));
@@ -297,12 +500,23 @@ fn special_equipment_crafts_through_multiple_stages_and_equips_to_the_right_ship
         );
     }
 
+    let response = spweapon::equip(
+        &context,
+        COMMANDER,
+        Cs14201 {
+            ship_id: 501001,
+            spweapon_id: 0,
+        },
+    )
+    .unwrap();
+    assert_eq!(response.result, 0);
+
     drop(state);
     let state = load_state(&dir, &snapshot);
     state
         .read(Some(COMMANDER.0), |doc| {
             let equipment = doc.spweapons.as_ref().unwrap();
-            assert_eq!(equipment.owners[&weapon.id], 501001);
+            assert_eq!(equipment.owners[&weapon.id], 0);
             assert_eq!(
                 Spweaponinfo::decode(equipment.weapons[&weapon.id].as_slice()).unwrap(),
                 weapon

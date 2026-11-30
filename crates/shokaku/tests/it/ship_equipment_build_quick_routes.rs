@@ -361,7 +361,7 @@ fn new_account_build_consumes_items_and_collects_after_reload() {
     .unwrap();
     fs::write(
         dir.join("equip_data_template.json"),
-        r#"{"500":{"type":1},"501":{"type":1}}"#,
+        r#"{"500":{"type":1},"501":{"type":2}}"#,
     )
     .unwrap();
     fs::write(
@@ -516,6 +516,22 @@ fn new_account_build_consumes_items_and_collects_after_reload() {
         .result,
         0
     );
+    state
+        .write(Some(190001), |doc| {
+            doc.ship_equipment_build
+                .as_mut()
+                .unwrap()
+                .ships
+                .get_mut(&ship_id)
+                .unwrap()
+                .get_mut(&1)
+                .unwrap()
+                .skin_id = 12;
+            Ok::<_, ()>(())
+        })
+        .unwrap()
+        .ok()
+        .unwrap();
     assert_eq!(
         ship_equipment_transform::route(
             &ctx,
@@ -547,18 +563,37 @@ fn new_account_build_consumes_items_and_collects_after_reload() {
         .unwrap();
     let mut frames = projected.as_slice();
     let mut found = false;
+    let mut in_bag = false;
     while let Some(frame) = read_frame(&mut frames).unwrap() {
         let ships = match frame.packet_id {
             12001 => Sc12001::decode(frame.payload.as_slice()).unwrap().shiplist,
             12010 => Sc12010::decode(frame.payload.as_slice()).unwrap().ship_list,
+            14001 => {
+                let bag = Sc14001::decode(frame.payload.as_slice()).unwrap();
+                in_bag = bag
+                    .equip_list
+                    .iter()
+                    .any(|item| item.id == 501 && item.count == 1);
+                continue;
+            }
             _ => continue,
         };
         if let Some(ship) = ships.iter().find(|ship| ship.id == ship_id) {
-            assert_eq!(ship.equip_info_list[0].id, 501);
+            assert_eq!(
+                (ship.equip_info_list[0].id, ship.equip_info_list[0].skin_id),
+                (0, 12)
+            );
             found = true;
         }
     }
-    assert!(found);
+    assert!(found && in_bag);
+    assert_eq!(
+        state.read(Some(190001), |doc| doc
+            .equipment_skin_deltas
+            .get(&12)
+            .copied()),
+        Some(None)
+    );
     drop(state);
     fs::remove_dir_all(dir).unwrap();
 }

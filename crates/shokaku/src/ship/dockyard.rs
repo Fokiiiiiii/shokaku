@@ -334,7 +334,9 @@ pub fn ship_query(ctx: &Ctx<'_>, commander: Commander, request: Cs12029) -> Opti
             .filter_map(|ship| {
                 let bytes = crate::login::roster::Roster::new(snapshot, ctx.grant, doc)
                     .ship_bytes(ship.id)?;
-                normalized_ship(bytes.as_slice())
+                let mut raw = crate::wire::WireMessage::parse(&bytes)?;
+                super::equipment_build_quick::project_ship(&mut raw, &ship.equipment)?;
+                normalized_ship(&raw.encode())
             })
             .collect()
     })?;
@@ -366,29 +368,12 @@ fn equip_skin_inner(
         return None;
     }
     let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, doc);
-    let mut ship = raw_ship(&roster, request.ship_id)?;
-    let saved_slot = doc
-        .ship_equipment_build
-        .as_ref()
-        .and_then(|state| state.ships.get(&request.ship_id))
-        .and_then(|slots| slots.get(&request.pos))
-        .copied();
-    let mut raw_slot = ship
-        .fields
-        .iter()
-        .enumerate()
-        .filter(|(_, field)| field.tag == 5)
-        .nth((request.pos - 1) as usize)
-        .and_then(|(index, field)| {
-            Some((
-                index,
-                crate::wire::WireMessage::parse(field.value.as_bytes()?)?,
-            ))
-        });
-    let old_skin = match saved_slot {
-        Some(slot) => slot.skin_id,
-        None => ship_varint(&raw_slot.as_ref()?.1, 2).unwrap_or_default(),
-    };
+    let ship = raw_ship(&roster, request.ship_id)?;
+    let mut slot = super::equipment_build_quick::effective_slots(&roster, doc, request.ship_id)?
+        .get(&request.pos)
+        .copied()
+        .unwrap_or_default();
+    let old_skin = slot.skin_id;
     if request.equip_skin_id == 0 && old_skin == 0 {
         return None;
     }
@@ -407,19 +392,13 @@ fn equip_skin_inner(
     if old_skin != 0 {
         adjust_equip_skin(doc, old_skin, 1)?;
     }
-    if let Some(slot) = doc
-        .ship_equipment_build
-        .as_mut()
-        .and_then(|state| state.ships.get_mut(&request.ship_id))
-        .and_then(|slots| slots.get_mut(&request.pos))
-    {
-        slot.skin_id = request.equip_skin_id;
-    } else {
-        let (index, slot) = raw_slot.as_mut()?;
-        slot.set_varint(2, u64::from(request.equip_skin_id));
-        ship.fields[*index].value = crate::wire::WireValue::LengthDelimited(slot.encode());
-        doc.ship_advancement.insert(request.ship_id, ship.encode());
-    }
+    slot.skin_id = request.equip_skin_id;
+    doc.ship_equipment_build
+        .get_or_insert_with(Default::default)
+        .ships
+        .entry(request.ship_id)
+        .or_default()
+        .insert(request.pos, slot);
     Some(())
 }
 
@@ -496,7 +475,11 @@ fn max_level_inner(
     }
     ship.set_varint(3, u64::from(level));
     ship.set_varint(4, u64::from(exp));
-    doc.ship_advancement.insert(request.ship_id, ship.encode());
+    if let Some(saved) = doc.meta_ship_updates.get_mut(&request.ship_id) {
+        *saved = ship.encode();
+    } else {
+        doc.ship_advancement.insert(request.ship_id, ship.encode());
+    }
     Some(())
 }
 

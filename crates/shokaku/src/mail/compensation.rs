@@ -137,6 +137,17 @@ fn claim(
     })
 }
 
+pub(crate) fn login_notification(
+    state: &CompensationState,
+    now: u32,
+) -> Option<crate::proto::Sc30101> {
+    let (number, max_timestamp) = counts(state, now)?;
+    Some(crate::proto::Sc30101 {
+        number,
+        max_timestamp,
+    })
+}
+
 fn counts(state: &CompensationState, now: u32) -> Option<(u32, u32)> {
     let mut number = 0u32;
     let mut max_timestamp = 0u32;

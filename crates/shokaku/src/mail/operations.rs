@@ -91,17 +91,26 @@ fn drop_infos(drops: &[Drop]) -> Option<Vec<Dropinfo>> {
         .collect()
 }
 
+#[derive(Clone, Copy)]
+struct ResourceCaps {
+    regular: [u64; 2],
+    storage: [u64; 2],
+}
+
 fn split_resources(
     base: &Inventory,
     ledger: &Ledger,
     drops: Vec<Drop>,
-    caps: [u64; 2],
+    caps: ResourceCaps,
 ) -> Vec<Drop> {
     let effective = base.effective(ledger);
-    let mut room = [
-        caps[0].saturating_sub(effective.balance(DropKind::Resource, 1)),
-        caps[1].saturating_sub(effective.balance(DropKind::Resource, 2)),
-    ];
+    let mut room = caps.regular;
+    let mut storage = caps.storage;
+    for i in 0..2 {
+        room[i] = room[i].saturating_sub(effective.balance(DropKind::Resource, i as u32 + 1));
+        storage[i] =
+            storage[i].saturating_sub(effective.balance(DropKind::Resource, i as u32 + 16));
+    }
     let mut result = Vec::new();
     for mut drop in drops {
         if drop.kind == DropKind::Resource && (1..=2).contains(&drop.id) {
@@ -117,6 +126,11 @@ fn split_resources(
             drop.count -= regular;
             drop.id += 15;
         }
+        if drop.kind == DropKind::Resource && (16..=17).contains(&drop.id) {
+            let remaining = &mut storage[(drop.id - 16) as usize];
+            drop.count = drop.count.min(*remaining);
+            *remaining -= drop.count;
+        }
         if drop.count > 0 {
             result.push(drop);
         }
@@ -127,7 +141,7 @@ fn split_resources(
 fn apply(
     mailbox: &mut Mailbox,
     req: &Cs30006,
-    inventory: Option<(&Inventory, &mut Ledger, [u64; 2])>,
+    inventory: Option<(&Inventory, &mut Ledger, ResourceCaps)>,
 ) -> Option<Sc30007> {
     if !valid_request(req) {
         return None;
@@ -236,16 +250,33 @@ pub fn deal(ctx: &Ctx<'_>, commander: Commander, req: Cs30006) -> Option<Sc30007
             .and_then(|entry| u64::try_from(entry.key_value).ok())
             .unwrap_or(u64::from(u32::MAX))
     };
-    let caps = [cap("max_gold"), cap("max_oil")];
     let result = state.write(Some(commander.0), |doc| {
         let mut mailbox = doc.mailbox.clone().unwrap_or_default();
         let mut ledger = doc.inventory.clone().unwrap_or_default();
-        let reply = apply(
-            &mut mailbox,
-            &req,
-            base.as_ref().map(|base| (base, &mut ledger, caps)),
-        )
-        .ok_or(())?;
+        let inventory = base.as_ref().map(|base| {
+            let storage_level = doc.mail_storage_level.or_else(|| {
+                let player = ctx.snapshot?.payload(11003)?;
+                Some(
+                    crate::proto::Sc11003::decode(player)
+                        .ok()?
+                        .mail_storeroom_lv,
+                )
+            });
+            let row = ctx
+                .gamedata
+                .and_then(|data| data.world_config("mail_storeroom", storage_level?));
+            let storage = ["gold_store", "oil_store"].map(|key| {
+                row.and_then(|row| row.get(key))
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(u64::from(u32::MAX))
+            });
+            let caps = ResourceCaps {
+                regular: [cap("max_gold"), cap("max_oil")],
+                storage,
+            };
+            (base, &mut ledger, caps)
+        });
+        let reply = apply(&mut mailbox, &req, inventory).ok_or(())?;
         doc.mailbox = Some(mailbox);
         if matches!(req.cmd, 5 | 7) {
             doc.inventory = Some(ledger);
@@ -289,6 +320,10 @@ mod tests {
         }
     }
 
+    fn caps(regular: [u64; 2], storage: [u64; 2]) -> ResourceCaps {
+        ResourceCaps { regular, storage }
+    }
+
     fn request(cmd: u32) -> Cs30006 {
         Cs30006 {
             cmd,
@@ -318,7 +353,7 @@ mod tests {
         let reply = apply(
             &mut mailbox,
             &request(5),
-            Some((&inventory, &mut ledger, [100; 2])),
+            Some((&inventory, &mut ledger, caps([100; 2], [100; 2]))),
         )
         .unwrap();
         assert_eq!(reply.mail_id_list, vec![42]);
@@ -339,7 +374,7 @@ mod tests {
         let reply = apply(
             &mut mailbox,
             &request(7),
-            Some((&inventory, &mut ledger, [100; 2])),
+            Some((&inventory, &mut ledger, caps([100; 2], [100; 2]))),
         )
         .unwrap();
         assert_eq!(reply.drop_list[0].number, 3);
@@ -361,7 +396,7 @@ mod tests {
     }
 
     #[test]
-    fn resource_attachments_fill_regular_balance_then_go_to_storage() {
+    fn resource_attachments_fill_regular_balance_then_stop_at_storage_limit() {
         for cmd in [5, 7] {
             let mut mailbox = mailbox();
             let mut mail = MailInfo::decode(mailbox.inbox[&42].as_slice()).unwrap();
@@ -374,11 +409,20 @@ mod tests {
                 .to_vec();
             mailbox.inbox.insert(42, mail.encode_to_vec());
             let inventory = Inventory::default();
-            let mut ledger = Ledger::default();
+            let mut ledger = inventory
+                .grant(
+                    &Ledger::default(),
+                    &[Drop {
+                        kind: DropKind::Resource,
+                        id: 16,
+                        count: 9,
+                    }],
+                )
+                .unwrap();
             let reply = apply(
                 &mut mailbox,
                 &request(cmd),
-                Some((&inventory, &mut ledger, [5, 10])),
+                Some((&inventory, &mut ledger, caps([5, 10], [10, 20]))),
             )
             .unwrap();
             assert_eq!(
@@ -387,11 +431,11 @@ mod tests {
                     .iter()
                     .map(|d| (d.id, d.number))
                     .collect::<Vec<_>>(),
-                [(1, 3), (1, 2), (16, 2)]
+                [(1, 3), (1, 2), (16, 1)]
             );
             let effective = inventory.effective(&ledger);
             assert_eq!(effective.balance(DropKind::Resource, 1), 5);
-            assert_eq!(effective.balance(DropKind::Resource, 16), 2);
+            assert_eq!(effective.balance(DropKind::Resource, 16), 10);
         }
     }
 
@@ -415,7 +459,7 @@ mod tests {
         let reply = apply(
             &mut mailbox,
             &request,
-            Some((&inventory, &mut ledger, [100; 2])),
+            Some((&inventory, &mut ledger, caps([100; 2], [100; 2]))),
         )
         .unwrap();
         assert!(reply.mail_id_list.is_empty());

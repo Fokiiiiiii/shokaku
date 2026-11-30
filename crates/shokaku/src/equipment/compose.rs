@@ -19,11 +19,7 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs14006) -> Option<Sc
     let snapshot = ctx.snapshot?;
     let capacity = snapshot.equipment_capacity()?;
     let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
-    let mut base = BTreeMap::<u32, u32>::new();
-    for item in Sc14001::decode(snapshot.payload(14001)?).ok()?.equip_list {
-        let count = base.entry(item.id).or_default();
-        *count = count.checked_add(item.count)?;
-    }
+    let bag = snapshot.payload(14001)?;
     let rows = &ctx.gamedata?.equipment_compositions;
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let row = rows.get(&request.id).ok_or(())?;
@@ -48,8 +44,20 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs14006) -> Option<Sc
             return Err(());
         }
         let mut state = doc.equipment.clone().unwrap_or_default();
-        let mut counts = base.clone();
-        counts.extend(state.counts.iter().map(|(&id, &count)| (id, count)));
+        let payload = crate::login::projection::equipment(bag, doc).ok_or(())?;
+        let mut counts = BTreeMap::<u32, u32>::new();
+        for item in Sc14001::decode(payload.as_slice())
+            .map_err(|_| ())?
+            .equip_list
+        {
+            let count = counts.entry(item.id).or_default();
+            *count = count.checked_add(item.count).ok_or(())?;
+        }
+        let increase = doc
+            .normal_shop
+            .as_ref()
+            .map_or(0, |shop| crate::shop::normal::capacity(shop, 11));
+        let capacity = capacity.saturating_add(increase);
         let total: u64 = counts.values().map(|&count| u64::from(count)).sum();
         if total + u64::from(request.num) > u64::from(capacity) {
             return Err(());
