@@ -94,7 +94,16 @@ pub fn route(
                         || grant_ship.is_some_and(|s| s.propose == 1)
                         || roster_ship.is_some_and(|s| s.proposed)
                 }
-                2 => collection.transform_list.contains(&skin.ship_group),
+                2 => {
+                    collection.transform_list.contains(&skin.ship_group)
+                        || roster.owned_ids().iter().any(|&id| {
+                            roster.effective_ship(id).is_some_and(|ship| {
+                                data.ship_template(ship.template_id)
+                                    .is_some_and(|template| template.group_type == skin.ship_group)
+                                    && crate::ship::skin::remoulded(data, skin.ship_group, &ship)
+                            })
+                        })
+                }
                 _ => owned,
             };
             if !available {

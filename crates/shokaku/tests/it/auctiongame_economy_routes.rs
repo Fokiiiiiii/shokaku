@@ -31,7 +31,7 @@ fn auctiongame_economy_preorder_open_warning_and_daily_relief() {
     let state =
         PlayerState::load(&state_path, Region::Jp, profile, snapshot.owned_ship_ids()).unwrap();
     let commander = Commander(profile.commander_id);
-    let now = 3_000_000;
+    let now = 2_980_000;
     let clock = FixedClock(now);
     let ctx = Ctx {
         grant: None,
@@ -107,18 +107,55 @@ fn auctiongame_economy_preorder_open_warning_and_daily_relief() {
             .result,
         1
     );
+    let midnight = ordered.timestamp - 9 * 3600;
+    let before_midnight = FixedClock(midnight - 1);
+    let before_midnight_ctx = Ctx {
+        clock: &before_midnight,
+        ..ctx
+    };
+    let at_midnight = FixedClock(midnight);
+    let at_midnight_ctx = Ctx {
+        clock: &at_midnight,
+        ..ctx
+    };
     assert!(matches!(
         state.write(Some(commander.0), |document| {
             let economy = document.auction_game_economy.as_mut().unwrap();
             economy.currency = 0;
             economy.relief_count = auctiongame_economy::RELIEF_DAILY_COUNT;
-            economy.relief_day = now / 86_400;
+            economy.relief_day = midnight / 86_400;
             Ok::<(), ()>(())
         }),
         Some(Ok(()))
     ));
     assert_eq!(
-        auctiongame_economy::get_relief(&next_ctx, commander, Cs23426 { arg: 1 })
+        shokaku::minigame::auctiongame_status::init(
+            &before_midnight_ctx,
+            commander,
+            Cs23430 { arg: 1 }
+        )
+        .unwrap()
+        .get_relief_num,
+        3
+    );
+    assert_eq!(
+        auctiongame_economy::get_relief(&before_midnight_ctx, commander, Cs23426 { arg: 1 })
+            .unwrap()
+            .result,
+        1
+    );
+    assert_eq!(
+        shokaku::minigame::auctiongame_status::init(
+            &at_midnight_ctx,
+            commander,
+            Cs23430 { arg: 1 }
+        )
+        .unwrap()
+        .get_relief_num,
+        0
+    );
+    assert_eq!(
+        auctiongame_economy::get_relief(&at_midnight_ctx, commander, Cs23426 { arg: 1 })
             .unwrap()
             .result,
         0

@@ -14,8 +14,19 @@ fn limit_challenge_keeps_best_time_and_awards_frame_once() {
         return;
     };
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
+    let ship_id = *snapshot.owned_ship_ids().iter().next().unwrap();
     let (server, state_path, _, _) = common::start(&path, &snapshot);
     drop(server);
+    let mut doc: serde_json::Value =
+        serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
+    doc["fleet_groups"] = serde_json::json!([FleetGroupinfo {
+        id: 102,
+        name: String::new(),
+        ship_list: vec![ship_id],
+        commanders: Vec::new(),
+    }
+    .encode_to_vec()]);
+    fs::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
     let tables = common::gamedata_dir();
     let months: std::collections::BTreeMap<_, _> = (1..=12)
         .map(|id| (id, serde_json::json!({"stage": [10001]})))
@@ -33,18 +44,29 @@ fn limit_challenge_keeps_best_time_and_awards_frame_once() {
     let (server, _, mut auth) = common::launch(&path, &state_path, Some(&tables));
     common::login(&mut auth);
     for (score, total_time) in [(4, 110), (3, 90), (4, 120), (1, 10)] {
-        let a: Sc40004 = request(
+        let begin: Sc40002 = request(
             &mut auth,
-            40003,
-            Cs40003 {
+            40001,
+            Cs40001 {
                 system: 14,
                 data: 5103,
-                score: Some(score),
-                total_time,
+                ship_id_list: vec![ship_id],
                 ..Default::default()
             },
         );
+        assert_eq!(begin.result, 0);
+        assert!(begin.key.is_some());
+        let finish = Cs40003 {
+            system: 14,
+            data: 5103,
+            score: Some(score),
+            total_time,
+            ..Default::default()
+        };
+        let a: Sc40004 = request(&mut auth, 40003, finish.clone());
         assert_eq!(a.result, 0);
+        let replay: Sc40004 = request(&mut auth, 40003, finish);
+        assert_ne!(replay.result, 0);
     }
     let a: Sc24023 = request(
         &mut auth,

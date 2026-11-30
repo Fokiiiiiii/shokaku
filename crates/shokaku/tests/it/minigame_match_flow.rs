@@ -31,19 +31,145 @@ fn start() -> Option<(PathBuf, PathBuf, crate::support::Server, TcpStream)> {
 }
 
 #[test]
-fn playroom_pushes_preparing_and_loading_and_restores_play_flag() {
-    let Some((path, state, server, mut auth)) = start() else {
+fn boss_rush_trace_checks_fleet_and_starts_configured_stage() {
+    use shokaku::inventory::ledger::{DropKind, Inventory, Ledger};
+    let Some(path) = common::rewrite_fixture_custom(30, 0, false, |profile| {
+        profile
+            .resource_list
+            .retain(|resource| resource.r#type != 2);
+        profile.resource_list.push(Resource {
+            r#type: 2,
+            num: 100,
+        });
+    }) else {
         return;
     };
+    let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
+    let (server, state_path, _, _) = common::start(&path, &snapshot);
+    drop(server);
+    let group = 12001;
+    let ship_id = 1_200_000 + group;
+    let (dir, grant) = common::grant_fixture(&[group]);
+    std::fs::write(dir.join("ship_data_template.json"), r#"{"24001":{"group_type":12001,"star":1,"strengthen_id":1,"energy":150,"oil_at_start":2,"oil_at_end":5}}"#).unwrap();
+    std::fs::write(dir.join("activity_template.json"), r#"{"51402":{"type":93,"config_data":[7001],"time":["timer",[[2020,1,1],[0,0,0]],[[2090,1,1],[0,0,0]]]}}"#).unwrap();
+    std::fs::write(
+        dir.join("activity_series_enemy.json"),
+        r#"{"7001":{"type":1,"oil":3,"expedition_id":[2079101],"use_oil_limit":[0,0]}}"#,
+    )
+    .unwrap();
+    let mut state: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    state["activity_permanent"] = serde_json::json!({"fleets": {
+        "51402": Activityinfo {
+            id: 51402,
+            group_list: vec![Groupinfo { id: 70010, ship_list: vec![ship_id], commanders: Vec::new() }],
+            ..Default::default()
+        }.encode_to_vec()
+    }});
+    std::fs::write(&state_path, state.to_string()).unwrap();
+    let (server, _, mut auth) =
+        common::launch_with_grant(&path, &state_path, Some(&dir), Some(&grant));
+    common::login(&mut auth);
+    let stage = Cs40001 {
+        system: 12,
+        data: 2079101,
+        ship_id_list: vec![ship_id],
+        ..Default::default()
+    };
+    send(&mut auth, 40001, stage.clone());
+    assert_ne!(receive::<Sc40002>(&mut auth, 40002, 88).result, 0);
+    for (fleet, expected) in [(70011, 1), (70010, 0)] {
+        send(
+            &mut auth,
+            11202,
+            Cs11202 {
+                activity_id: 51402,
+                cmd: 1,
+                arg1: Some(7001),
+                arg2: Some(1),
+                arg_list: vec![fleet],
+                ..Default::default()
+            },
+        );
+        assert_eq!(receive::<Sc11203>(&mut auth, 11203, 88).result, expected);
+    }
+    send(
+        &mut auth,
+        40001,
+        Cs40001 {
+            data: 2079102,
+            ..stage.clone()
+        },
+    );
+    assert_ne!(receive::<Sc40002>(&mut auth, 40002, 88).result, 0);
+    send(&mut auth, 40001, stage.clone());
+    let started = receive::<Sc40002>(&mut auth, 40002, 88);
+    assert_eq!(started.result, 0);
+    assert!(started.key.is_some());
+    send(&mut auth, 40001, stage);
+    assert_eq!(receive::<Sc40002>(&mut auth, 40002, 88).key, started.key);
+    let result = Cs40003 {
+        system: 12,
+        data: 2079101,
+        score: Some(4),
+        ..Default::default()
+    };
+    send(&mut auth, 40003, result.clone());
+    assert_eq!(receive::<Sc40004>(&mut auth, 40004, 88).result, 0);
+    send(&mut auth, 40003, result);
+    assert_ne!(receive::<Sc40004>(&mut auth, 40004, 88).result, 0);
+    drop((server, auth));
+    let state: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    let ledger: Ledger = serde_json::from_value(state["inventory"].clone()).unwrap();
+    let inventory = Inventory::from_login(
+        snapshot.payload(11003).unwrap(),
+        snapshot.payload(15001).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        inventory.effective(&ledger).balance(DropKind::Resource, 2),
+        90
+    );
+    std::fs::remove_file(state_path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn playroom_pushes_preparing_and_loading_and_restores_play_flag() {
+    let Some(path) = common::rewrite_fixture(30, 0, false) else {
+        return;
+    };
+    let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
+    let (server, state, _, mut auth) = common::start(&path, &snapshot);
+    common::login(&mut auth);
     send(
         &mut auth,
         23005,
         Cs23005 {
-            r#type: 2,
+            r#type: 3,
             game_type: 101,
         },
     );
-    assert_eq!(receive::<Sc23006>(&mut auth, 23006, 88).result, 0);
+    let created = receive::<Sc23006>(&mut auth, 23006, 88);
+    assert_eq!(created.result, 0);
+    assert_eq!(created.room.unwrap().r#type, 3);
+    send(
+        &mut auth,
+        23023,
+        Cs23023 {
+            r#type: 1,
+            content: "hello".into(),
+        },
+    );
+    assert_eq!(receive::<Sc23024>(&mut auth, 23024, 88).result, 0);
+    let chat = receive::<Sc50116>(&mut auth, 50116, 0);
+    assert_eq!(
+        (chat.player.id, chat.r#type, chat.content.as_str()),
+        (190001, 1, "hello")
+    );
+    assert!(!chat.player.name.is_empty());
     send(&mut auth, 23017, Cs23017 { arg: 1 });
     assert_eq!(receive::<Sc23018>(&mut auth, 23018, 88).result, 0);
     let ready = receive::<Sc23095>(&mut auth, 23095, 0);
@@ -63,15 +189,11 @@ fn playroom_pushes_preparing_and_loading_and_restores_play_flag() {
     let (server, _, mut auth) = common::launch(&path, &state, None);
     common::login(&mut auth);
     send(&mut auth, 23003, Cs23003 { arg: 1 });
-    assert_eq!(
-        receive::<Sc23004>(&mut auth, 23004, 88)
-            .room
-            .unwrap()
-            .play_flag,
-        1
-    );
+    let room = receive::<Sc23004>(&mut auth, 23004, 88).room.unwrap();
+    assert_eq!((room.r#type, room.play_flag), (3, 1));
     drop((server, auth));
     std::fs::remove_file(state).unwrap();
+    std::fs::remove_file(path).unwrap();
 }
 
 #[test]
@@ -103,16 +225,20 @@ fn auction_load_starts_rounds_and_final_bid_settles() {
     let Some((path, state, server, mut auth)) = start() else {
         return;
     };
-    send(&mut auth, 23418, Cs23418 { r#type: 1 });
+    send(&mut auth, 23418, Cs23418 { r#type: 105 });
     assert_ne!(receive::<Sc23419>(&mut auth, 23419, 88).result, 0);
     send(&mut auth, 23426, Cs23426 { arg: 1 });
     assert_eq!(receive::<Sc23427>(&mut auth, 23427, 88).result, 0);
-    send(&mut auth, 23418, Cs23418 { r#type: 1 });
+    send(&mut auth, 23418, Cs23418 { r#type: 105 });
     assert_eq!(receive::<Sc23419>(&mut auth, 23419, 88).result, 0);
     assert_eq!(
         receive::<Sc23400>(&mut auth, 23400, 0).player_list[0].user_id,
         190001
     );
+    send(&mut auth, 23418, Cs23418 { r#type: 105 });
+    assert_ne!(receive::<Sc23419>(&mut auth, 23419, 88).result, 0);
+    send(&mut auth, 23428, Cs23428 { arg: 1 });
+    assert_eq!(receive::<Sc23429>(&mut auth, 23429, 88).state, 2);
     send(&mut auth, 23430, Cs23430 { arg: 1 });
     assert_eq!(receive::<Sc23431>(&mut auth, 23431, 88).gold, 499_900);
     send(&mut auth, 23027, Cs23027 { progress: 100 });
@@ -181,17 +307,18 @@ fn auction_load_starts_rounds_and_final_bid_settles() {
     send(&mut auth, 23405, Cs23405 { price: 500 });
     assert_ne!(receive::<Sc23406>(&mut auth, 23406, 88).result, 0);
     drop((server, auth));
-
     let (server, _, mut auth) = common::launch(&path, &state, None);
     common::login(&mut auth);
     send(&mut auth, 23430, Cs23430 { arg: 1 });
     let stats = receive::<Sc23431>(&mut auth, 23431, 88);
+    send(&mut auth, 23428, Cs23428 { arg: 1 });
+    assert_eq!(receive::<Sc23429>(&mut auth, 23429, 88).state, 3);
     assert_eq!(stats.gold, 709_537);
     assert_eq!((stats.game_num, stats.buy_num), (1, 1));
     assert_eq!((stats.max_profit, stats.acc_profit), (209_637, 209_637));
     assert_eq!((stats.acc_buy_price, stats.acc_item_price), (500, 210_137));
     assert_eq!(stats.item_list, [8, 106, 108, 109]);
-    send(&mut auth, 23418, Cs23418 { r#type: 3 });
+    send(&mut auth, 23418, Cs23418 { r#type: 105 });
     assert_eq!(receive::<Sc23419>(&mut auth, 23419, 88).result, 0);
     receive::<Sc23400>(&mut auth, 23400, 0);
     send(&mut auth, 23027, Cs23027 { progress: 100 });
