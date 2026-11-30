@@ -181,7 +181,7 @@ fn package_configuration(bytes: &[u8], now: u32) -> Option<Sc10701> {
     })
 }
 
-#[derive(Clone, PartialEq, Message)]
+#[derive(Clone, PartialEq, Message, serde::Serialize)]
 pub struct TrackInfo {
     #[prost(uint32, required, tag = "1")]
     pub track_typ: u32,
@@ -193,7 +193,7 @@ pub struct TrackInfo {
     pub str_args: Vec<String>,
 }
 
-#[derive(Clone, PartialEq, Message)]
+#[derive(Clone, PartialEq, Message, serde::Serialize)]
 pub struct Cs10991 {
     #[prost(message, repeated, tag = "1")]
     pub infos: Vec<TrackInfo>,
@@ -215,9 +215,13 @@ impl Packet for Tracking {
     type Response = Empty;
 }
 
-pub fn tracking(_ctx: &Ctx<'_>, _commander: Commander, _req: Option<Cs10991>) {}
+pub fn tracking(ctx: &Ctx<'_>, commander: Commander, req: Option<Cs10991>) {
+    if let Some(req) = req {
+        record(ctx, commander, Tracking::REQUEST, &req);
+    }
+}
 
-#[derive(Clone, PartialEq, Message)]
+#[derive(Clone, PartialEq, Message, serde::Serialize)]
 pub struct Cs10992 {
     #[prost(uint32, required, tag = "1")]
     pub track_type: u32,
@@ -244,9 +248,13 @@ impl Packet for NewTracking {
     type Response = Empty;
 }
 
-pub fn new_tracking(_ctx: &Ctx<'_>, _commander: Commander, _req: Option<Cs10992>) {}
+pub fn new_tracking(ctx: &Ctx<'_>, commander: Commander, req: Option<Cs10992>) {
+    if let Some(req) = req {
+        record(ctx, commander, NewTracking::REQUEST, &req);
+    }
+}
 
-#[derive(Clone, PartialEq, Message)]
+#[derive(Clone, PartialEq, Message, serde::Serialize)]
 pub struct Cs10993 {
     #[prost(uint32, required, tag = "1")]
     pub action_system: u32,
@@ -271,7 +279,55 @@ impl Packet for Track {
     type Response = Empty;
 }
 
-pub fn track(_ctx: &Ctx<'_>, _commander: Commander, _req: Option<Cs10993>) {}
+pub fn track(ctx: &Ctx<'_>, commander: Commander, req: Option<Cs10993>) {
+    if let Some(req) = req {
+        record(ctx, commander, Track::REQUEST, &req);
+    }
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+pub struct TrackingEvent {
+    pub packet: u16,
+    pub received_at: u32,
+    pub data: serde_json::Value,
+}
+
+pub(crate) fn record(
+    ctx: &Ctx<'_>,
+    commander: Commander,
+    packet: u16,
+    data: &impl serde::Serialize,
+) -> bool {
+    let Some(state) = ctx.player_state else {
+        return false;
+    };
+    let Ok(data) = serde_json::to_value(data) else {
+        return false;
+    };
+    if data.to_string().len() > 4096 {
+        return false;
+    }
+    let result = state.write(Some(commander.0), |doc| {
+        let events = &mut doc.tracking_events;
+        if events.len() >= 32 {
+            events.drain(..events.len() - 31);
+        }
+        events.push(TrackingEvent {
+            packet,
+            received_at: ctx.clock.unix_seconds(),
+            data,
+        });
+        Ok::<_, ()>(())
+    });
+    match result {
+        Some(Ok(())) => true,
+        Some(Err(crate::player::store::StoreError::Persist(error))) => {
+            eprintln!("could not save tracking packet {packet}: {error}");
+            false
+        }
+        _ => false,
+    }
+}
 
 #[cfg(test)]
 mod tests {

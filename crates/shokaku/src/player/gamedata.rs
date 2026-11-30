@@ -1336,6 +1336,16 @@ impl GameData {
             .filter(|&exp| exp > 0)
     }
 
+    pub(crate) fn commission_slots(&self, level: u32) -> Option<u32> {
+        u32::try_from(
+            self.user_levels
+                .get(&level)?
+                .get("max_collection")?
+                .as_u64()?,
+        )
+        .ok()
+    }
+
     pub fn resource_limit(&self, level: u32, resource_type: u32) -> Option<u32> {
         let row = self.user_levels.get(&level)?;
         let field = match resource_type {

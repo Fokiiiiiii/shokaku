@@ -158,6 +158,8 @@ pub struct PlayerDocument {
     pub attire: Option<crate::player::attire_packets::AttireState>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cheater_marks: Vec<crate::player::cheater_mark::CheaterMark>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tracking_events: Vec<crate::network::tracking_packets::TrackingEvent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tutorial: Option<crate::player::tutorial::TutorialState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -250,6 +252,8 @@ pub struct PlayerDocument {
     pub commission_runs: BTreeMap<u32, crate::operations::commission_run::CommissionRun>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commission_daily: Option<crate::operations::commission_run::CommissionDaily>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commission_completion_count: Option<u32>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub commission_starts: BTreeMap<u32, crate::player::commission_started::StartedCommission>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -666,6 +670,7 @@ impl Default for PlayerDocument {
             local_registration: None,
             attire: None,
             cheater_marks: Vec::new(),
+            tracking_events: Vec::new(),
             tutorial: None,
             main_tutorial: None,
             main_profile: None,
@@ -736,6 +741,7 @@ impl Default for PlayerDocument {
             commission_cancellations: BTreeSet::new(),
             commission_runs: BTreeMap::new(),
             commission_daily: None,
+            commission_completion_count: None,
             commission_starts: BTreeMap::new(),
             commission_finished: BTreeSet::new(),
             commission_offers: BTreeMap::new(),

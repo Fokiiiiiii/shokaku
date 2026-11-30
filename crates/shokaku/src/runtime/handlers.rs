@@ -288,6 +288,7 @@ impl Handlers {
                 };
                 let now = shokaku::network::router::Clock::unix_seconds(ctx.clock);
                 shokaku::shop::charge::deliver_month_rewards(ctx, id);
+                let _ = shokaku::operations::commission_run::refresh_for_login(ctx, id);
                 state
                     .read(Some(id), |doc| {
                         shokaku::login::projection::project_with_data(

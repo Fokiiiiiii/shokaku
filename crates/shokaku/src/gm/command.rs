@@ -768,13 +768,22 @@ fn set_level(
     doc: &mut PlayerDocument,
     level: u32,
 ) -> Result<Reply<Sc11101>, &'static str> {
-    if game_data(ctx)?.resource_limit(level, 1).is_none() {
+    let data = game_data(ctx)?;
+    if data.resource_limit(level, 1).is_none() {
         return Err(invalid(ctx));
     }
     let snapshot = ctx.snapshot.ok_or_else(|| unavailable(ctx))?;
+    let old_slots = snapshot
+        .payload(13002)
+        .and_then(|payload| crate::operations::commission_run::projected_events(payload, doc))
+        .and_then(|bytes| crate::proto::Sc13002::decode(bytes.as_slice()).ok())
+        .map(|state| state.max_team);
     doc.gm
         .get_or_insert_with(GmProgress::default)
         .commander_level = Some(level);
+    let now = ctx.clock.unix_seconds();
+    let commission_update = crate::operations::commission_run::refresh(snapshot, data, doc, now)
+        .filter(|state| Some(state.max_team) != old_slots);
     let bytes = projection::project_with_data(
         snapshot,
         commander.0,
@@ -785,7 +794,7 @@ fn set_level(
             payload: vec![8, 1],
         },
         doc,
-        ctx.clock.unix_seconds(),
+        now,
         ctx.grant,
         &crate::player::rename::RenameRules::from_gamedata(ctx.gamedata),
         ctx.gamedata,
@@ -794,7 +803,7 @@ fn set_level(
     let mut frames = bytes.as_slice();
     while let Ok(Some(frame)) = read_frame(&mut frames) {
         if frame.packet_id == 11003 {
-            return Ok(with_payload(
+            let reply = with_payload(
                 response(
                     0,
                     format!(
@@ -813,7 +822,12 @@ fn set_level(
                 ),
                 11003,
                 frame.payload,
-            ));
+            );
+            return Ok(if let Some(update) = commission_update {
+                reply.with_push(13002, &update)
+            } else {
+                reply
+            });
         }
     }
     Err(unavailable(ctx))

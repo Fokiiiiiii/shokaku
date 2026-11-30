@@ -76,6 +76,14 @@ pub fn initialize(path: &Path, document: &impl Serialize) -> io::Result<()> {
 }
 
 fn persist(path: &Path, permissions: Option<&fs::Permissions>, bytes: &[u8]) -> io::Result<()> {
+    retry_persist(|| persist_once(path, permissions, bytes))
+}
+
+fn persist_once(
+    path: &Path,
+    permissions: Option<&fs::Permissions>,
+    bytes: &[u8],
+) -> io::Result<()> {
     static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
     if bytes.len() > MAX_STATE_BYTES {
         return Err(io::Error::new(
@@ -138,10 +146,59 @@ fn persist(path: &Path, permissions: Option<&fs::Permissions>, bytes: &[u8]) -> 
     }))
 }
 
+fn retry_persist(mut attempt: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+    #[cfg(windows)]
+    for delay_ms in [10, 20, 40, 80, 160] {
+        match attempt() {
+            Err(error) if matches!(error.raw_os_error(), Some(5 | 32 | 33)) => {
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            }
+            result => return result,
+        }
+    }
+    attempt()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[cfg(windows)]
+    #[test]
+    fn replaces_state_when_a_temporary_windows_file_lock_clears() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir =
+            std::env::temp_dir().join(format!("shokaku-store-replace-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("state");
+        fs::write(&path, b"previous").unwrap();
+        let permissions = fs::metadata(&path).unwrap().permissions();
+        let mut locked = Some(
+            OpenOptions::new()
+                .read(true)
+                .share_mode(1)
+                .open(&path)
+                .unwrap(),
+        );
+
+        retry_persist(|| {
+            let result = persist_once(&path, Some(&permissions), b"updated");
+            if let Some(lock) = locked.take() {
+                assert!(result.is_err());
+                assert_eq!(fs::read(&path).unwrap(), b"previous");
+                drop(lock);
+            }
+            result
+        })
+        .unwrap();
+
+        assert_eq!(fs::read(&path).unwrap(), b"updated");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_file(&path).unwrap();
+        fs::remove_dir(&dir).unwrap();
+    }
 
     #[test]
     fn initial_state_is_published_only_after_a_complete_write() {

@@ -468,7 +468,8 @@ pub fn project_with_data(
                 || !doc.commission_starts.is_empty()
                 || !doc.commission_finished.is_empty()
                 || !doc.commission_offers.is_empty()
-                || !doc.commission_runs.is_empty())
+                || !doc.commission_runs.is_empty()
+                || doc.commission_daily.is_some())
         {
             payload = crate::operations::commission_run::projected_events(&payload, doc)?;
         }
@@ -837,6 +838,11 @@ pub fn project_with_data(
             )?;
         }
         if original.packet_id == 11003 {
+            if let Some(count) = doc.commission_completion_count {
+                let mut wire = WireMessage::parse(&payload)?;
+                wire.set_varint(16, u64::from(count));
+                payload = wire.encode();
+            }
             if let Some(level) = doc.gm.as_ref().and_then(|gm| gm.commander_level) {
                 payload = crate::gm::command::project_level(&payload, level)?;
             }
@@ -889,6 +895,9 @@ pub fn project_with_data(
             }
             if let Some(inv) = &inventory {
                 payload = inventory::project_resources(&payload, inv)?;
+            }
+            if let Some(state) = &doc.gm_event {
+                payload = crate::gm::event::project_shop_currency(&payload, state, now)?;
             }
             if let Some(battle) = &doc.battle_packets {
                 payload = battle.cooperative_progress.project(&payload, data)?;
