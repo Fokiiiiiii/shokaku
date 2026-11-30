@@ -3,13 +3,14 @@ use crate::common;
 use prost::Message;
 use shokaku::{
     login::{Region, snapshot::Snapshot},
-    proto::{Cs25002, Cs25004, Cs25034, Sc25003, Sc25005, Sc25035},
+    proto::{Cs25002, Cs25004, Cs25034, Cs25037, Sc25003, Sc25005, Sc25035, Sc25038},
     protocol::read_frame,
 };
 
 #[test]
 fn build_claim_and_sync_over_tcp() {
-    let Some(snapshot) = common::rewrite_fixture_custom(10, 2, false, |p| p.commander_bag_max = 50)
+    let Some(snapshot) =
+        common::rewrite_fixture_custom(10, 2, false, |p| p.commander_bag_max = 250)
     else {
         return;
     };
@@ -39,14 +40,32 @@ fn build_claim_and_sync_over_tcp() {
     )
     .unwrap();
     let state = root.join("state.json");
-    std::fs::write(&state, serde_json::json!({"region":"JP", "account_id":190001, "commander_id":profile.commander_id, "exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]}, "guild_membership":"not_joined", "meowfficer":{"boxes":[{"id":1,"pool_id":1,"begin_time":1,"finish_time":2,"selected_template":22021}]}}).to_string()).unwrap();
+    let commanders: serde_json::Map<String, serde_json::Value> = (1..=200)
+        .map(|id| {
+            (
+                id.to_string(),
+                serde_json::json!({ "template_id": 22021, "level": 1, "exp": 0,
+                    "is_locked": 0, "ability": [], "ability_origin": [], "ability_time": 0,
+                    "skill": [], "used_pt": 0, "name": "", "rename_time": 0,
+                    "home_clean_time": null, "home_play_time": null, "home_feed_time": null }),
+            )
+        })
+        .collect();
+    std::fs::write(&state, serde_json::json!({"region":"JP", "account_id":190001, "commander_id":profile.commander_id, "exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]}, "guild_membership":"not_joined", "inventory":{"deltas":[{"kind":"Item","id":20010,"amount":5}]}, "meowfficer":{"commanders":commanders,"boxes":[{"id":1,"pool_id":1,"begin_time":1,"finish_time":2,"selected_template":22021}]}}).to_string()).unwrap();
     let (server, _, mut client) = common::launch(&snapshot, &state, Some(&root));
     common::login(&mut client);
     common::send(&mut client, 25004, 3, &Cs25004 { boxid: 1 }.encode_to_vec());
     let frame = read_frame(&mut client).unwrap().unwrap();
     assert_eq!(frame.packet_id, 25005);
     let claim = Sc25005::decode(frame.payload.as_slice()).unwrap();
-    assert_eq!((claim.result, claim.commander.template_id), (0, 22021));
+    assert_eq!(
+        (
+            claim.result,
+            claim.commander.id,
+            claim.commander.template_id
+        ),
+        (0, 201, 22021)
+    );
     common::send(&mut client, 25002, 4, &Cs25002 { boxid: 1 }.encode_to_vec());
     let frame = read_frame(&mut client).unwrap().unwrap();
     assert_eq!(frame.packet_id, 25003);
@@ -58,13 +77,29 @@ fn build_claim_and_sync_over_tcp() {
     assert_eq!(built.r#box.finish_time - built.r#box.begin_time, 5940);
     common::send(
         &mut client,
+        25037,
+        6,
+        &Cs25037 {
+            item_cnt: 5,
+            finish_cnt: 1,
+            affect_cnt: 1,
+        }
+        .encode_to_vec(),
+    );
+    let frame = read_frame(&mut client).unwrap().unwrap();
+    assert_eq!(frame.packet_id, 25038);
+    assert_eq!(Sc25038::decode(frame.payload.as_slice()).unwrap().result, 0);
+    common::send(
+        &mut client,
         25034,
         5,
         &Cs25034 { r#type: 0 }.encode_to_vec(),
     );
     let frame = read_frame(&mut client).unwrap().unwrap();
     let boxes = Sc25035::decode(frame.payload.as_slice()).unwrap();
-    assert_eq!(boxes.box_list[0].finish_time, built.r#box.finish_time);
+    assert!(boxes.box_list[0].finish_time < built.r#box.finish_time);
+    assert!(built.r#box.finish_time - boxes.box_list[0].finish_time >= 5900);
+    assert!(boxes.box_list[0].finish_time >= built.r#box.begin_time);
     drop(server);
     std::fs::remove_file(snapshot).unwrap();
     std::fs::remove_dir_all(root).unwrap();

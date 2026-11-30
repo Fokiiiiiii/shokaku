@@ -481,6 +481,15 @@ pub struct CommanderAbilityGroup {
     pub ability_list: Vec<u32>,
 }
 
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct CommanderSkillTemplate {
+    pub id: u32,
+    #[serde(default)]
+    pub exp: u32,
+    #[serde(default)]
+    pub next_id: u32,
+}
+
 #[derive(Clone, Debug)]
 #[cfg_attr(test, derive(Default))]
 pub struct GameData {
@@ -494,6 +503,7 @@ pub struct GameData {
     commander_templates: BTreeMap<u32, CommanderDataRow>,
     commander_abilities: BTreeMap<u32, CommanderAbilityTemplate>,
     commander_ability_groups: BTreeMap<u32, CommanderAbilityGroup>,
+    commander_skills: BTreeMap<u32, CommanderSkillTemplate>,
     cartoons: Option<BTreeMap<u32, Value>>,
     pub(crate) gallery_config: BTreeMap<u32, Value>,
     pub(crate) music_collect_config: BTreeMap<u32, Value>,
@@ -848,6 +858,7 @@ impl GameData {
             commander_templates: source.commander_templates()?,
             commander_abilities: source.rows("commander_ability_template")?,
             commander_ability_groups: source.rows("commander_ability_group")?,
+            commander_skills: source.rows("commander_skill_template")?,
             cartoons,
             gallery_config: source.values("gallery_config")?,
             music_collect_config: source.values("music_collect_config")?,
@@ -1013,6 +1024,9 @@ impl GameData {
     }
     pub fn commander_ability_groups(&self) -> impl Iterator<Item = &CommanderAbilityGroup> {
         self.commander_ability_groups.values()
+    }
+    pub fn commander_skill(&self, id: u32) -> Option<&CommanderSkillTemplate> {
+        self.commander_skills.get(&id)
     }
     pub fn ship_group(&self, group_type: u32) -> Option<&ShipGroup> {
         self.groups

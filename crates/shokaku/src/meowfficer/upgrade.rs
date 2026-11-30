@@ -19,7 +19,6 @@ const EXP_SHARE: f64 = 7000.0;
 const RATE_SCALE: f64 = 10000.0;
 const SAME_GROUP_RATE: f64 = 1.2;
 const SAME_GROUP_SKILL_EXP: u32 = 1;
-const SKILL_LEVEL_EXP: [u32; 3] = [0, 1, 3];
 const ABILITIES: &[u32] = &[
     101, 111, 121, 131, 141, 151, 161, 201, 211, 221, 301, 311, 321, 401, 411, 501, 511, 601, 611,
     621, 631, 641, 651, 701, 711, 721, 731, 741, 751, 761, 771, 801, 811, 821, 831, 901, 911, 921,
@@ -81,18 +80,21 @@ pub(crate) fn add_exp(cat: &Meowfficer, rarity: u32, gained: u32) -> (u32, u32) 
     (level, exp)
 }
 
-fn add_skill_exp(cat: &mut Meowfficer, gained: u32) {
+fn add_skill_exp(
+    cat: &mut Meowfficer,
+    gained: u32,
+    mut template: impl FnMut(u32) -> Option<(u32, u32)>,
+) {
     let Some(skill) = cat.skill.first_mut() else {
         return;
     };
     let mut exp = skill.exp.saturating_add(gained);
-    while skill.id % 10 < 3 {
-        let need = SKILL_LEVEL_EXP[(skill.id % 10) as usize];
-        if need == 0 || exp < need {
+    while let Some((need, next_id)) = template(skill.id) {
+        if next_id == 0 || next_id == skill.id || exp < need {
             break;
         }
         exp -= need;
-        skill.id += 1;
+        skill.id = next_id;
     }
     skill.exp = exp;
 }
@@ -338,7 +340,7 @@ pub fn feed_route(ctx: &Ctx<'_>, commander: Commander, request: Cs25008) -> Opti
         let mut seen = BTreeSet::new();
         let mut exp_gain = 0.0f64;
         let mut skill_gain = 0u32;
-        let mut gold_cost = 0u64;
+        let mut gold_cost = 0.0f64;
         for id in &request.materialid {
             if *id == request.targetid || !seen.insert(*id) || feeds_forbidden(&state, fleets, *id)
             {
@@ -360,13 +362,10 @@ pub fn feed_route(ctx: &Ctx<'_>, commander: Commander, request: Cs25008) -> Opti
                 skill_gain = skill_gain.saturating_add(SAME_GROUP_SKILL_EXP);
             }
             let unit = f64::from(template_cost(template.rarity));
-            gold_cost = gold_cost.saturating_add(
-                (unit
-                    + unit
-                        * f64::from(material.level.saturating_sub(1))
-                        * (0.85 + 0.15 * f64::from(material.level)))
-                .floor() as u64,
-            );
+            gold_cost += unit
+                + unit
+                    * f64::from(material.level.saturating_sub(1))
+                    * (0.85 + 0.15 * f64::from(material.level));
         }
         let ledger = doc.inventory.clone().unwrap_or_default();
         let ledger = inventory
@@ -375,7 +374,7 @@ pub fn feed_route(ctx: &Ctx<'_>, commander: Commander, request: Cs25008) -> Opti
                 &[Cost {
                     kind: DropKind::Resource,
                     id: 1,
-                    count: gold_cost,
+                    count: gold_cost.floor() as u64,
                 }],
             )
             .map_err(|_| ())?;
@@ -384,7 +383,9 @@ pub fn feed_route(ctx: &Ctx<'_>, commander: Commander, request: Cs25008) -> Opti
         let target = state.commanders.get_mut(&request.targetid).ok_or(())?;
         target.level = level;
         target.exp = exp;
-        add_skill_exp(target, skill_gain);
+        add_skill_exp(target, skill_gain, |id| {
+            data.commander_skill(id).map(|row| (row.exp, row.next_id))
+        });
         for &id in &request.materialid {
             consume_material(&mut state, id);
         }
@@ -510,7 +511,11 @@ mod tests {
             }],
             ..Default::default()
         };
-        add_skill_exp(&mut cat, 1);
+        add_skill_exp(&mut cat, 1, |id| match id {
+            10011 => Some((1, 10012)),
+            10012 => Some((3, 10013)),
+            _ => None,
+        });
         assert_eq!((cat.skill[0].id, cat.skill[0].exp), (10012, 0));
     }
 

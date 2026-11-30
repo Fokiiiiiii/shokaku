@@ -215,6 +215,7 @@ pub fn add_ship(
                 .unix_seconds()
                 .saturating_add(TRAINING_INTERVAL_SECONDS);
         }
+        super::pop::seed_ticks(doc, &dorm, ctx.clock.unix_seconds().max(1));
         save_snapshot(doc, &dorm);
         Ok::<u32, ()>(RESULT_OK)
     });

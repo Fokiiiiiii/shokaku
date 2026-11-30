@@ -42,6 +42,11 @@ fn feed_and_fetch_talents_update_and_reuse_commander_state() {
         r#"{"10":{"id":10,"ability_list":[101,102,103]},"11":{"id":11,"ability_list":[111,112,113]},"12":{"id":12,"ability_list":[121,122,123]},"13":{"id":13,"ability_list":[131,132,133]},"14":{"id":14,"ability_list":[141,142,143]}}"#,
     )
     .unwrap();
+    std::fs::write(
+        config_dir.join("commander_skill_template.json"),
+        r#"{"10011":{"id":10011,"exp":1,"next_id":10012},"10012":{"id":10012,"exp":3,"next_id":10013},"10013":{"id":10013,"exp":0,"next_id":0}}"#,
+    )
+    .unwrap();
     for name in [
         "gameset.json",
         "ship_data_statistics.json",
@@ -62,7 +67,10 @@ fn feed_and_fetch_talents_update_and_reuse_commander_state() {
                 "7001": { "template_id":10011,"level":5,"exp":0,"is_locked":0,
                     "ability":[101],"ability_origin":[101],"ability_time":0,"skill":[{"id":10011,"level":0,"exp":0}],
                     "used_pt":0,"name":"","rename_time":0,"home_clean_time":null,"home_play_time":null,"home_feed_time":null },
-                "7002": { "template_id":11011,"level":1,"exp":0,"is_locked":0,
+                "7002": { "template_id":10011,"level":2,"exp":0,"is_locked":0,
+                    "ability":[111],"ability_origin":[111],"ability_time":0,"skill":[{"id":10011,"level":0,"exp":0}],
+                    "used_pt":0,"name":"","rename_time":0,"home_clean_time":null,"home_play_time":null,"home_feed_time":null },
+                "7004": { "template_id":11011,"level":2,"exp":0,"is_locked":0,
                     "ability":[111],"ability_origin":[111],"ability_time":0,"skill":[{"id":11011,"level":0,"exp":0}],
                     "used_pt":0,"name":"","rename_time":0,"home_clean_time":null,"home_play_time":null,"home_feed_time":null },
                 "7003": { "template_id":20001,"level":5,"exp":0,"is_locked":0,
@@ -76,13 +84,18 @@ fn feed_and_fetch_talents_update_and_reuse_commander_state() {
     let (server, _unauthenticated, mut client) =
         common::launch(&snapshot_path, &state_path, Some(&config_dir));
     common::login(&mut client);
+    let gold_before: i64 =
+        serde_json::from_slice::<serde_json::Value>(&std::fs::read(&state_path).unwrap()).unwrap()
+            ["inventory"]["deltas"][0]["amount"]
+            .as_i64()
+            .unwrap();
     common::send(
         &mut client,
         25008,
         21,
         &Cs25008 {
             targetid: 7001,
-            materialid: vec![7002],
+            materialid: vec![7002, 7004],
         }
         .encode_to_vec(),
     );
@@ -97,13 +110,18 @@ fn feed_and_fetch_talents_update_and_reuse_commander_state() {
 
     let state: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
-    let gold_before = state["inventory"]["deltas"][0]["amount"].as_i64().unwrap();
     assert!(state["meowfficer"]["commanders"]["7002"].is_null());
+    assert!(state["meowfficer"]["commanders"]["7004"].is_null());
     assert!(
         state["meowfficer"]["commanders"]["7001"]["exp"]
             .as_u64()
             .unwrap()
             > 0
+    );
+    assert_eq!(state["inventory"]["deltas"][0]["amount"], gold_before - 86);
+    assert_eq!(
+        state["meowfficer"]["commanders"]["7001"]["skill"][0]["id"],
+        10012
     );
 
     common::send(
@@ -169,7 +187,10 @@ fn feed_and_fetch_talents_update_and_reuse_commander_state() {
     assert_eq!(cat["ability"], serde_json::json!([102]));
     assert_eq!(cat["used_pt"], 1);
     assert_eq!(cat["talent_choices"], serde_json::json!([]));
-    assert_eq!(state["inventory"]["deltas"][0]["amount"], gold_before - 250);
+    assert_eq!(
+        state["inventory"]["deltas"][0]["amount"],
+        gold_before - 86 - 250
+    );
 
     common::send(
         &mut client,

@@ -82,6 +82,9 @@ pub fn remove_ship(
             };
             dorm.food -= consumed_food;
             dorm.ship_list.remove(index);
+            if let Some(progress) = &mut doc.backyard_pop {
+                progress.last_tick.remove(&request.ship_id);
+            }
             if consumed_food > 0
                 && let Some(data) = ctx.gamedata
             {

@@ -555,18 +555,45 @@ fn valid_text(value: &str, max_bytes: usize) -> bool {
     !value.trim().is_empty() && value.len() <= max_bytes && !value.chars().any(char::is_control)
 }
 
-fn player_info(ctx: &Ctx<'_>, id: u32) -> Option<PlayerInfo> {
+fn player_info(ctx: &Ctx<'_>, commander: Commander, id: u32) -> Option<PlayerInfo> {
     if id == 0 {
         return None;
     }
     let profile = Sc11003::decode(ctx.snapshot?.payload(11003)?).ok()?;
     if id == profile.id {
-        return Some(PlayerInfo {
+        let mut info = PlayerInfo {
             id: profile.id,
             name: profile.name,
             lv: profile.level,
             display: profile.display,
-        });
+        };
+        if let Some(store) = ctx.player_state {
+            store.read(Some(commander.0), |doc| {
+                if let Some(name) = doc.commander.as_ref().and_then(|state| state.name.as_ref()) {
+                    info.name.clone_from(name);
+                }
+                if let Some(level) = doc.gm.as_ref().and_then(|state| state.commander_level) {
+                    info.lv = level;
+                }
+                if let Some(skin) = doc
+                    .commander
+                    .as_ref()
+                    .and_then(|state| state.flagship_skin_id)
+                {
+                    info.display.get_or_insert_with(Default::default).skin = skin;
+                }
+                if let Some(attire) = &doc.attire {
+                    let display = info.display.get_or_insert_with(Default::default);
+                    if let Some(id) = attire.icon_frame {
+                        display.icon_frame = id;
+                    }
+                    if let Some(id) = attire.chat_frame {
+                        display.chat_frame = id;
+                    }
+                }
+            })?;
+        }
+        return Some(info);
     }
     let login = Sc50000::decode(ctx.snapshot?.payload(50000)?).ok()?;
     let friend = login
@@ -585,8 +612,8 @@ fn friend_info(friend: FriendInfo) -> PlayerInfo {
     }
 }
 
-pub fn theme_author(ctx: &Ctx<'_>, _commander: Commander, request: Cs50113) -> Option<Sc50114> {
-    let player = player_info(ctx, request.user_id);
+pub fn theme_author(ctx: &Ctx<'_>, commander: Commander, request: Cs50113) -> Option<Sc50114> {
+    let player = player_info(ctx, commander, request.user_id);
     Some(Sc50114 {
         result: if player.is_some() {
             RESULT_OK

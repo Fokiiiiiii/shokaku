@@ -13,19 +13,30 @@ fn island_tasks_routes_persist_and_reject_repeated_submission() {
         return;
     };
     let path = std::path::PathBuf::from(path);
-    let base = Snapshot::load(&path, Region::Jp, 190001).unwrap();
+    let snapshot_path = common::snapshot_with_activity(&path, 990031, true);
+    let base = Snapshot::load(&snapshot_path, Region::Jp, 190001).unwrap();
     let id = base.authenticated_profile(190001).unwrap().commander_id;
-    let (server, state_path, _, auth) = common::start(&path, &base);
+    let (server, state_path, _, auth) = common::start(&snapshot_path, &base);
     drop(auth);
     drop(server);
     let data = common::gamedata_dir();
-    std::fs::write(data.join("island_task.json"), r#"{"10":{"target_id":[20],"reward_exp":7,"trigger_type":2,"unlock_condition":[],"type":1,"reward_show":[[41,30,2]]}}"#).unwrap();
+    std::fs::write(data.join("island_task.json"), r#"{"10":{"target_id":[20],"reward_exp":7,"trigger_type":2,"unlock_condition":[],"type":1,"reward_show":[[41,30,2],[8,170008,1]]}}"#).unwrap();
     std::fs::write(
         data.join("island_task_target.json"),
         r#"{"20":{"target_num":1,"type":1,"target_param":[99]}}"#,
     )
     .unwrap();
-    let (server, _, mut auth) = common::launch(&path, &state_path, Some(&data));
+    std::fs::write(
+        data.join("item_virtual_data_statistics.json"),
+        r#"{"170008":{"virtual_type":101,"link_id":990031}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        data.join("activity_template.json"),
+        r#"{"990031":{"type":1}}"#,
+    )
+    .unwrap();
+    let (server, _, mut auth) = common::launch(&snapshot_path, &state_path, Some(&data));
     common::login(&mut auth);
     common::send(
         &mut auth,
@@ -80,11 +91,14 @@ fn island_tasks_routes_persist_and_reject_repeated_submission() {
         4,
         &Cs21038 { task_id: 10 }.encode_to_vec(),
     );
-    assert_eq!(
-        Sc21039::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice())
-            .unwrap()
-            .result,
-        0
+    let submitted =
+        Sc21039::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice()).unwrap();
+    assert_eq!(submitted.result, 0);
+    assert!(
+        submitted
+            .drop_list
+            .iter()
+            .any(|drop| (drop.r#type, drop.id, drop.number) == (8, 170008, 1))
     );
     common::send(
         &mut auth,
@@ -100,8 +114,29 @@ fn island_tasks_routes_persist_and_reject_repeated_submission() {
     );
     drop(auth);
     drop(server);
-    let (server, _, mut auth) = common::launch(&path, &state_path, Some(&data));
+    let (server, _, mut auth) = common::launch(&snapshot_path, &state_path, Some(&data));
     common::login(&mut auth);
+    common::send(&mut auth, 11001, 7, &[8, 1]);
+    let mut activity = None;
+    loop {
+        let frame = read_frame(&mut auth).unwrap().unwrap();
+        if frame.packet_id == 11200 {
+            activity = Some(Sc11200::decode(frame.payload.as_slice()).unwrap());
+        }
+        if frame.packet_id == 11002 {
+            break;
+        }
+    }
+    assert_eq!(
+        activity
+            .unwrap()
+            .activity_list
+            .iter()
+            .find(|info| info.id == 990031)
+            .unwrap()
+            .data1,
+        Some(1)
+    );
     common::send(
         &mut auth,
         21200,
@@ -119,6 +154,7 @@ fn island_tasks_routes_persist_and_reject_repeated_submission() {
     drop(server);
     std::fs::remove_file(state_path).unwrap();
     std::fs::remove_dir_all(data).unwrap();
+    std::fs::remove_file(snapshot_path).unwrap();
 }
 
 #[test]

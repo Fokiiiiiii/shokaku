@@ -98,6 +98,12 @@ fn settlement_and_exit_persist_exp_and_food_across_reload() {
         clock: &FixedClock(start + 900),
         ..ctx
     };
+    assert_eq!(
+        state.read(Some(account_id), |doc| {
+            doc.backyard_pop.as_ref().unwrap().last_tick[&initial.id]
+        }),
+        Some(start)
+    );
     let first = extra::ship_exp(&ctx, commander, Cs19026 { r#type: 0 }).unwrap();
     assert_eq!((first.exp, first.food), (30, 1));
     let repeated = extra::ship_exp(&ctx, commander, Cs19026 { r#type: 0 }).unwrap();
@@ -162,4 +168,128 @@ fn settlement_and_exit_persist_exp_and_food_across_reload() {
     drop(reloaded);
     fs::remove_file(&path).unwrap();
     fs::remove_file(path.with_extension("json.lock")).unwrap();
+}
+
+#[test]
+fn dorm_pop_first_poll_uses_login_time_and_harvest_caps_affection() {
+    use shokaku::{
+        backyard::{harvest, pop},
+        inventory::ledger::{DropKind, Inventory},
+        proto::{Cs19009, Cs19011, Cs19013, ShipinfoInDorm},
+    };
+    let account = 190001;
+    let start = 1_700_000_000;
+    let snapshot = generate_created_without_data(
+        NewAccount {
+            name: "Dorm Pop".into(),
+            ship_id: 101171,
+            account_id: account,
+            now: start,
+        },
+        Region::Jp,
+    )
+    .unwrap();
+    let profile = snapshot.authenticated_profile(account).unwrap();
+    let path = crate::support::temp_dir().join("dorm-pop.json");
+    let ship = *snapshot.owned_ship_ids().iter().next().unwrap();
+    let mut dorm = Sc19001::decode(snapshot.payload(19001).unwrap()).unwrap();
+    dorm.ship_list = vec![ShipinfoInDorm {
+        id: ship,
+        floor: 1,
+        tid: 101171,
+        ..Default::default()
+    }];
+    let document = PlayerDocument {
+        region: "JP".into(),
+        account_id: account,
+        commander_id: profile.commander_id,
+        guild_membership: Membership::NotJoined,
+        backyard: Some(ops::BackyardState {
+            snapshot: dorm.encode_to_vec(),
+            ship_intimacy: [(ship, 9_999)].into(),
+        }),
+        ..Default::default()
+    };
+    fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+    let load = || PlayerState::load(&path, Region::Jp, profile, snapshot.owned_ship_ids()).unwrap();
+    let before = FixedClock(start);
+    let after = FixedClock(start + 1800);
+    let state = load();
+    let context = |clock| Ctx {
+        snapshot: Some(&snapshot),
+        player_state: Some(&state),
+        grant: None,
+        gamedata: None,
+        clock,
+    };
+    let commander = Commander(account);
+    pop::seed_for_login(&context(&before), account).unwrap();
+    pop::route(&context(&after), commander, Cs19009 { r#type: 0 }).unwrap();
+    assert_eq!(
+        state.read(Some(account), |doc| doc
+            .backyard_pop
+            .as_ref()
+            .unwrap()
+            .last_tick[&ship]),
+        Some(start + 1800)
+    );
+
+    let inventory = Inventory::from_login(
+        snapshot.payload(11003).unwrap(),
+        snapshot.payload(15001).unwrap(),
+    )
+    .unwrap();
+    for (index, (amount, proposed, expected)) in [
+        (3, false, 10_000),
+        (2, false, 10_000),
+        (2, false, 10_000),
+        (4, true, 10_004),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        dorm.ship_list[0].pop_intimacy = amount;
+        dorm.ship_list[0].pop_icon = 2;
+        state
+            .write(Some(account), |doc| {
+                let backyard = doc.backyard.as_mut().unwrap();
+                backyard.snapshot = dorm.encode_to_vec();
+                if index == 1 {
+                    backyard.ship_intimacy.insert(ship, 10_001);
+                }
+                if proposed {
+                    doc.ship_oaths.insert(ship, start);
+                }
+                Ok::<_, ()>(())
+            })
+            .unwrap()
+            .ok()
+            .unwrap();
+        let result = match index {
+            0 => {
+                harvest::harvest_intimacy(&context(&after), commander, Cs19011 { id: ship })
+                    .unwrap()
+                    .result
+            }
+            1 => {
+                harvest::harvest_intimacy(&context(&after), commander, Cs19011 { id: 0 })
+                    .unwrap()
+                    .result
+            }
+            _ => {
+                harvest::harvest_money(&context(&after), commander, Cs19013 { id: ship })
+                    .unwrap()
+                    .result
+            }
+        };
+        assert_eq!(result, 0);
+        let document: PlayerDocument = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(document.backyard.unwrap().ship_intimacy[&ship], expected);
+        assert_eq!(
+            inventory
+                .effective(&document.inventory.unwrap())
+                .balance(DropKind::Resource, 6),
+            inventory.balance(DropKind::Resource, 6) + (index as u64 + 1) * 2
+        );
+    }
 }

@@ -346,12 +346,7 @@ pub mod alternative {
         let result = ctx
             .player_state?
             .write(Some(commander.0), |doc| {
-                Ok::<i32, ()>(like_state(
-                    doc,
-                    commander,
-                    &request.theme_id,
-                    request.upload_time,
-                ))
+                Ok::<i32, ()>(like_state(doc, &request.theme_id, request.upload_time))
             })
             .and_then(Result::ok)
             .unwrap_or(RESULT_FAILED);
@@ -375,7 +370,6 @@ pub mod alternative {
 
     fn like_state(
         doc: &mut crate::player::document::PlayerDocument,
-        commander: Commander,
         theme_id: &str,
         upload_time: u32,
     ) -> i32 {
@@ -393,9 +387,6 @@ pub mod alternative {
         };
         if theme.upload_time != upload_time {
             return RESULT_NOT_FOUND;
-        }
-        if theme.user_id == commander.0 {
-            return RESULT_FAILED;
         }
         if lists.liked.contains(theme_id) {
             return RESULT_FAILED;
@@ -459,11 +450,8 @@ pub mod alternative {
                 theme("other", 9, 1, 123).encode_to_vec(),
             );
             doc.theme_lists = Some(lists);
-            assert_eq!(like_state(&mut doc, Commander(7), "other", 123), RESULT_OK);
-            assert_eq!(
-                like_state(&mut doc, Commander(7), "other", 123),
-                RESULT_FAILED
-            );
+            assert_eq!(like_state(&mut doc, "other", 123), RESULT_OK);
+            assert_eq!(like_state(&mut doc, "other", 123), RESULT_FAILED);
             let lists = doc.theme_lists.unwrap();
             let saved = proto::Dormtheme::decode(lists.custom["other"].as_slice()).unwrap();
             assert_eq!(saved.like_count, 1);

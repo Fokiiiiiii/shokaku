@@ -53,6 +53,8 @@ pub fn save(
                     {
                         return Ok::<i32, ()>(RESULT_FAILED);
                     }
+                    lists.collected.remove(&id);
+                    lists.liked.remove(&id);
                     lists.custom.insert(
                         id.clone(),
                         proto::Dormtheme {
