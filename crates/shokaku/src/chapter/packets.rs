@@ -1,8 +1,8 @@
 use crate::{
-    inventory::ledger::{Cost, DropKind, Inventory},
+    inventory::ledger::{Cost, Drop, DropKind, Inventory},
     network::router::{Commander, Ctx},
     packet::{Packet, Required},
-    player::{document::PlayerDocument, store::StoreError},
+    player::{document::PlayerDocument, gamedata::GameData, store::StoreError},
 };
 use prost::Message;
 use serde::Deserialize;
@@ -14,7 +14,9 @@ const MAX_SESSION_BYTES: usize = 2_000_000;
 const FULL_HP: u32 = 10_000;
 const NONE: u32 = 0;
 const BOX_CELL: u32 = 2;
+const AMBUSH: u32 = 5;
 const ENEMY: u32 = 6;
+const STORY: u32 = 9;
 const ELITE: u32 = 4;
 const BOSS: u32 = 8;
 const OP_RETREAT: u32 = 0;
@@ -29,6 +31,8 @@ const OP_SUB_STATE: u32 = 9;
 const OP_STORY: u32 = 10;
 const OP_BARRIER: u32 = 16;
 const OP_SUB_TELEPORT: u32 = 19;
+const OP_PRE_CLEAR: u32 = 30;
+const OP_SUB_STRIKE: u32 = 31;
 const OP_REQUEST: u32 = 49;
 const OP_SKIP_BATTLE: u32 = 99;
 
@@ -105,6 +109,12 @@ pub struct OpResponse {
     result: u32,
     #[prost(message, repeated, tag = "2")]
     move_path: Vec<ChapterPos>,
+    #[prost(message, repeated, tag = "3")]
+    drop_list: Vec<proto::Dropinfo>,
+    #[prost(message, repeated, tag = "15")]
+    extra_drop_list: Vec<proto::Dropinfo>,
+    #[prost(uint32, repeated, packed = "false", tag = "11")]
+    buff_list: Vec<u32>,
     #[prost(message, repeated, tag = "4")]
     map_update: Vec<ChapterCell>,
     #[prost(message, repeated, tag = "5")]
@@ -251,6 +261,8 @@ struct ChapterGroup {
     step_count: u32,
     #[prost(message, repeated, tag = "6")]
     used_strategies: Vec<StrategyCount>,
+    #[prost(message, repeated, tag = "5")]
+    box_strategies: Vec<StrategyCount>,
     #[prost(uint32, repeated, packed = "false", tag = "7")]
     strategy_ids: Vec<u32>,
     #[prost(uint32, required, tag = "8")]
@@ -301,6 +313,8 @@ struct CurrentChapter {
     operation_buff: Vec<u32>,
     #[prost(uint32, optional, tag = "10")]
     model_act_count: Option<u32>,
+    #[prost(uint32, repeated, packed = "false", tag = "11")]
+    buff_list: Vec<u32>,
     #[prost(uint32, optional, tag = "12")]
     loop_flag: Option<u32>,
     #[prost(message, repeated, tag = "14")]
@@ -323,6 +337,10 @@ struct CurrentChapter {
     support_group_list: Vec<ChapterGroup>,
     #[prost(uint32, required, tag = "25")]
     start_time: u32,
+    #[prost(uint32, optional, tag = "26")]
+    last_group: Option<u32>,
+    #[prost(uint32, optional, tag = "27")]
+    sub_strike_score: Option<u32>,
 }
 impl Required for CurrentChapter {
     const REQUIRED: &'static [u32] = &[1, 2, 7, 15, 17, 18, 19, 22, 25];
@@ -488,6 +506,7 @@ fn spawn_next_wave(chapter: &mut CurrentChapter, template: &Value) -> Vec<Chapte
             }
         }
     }
+    spawned.extend(spawn_boxes(chapter, template, wave));
     spawned
 }
 
@@ -670,6 +689,7 @@ fn build_chapter(
             step_count: 0,
             strategy_ids: Vec::new(),
             used_strategies: Vec::new(),
+            box_strategies: Vec::new(),
             bullet: num(
                 row,
                 if index < main_count {
@@ -698,6 +718,7 @@ fn build_chapter(
         submarine_auto: Some(1),
         operation_buff: Vec::new(),
         model_act_count: Some(0),
+        buff_list: Vec::new(),
         loop_flag: Some(0),
         cell_flag_list: boss_cells
             .into_iter()
@@ -715,6 +736,8 @@ fn build_chapter(
         submarine_group_list,
         support_group_list,
         start_time: now,
+        last_group: None,
+        sub_strike_score: None,
     })
 }
 
@@ -1016,6 +1039,15 @@ pub fn tracking(
         if let Some(flag) = request.loop_flag {
             chapter.loop_flag = Some(flag);
         }
+        initialize_encounters(&mut chapter, template, data);
+        let roster = crate::login::roster::Roster::new(ctx.snapshot.ok_or(())?, ctx.grant, doc)
+            .with_ship_index();
+        for group in &mut chapter.main_group_list {
+            group.bullet = fleet_ammo(group, template, data, &roster, false);
+        }
+        for group in &mut chapter.submarine_group_list {
+            group.bullet = fleet_ammo(group, template, data, &roster, true);
+        }
         chapter.fleet_duties = request.fleet_duties;
         if !store_chapter(doc, &chapter) {
             return Err(());
@@ -1090,7 +1122,11 @@ fn path(
                 .iter()
                 .find(|c| (c.pos.row, c.pos.column) == next)
                 .is_some_and(|cell| {
-                    cell.item_type.unwrap_or(0) != 0 && cell.item_flag != Some(1) && next != goal
+                    let active = !matches!(cell.item_flag, Some(1 | 4));
+                    active
+                        && ((cell.item_type == Some(BOX_CELL) && cell.item_id == Some(20001))
+                            || (cell.item_type == Some(STORY) && cell.item_data == Some(2))
+                            || (cell.item_type.unwrap_or(0) != NONE && next != goal))
                 })
             {
                 continue;
@@ -1124,13 +1160,11 @@ fn collect_box(chapter: &mut CurrentChapter, group_id: u32) -> Option<ChapterCel
         .cell_list
         .iter_mut()
         .find(|cell| (cell.pos.row, cell.pos.column) == coordinates)
-        .filter(|cell| cell.item_type == Some(BOX_CELL))?;
-    cell.item_type = Some(NONE);
-    cell.item_id = Some(0);
-    cell.item_flag = Some(0);
-    cell.item_data = Some(0);
+        .filter(|cell| cell.item_type == Some(BOX_CELL) && cell.item_flag == Some(0))?;
+    let collected = cell.clone();
+    set_attachment(cell, NONE, 0);
     cell.extra_id = Some(0);
-    Some(cell.clone())
+    Some(collected)
 }
 
 fn repair_group(group: &mut ChapterGroup, amount: u32, updates: &mut Vec<ChapterShip>) {
@@ -1305,6 +1339,365 @@ fn targeted_tactics_use_the_correct_group_and_persist_the_map_and_uses() {
     assert_eq!(chapter.cell_list[2].item_data, Some(4000));
 }
 
+fn json_number(value: Option<&Value>) -> Option<u32> {
+    u32::try_from(value?.as_u64()?).ok()
+}
+
+fn json_pos(value: &Value) -> Option<ChapterPos> {
+    Some(pos(json_number(value.get(0))?, json_number(value.get(1))?))
+}
+
+fn initialize_encounters(chapter: &mut CurrentChapter, template: &Value, data: &GameData) {
+    spawn_boxes(chapter, template, 0);
+    if let Some(events) = data.world_config("map_event_list", chapter.id) {
+        let event_list = if chapter.loop_flag == Some(1) {
+            "event_list_loop"
+        } else {
+            "event_list"
+        };
+        for id in values(events, event_list) {
+            let Some(event) = data.world_config("map_event_template", id) else {
+                continue;
+            };
+            let Some(position) = event.get("address").and_then(json_pos) else {
+                continue;
+            };
+            let (flag, kind) = match (num(event, "preinstall", u32::MAX), num(event, "type", 0)) {
+                (0, 1) if num(event, "memory", 0) != 0 => (0, 1),
+                (3, kind @ (2 | 3)) => (3, kind),
+                _ => continue,
+            };
+            if let Some(cell) = chapter
+                .cell_list
+                .iter_mut()
+                .find(|cell| cell.pos == position && cell.item_type == Some(NONE))
+            {
+                set_attachment(cell, STORY, id);
+                cell.item_flag = Some(flag);
+                cell.item_data = Some(kind);
+            }
+        }
+    }
+}
+
+fn spawn_boxes(chapter: &mut CurrentChapter, template: &Value, wave: usize) -> Vec<ChapterCell> {
+    let count = values(template, "box_refresh")
+        .get(wave)
+        .copied()
+        .unwrap_or(0);
+    let mut updates = Vec::new();
+    for entry in template
+        .get("box_list")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if updates.len() >= count as usize {
+            break;
+        }
+        if let Some(position) = json_pos(entry)
+            && let Some(ids) = entry
+                .get(2)
+                .and_then(Value::as_array)
+                .filter(|ids| !ids.is_empty())
+            && let Some(id) = json_number(ids.get(wave % ids.len()))
+            && let Some(cell) = chapter
+                .cell_list
+                .iter_mut()
+                .find(|cell| cell.pos == position && cell.item_type == Some(NONE))
+        {
+            set_attachment(cell, BOX_CELL, id);
+            updates.push(cell.clone());
+        }
+    }
+    updates
+}
+
+fn fleet_ammo(
+    group: &ChapterGroup,
+    template: &Value,
+    data: &GameData,
+    roster: &crate::login::roster::Roster<'_>,
+    submarine: bool,
+) -> u32 {
+    let category = |ship: &proto::Shipinfo| match data
+        .ship_statistics(ship.template_id)
+        .and_then(|stats| stats.kind)
+    {
+        Some(1 | 2 | 3 | 9 | 11 | 18 | 19 | 20 | 23) => 1,
+        Some(4 | 5 | 6 | 7 | 10 | 12 | 13 | 21 | 24) => 2,
+        Some(8 | 17 | 22) => 3,
+        _ => 0,
+    };
+    let ships: Vec<_> = group
+        .ship_list
+        .iter()
+        .filter_map(|member| roster.effective_ship(member.id))
+        .collect();
+    let bonuses = ships.iter().map(|ship| {
+        let kind = category(ship);
+        let team_size = ships.iter().filter(|other| category(other) == kind).count() as u32;
+        ship_ammo(data, ship, team_size)
+    });
+    if submarine {
+        bonuses.fold(num(template, "ammo_submarine", 5), u32::saturating_add)
+    } else {
+        num(template, "ammo_total", 5).saturating_add(bonuses.max().unwrap_or(0))
+    }
+}
+
+fn ship_ammo(data: &GameData, ship: &proto::Shipinfo, team_size: u32) -> u32 {
+    let mut ammo = data
+        .ship_statistics(ship.template_id)
+        .map_or(0, |row| row.ammo);
+    let mut skills: BTreeMap<_, _> = ship
+        .skill_id_list
+        .iter()
+        .map(|skill| (skill.skill_id, skill.skill_lv))
+        .collect();
+    for equip in ship.equip_info_list.iter().filter(|equip| equip.id != 0) {
+        if let Some(row) = data.world_config("equip_data_statistics", equip.id) {
+            ammo =
+                ammo.saturating_add(row.get("equip_parameters").map_or(0, |p| num(p, "ammo", 0)));
+            if let Some(skill) = row.get("skill_id").and_then(|rows| rows.get(0))
+                && let Some((id, level)) = json_number(skill.get(0)).zip(json_number(skill.get(1)))
+            {
+                skills.insert(id, level);
+            }
+        }
+    }
+    for (id, level) in skills {
+        if let Some(row) = id
+            .checked_mul(100)
+            .and_then(|id| id.checked_add(level))
+            .and_then(|key| data.world_config("skill_benefit_template", key))
+        {
+            let limits = values(row, "limit");
+            let active = match num(row, "type", 0) {
+                2 => limits.first().is_none_or(|limit| *limit == team_size),
+                3 => ship
+                    .equip_info_list
+                    .iter()
+                    .any(|equip| limits.contains(&equip.id)),
+                _ => false,
+            };
+            if active {
+                ammo = ammo.saturating_add(values(row, "effect").first().copied().unwrap_or(0));
+            }
+        }
+    }
+    ammo
+}
+
+fn misc_arg<'a>(template: &'a Value, name: &str) -> Option<&'a Value> {
+    template
+        .get("misc_arg")?
+        .as_array()?
+        .iter()
+        .find(|entry| entry.get(0).and_then(Value::as_str) == Some(name))?
+        .get(1)
+}
+
+fn box_drops(data: &GameData, id: u32) -> Option<Vec<proto::Dropinfo>> {
+    if let Some(pack) = data.world_config("drop_packs", id) {
+        return pack
+            .get("drops")
+            .or_else(|| pack.get("fixed"))?
+            .as_array()?
+            .iter()
+            .map(|drop| {
+                Some(proto::Dropinfo {
+                    r#type: json_number(drop.get(0))?,
+                    id: json_number(drop.get(1))?,
+                    number: json_number(drop.get(2))?,
+                })
+            })
+            .collect();
+    }
+    if id == 10001 {
+        return Some(vec![proto::Dropinfo {
+            r#type: 1,
+            id: 1,
+            number: 20,
+        }]);
+    }
+    None
+}
+
+fn open_box(
+    ctx: &Ctx<'_>,
+    doc: &mut PlayerDocument,
+    chapter: &mut CurrentChapter,
+    group_id: u32,
+    response: &mut OpResponse,
+) -> Option<()> {
+    let data = ctx.gamedata?;
+    let box_cell = collect_box(chapter, group_id)?;
+    let config = data.world_config("box_data_template", box_cell.item_id?)?;
+    let effect = num(config, "effect_id", 0);
+    let extra = num(config, "effect_arg", 0);
+    let group = chapter
+        .main_group_list
+        .iter_mut()
+        .find(|group| group.id == group_id)?;
+    match num(config, "type", 0) {
+        1 => {
+            response.drop_list = box_drops(data, effect)?;
+            if extra != 0 {
+                response.extra_drop_list = box_drops(data, extra)?;
+            }
+            let inventory = Inventory::from_login(
+                ctx.snapshot?.payload(11003)?,
+                ctx.snapshot?.payload(15001)?,
+            )?;
+            let ledger = doc.inventory.clone().unwrap_or_default();
+            let drops = response
+                .drop_list
+                .iter()
+                .chain(&response.extra_drop_list)
+                .map(|drop| Drop {
+                    kind: DropKind::from_lua(drop.r#type),
+                    id: drop.id,
+                    count: u64::from(drop.number),
+                })
+                .collect::<Vec<_>>();
+            doc.inventory = Some(inventory.grant(&ledger, &drops).ok()?);
+        }
+        2 => {
+            if let Some(strategy) = group
+                .box_strategies
+                .iter_mut()
+                .find(|entry| entry.id == effect)
+            {
+                strategy.count = strategy.count.saturating_add(extra);
+            } else {
+                group.box_strategies.push(StrategyCount {
+                    id: effect,
+                    count: extra,
+                });
+            }
+        }
+        5 if data.expedition(effect).is_some() => {
+            let cell = chapter
+                .cell_list
+                .iter_mut()
+                .find(|cell| cell.pos == box_cell.pos)?;
+            set_attachment(cell, ENEMY, effect);
+            response.map_update.push(cell.clone());
+        }
+        6 => {
+            let roster =
+                crate::login::roster::Roster::new(ctx.snapshot?, ctx.grant, doc).with_ship_index();
+            let max = fleet_ammo(
+                group,
+                data.chapter_templates.get(&chapter.id)?,
+                data,
+                &roster,
+                false,
+            );
+            group.bullet += effect.min(max.saturating_sub(group.bullet));
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
+fn ambush_bonus(template: &Value, at: &ChapterPos) -> (f64, f64) {
+    template
+        .get("ambush_ratio_extra")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .fold((0.0, 0.0), |(global, local), row| {
+            if row.as_array().is_some_and(|row| row.len() == 1) {
+                (
+                    row.get(0).and_then(Value::as_f64).unwrap_or(0.0) / 10_000.0,
+                    local,
+                )
+            } else if json_pos(row).as_ref() == Some(at) {
+                (
+                    global,
+                    row.get(2).and_then(Value::as_f64).unwrap_or(0.0) / 10_000.0,
+                )
+            } else {
+                (global, local)
+            }
+        })
+}
+
+#[derive(Default)]
+struct Recon {
+    dodge: f64,
+    investigation: f64,
+    dodge_bonus: f64,
+    ambush_reduction: f64,
+}
+
+fn recon(ctx: &Ctx<'_>, doc: &PlayerDocument, group: &ChapterGroup) -> Recon {
+    let mut result = Recon::default();
+    let Some((data, snapshot)) = ctx.gamedata.zip(ctx.snapshot) else {
+        return result;
+    };
+    let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, doc).with_ship_index();
+    for member in group.ship_list.iter().filter(|member| member.hp_rant > 0) {
+        let Some(ship) = roster.effective_ship(member.id) else {
+            continue;
+        };
+        let Some(row) = data.ship_statistics(ship.template_id) else {
+            continue;
+        };
+        let attribute = |index: usize| {
+            row.attrs.get(index).and_then(Value::as_f64).unwrap_or(0.0)
+                + row
+                    .attrs_growth
+                    .get(index)
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0)
+                    * f64::from(ship.level.saturating_sub(1))
+                    / 1000.0
+        };
+        let dodge = attribute(8);
+        result.dodge += dodge;
+        result.investigation += dodge + attribute(4);
+        for equip in ship.equip_info_list {
+            if let Some(params) = data
+                .world_config("equip_data_statistics", equip.id)
+                .and_then(|row| row.get("equip_parameters"))
+            {
+                result.dodge_bonus = result
+                    .dodge_bonus
+                    .max(f64::from(num(params, "avoid_extra", 0)) / 10_000.0);
+                result.ambush_reduction = result
+                    .ambush_reduction
+                    .max(f64::from(num(params, "ambush_extra", 0)) / 10_000.0);
+            }
+        }
+    }
+    result.dodge = result.dodge.powf(2.0 / 3.0);
+    result.investigation = result.investigation.powf(2.0 / 3.0);
+    result
+}
+
+fn chance(probability: f64) -> bool {
+    probability >= 1.0
+        || (probability > 0.0
+            && getrandom::u32()
+                .is_ok_and(|n| f64::from(n) / (f64::from(u32::MAX) + 1.0) < probability))
+}
+
+fn resolve_ambush(cell: &mut ChapterCell, evade: bool) -> Option<ChapterCell> {
+    if cell.item_type != Some(AMBUSH) || cell.item_flag != Some(2) {
+        return None;
+    }
+    cell.item_flag = Some(if evade { 1 } else { 0 });
+    let update = cell.clone();
+    if evade {
+        set_attachment(cell, NONE, 0);
+        cell.item_data = Some(1);
+    }
+    Some(update)
+}
+
 fn supply_group(chapter: &mut CurrentChapter, group_id: u32, max: u32) -> Option<()> {
     let group = chapter
         .main_group_list
@@ -1332,12 +1725,8 @@ pub fn operation(ctx: &Ctx<'_>, commander: Commander, request: OpRequest) -> Opt
         let mut chapter = CurrentChapter::decode(bytes.as_slice()).map_err(|_| ())?;
         let mut response = OpResponse {
             result: 0,
-            move_path: Vec::new(),
-            map_update: Vec::new(),
-            ship_update: Vec::new(),
-            ai_act_list: Vec::new(),
-            cell_flag_list: Vec::new(),
             auto_battle_time_update: Some(0),
+            ..Default::default()
         };
         match request.act {
             OP_RETREAT => {
@@ -1470,26 +1859,87 @@ pub fn operation(ctx: &Ctx<'_>, commander: Commander, request: OpRequest) -> Opt
                     chapter.main_group_list[group_index].pos.column,
                 );
                 let steps = path(&chapter, start, target, data).ok_or(())?;
-                for (r, c) in &steps {
-                    response.move_path.push(pos(*r, *c));
+                let fleet = &chapter.main_group_list[group_index];
+                let scouting = recon(ctx, doc, fleet);
+                let ambushes = values(data, "ambush_expedition_list");
+                let ambush_enabled = num(data, "is_ambush", 0) == 1
+                    && chapter.loop_flag != Some(1)
+                    && !chapter.main_group_list.iter().any(|group| {
+                        recon(ctx, doc, group).investigation
+                            >= f64::from(num(data, "avoid_require", 0))
+                    });
+                for (offset, (r, c)) in steps.into_iter().enumerate() {
+                    let at = pos(r, c);
+                    response.move_path.push(at.clone());
+                    if ambush_enabled && let Some(id) = ambushes.first() {
+                        let (global, local) = ambush_bonus(data, &at);
+                        let ratio = f64::from(num(data, "investigation_ratio", 0));
+                        let scaled = ratio / (ratio + scouting.investigation).max(1.0);
+                        let step = fleet.step_count.saturating_add(offset as u32);
+                        let mut probability =
+                            0.05 + scaled / 4.0 * f64::from(step) + global + local;
+                        if global + local == 0.0 {
+                            probability -= scouting.ambush_reduction;
+                        }
+                        if chance(probability)
+                            && let Some(cell) = chapter.cell_list.iter_mut().find(|cell| {
+                                cell.pos == at
+                                    && cell.item_type == Some(NONE)
+                                    && cell.item_data != Some(1)
+                            })
+                        {
+                            set_attachment(cell, AMBUSH, *id);
+                            cell.item_flag = Some(2);
+                            response.map_update.push(cell.clone());
+                            break;
+                        }
+                    }
                 }
-                if let Some((r, c)) = steps.last().copied() {
+                let steps = response.move_path.len() as u32;
+                if let Some(at) = response.move_path.last() {
                     let group = &mut chapter.main_group_list[group_index];
-                    group.pos = pos(r, c);
-                    group.step_count = group.step_count.saturating_add(steps.len() as u32);
+                    group.pos = at.clone();
+                    group.step_count = group.step_count.saturating_add(steps);
                 }
-                chapter.move_step_count =
-                    chapter.move_step_count.saturating_add(steps.len() as u32);
+                chapter.move_step_count = chapter.move_step_count.saturating_add(steps);
                 chapter.round = chapter.round.saturating_add(1);
             }
             OP_ENEMY_ROUND => chapter.round = chapter.round.saturating_add(1),
             OP_SUB_STATE => chapter.submarine_auto = request.arg1,
-            OP_AMBUSH => {}
-            OP_BOX => {
+            OP_AMBUSH => {
+                let template = ctx
+                    .gamedata
+                    .ok_or(())?
+                    .chapter_templates
+                    .get(&chapter.id)
+                    .ok_or(())?;
+                let group = chapter
+                    .main_group_list
+                    .iter()
+                    .find(|g| g.id == request.group_id)
+                    .ok_or(())?;
+                let evade = match request.arg1.unwrap_or(0) {
+                    0 => false,
+                    1 => {
+                        let recon = recon(ctx, doc, group);
+                        let (_, local) = ambush_bonus(template, &group.pos);
+                        let ratio = f64::from(num(template, "avoid_ratio", 0));
+                        let probability = recon.dodge / (recon.dodge + ratio).max(f64::EPSILON)
+                            + if local == 0.0 { recon.dodge_bonus } else { 0.0 };
+                        (chapter.id == 101 && local > 0.0) || chance(probability)
+                    }
+                    _ => return Err(()),
+                };
+                let cell = chapter
+                    .cell_list
+                    .iter_mut()
+                    .find(|cell| cell.pos == group.pos)
+                    .ok_or(())?;
                 response
                     .map_update
-                    .push(collect_box(&mut chapter, request.group_id).ok_or(())?);
+                    .push(resolve_ambush(cell, evade).ok_or(())?);
             }
+            OP_BOX => open_box(ctx, doc, &mut chapter, request.group_id, &mut response).ok_or(())?,
             OP_REPAIR => {
                 let now = ctx.clock.unix_seconds();
                 let repairs = repair_count(doc, now, ctx.snapshot.and_then(|s| s.payload(13000)));
@@ -1528,18 +1978,18 @@ pub fn operation(ctx: &Ctx<'_>, commander: Commander, request: OpRequest) -> Opt
                 ));
             }
             OP_SUPPLY => {
-                let template = ctx
-                    .gamedata
-                    .ok_or(())?
-                    .chapter_templates
-                    .get(&chapter.id)
+                let data = ctx.gamedata.ok_or(())?;
+                let template = data.chapter_templates.get(&chapter.id).ok_or(())?;
+                let group = chapter
+                    .main_group_list
+                    .iter()
+                    .find(|group| group.id == request.group_id)
                     .ok_or(())?;
-                supply_group(
-                    &mut chapter,
-                    request.group_id,
-                    num(template, "ammo_total", 5),
-                )
-                .ok_or(())?;
+                let roster =
+                    crate::login::roster::Roster::new(ctx.snapshot.ok_or(())?, ctx.grant, doc)
+                        .with_ship_index();
+                let max = fleet_ammo(group, template, data, &roster, false);
+                supply_group(&mut chapter, request.group_id, max).ok_or(())?;
             }
             OP_STRATEGY => {
                 let id = request.arg1.ok_or(())?;
@@ -1628,7 +2078,7 @@ pub fn operation(ctx: &Ctx<'_>, commander: Commander, request: OpRequest) -> Opt
                     .cell_list
                     .iter_mut()
                     .find(|cell| {
-                        cell.pos == at && cell.item_type == Some(9) && cell.item_flag != Some(1)
+                        cell.pos == at && cell.item_type == Some(STORY) && cell.item_flag == Some(0)
                     })
                     .ok_or(())?;
                 cell.item_flag = Some(1);
@@ -1695,7 +2145,7 @@ pub fn operation(ctx: &Ctx<'_>, commander: Commander, request: OpRequest) -> Opt
                 group.start_pos = target.clone();
                 response.move_path.push(target);
             }
-            OP_SKIP_BATTLE => {
+            OP_SKIP_BATTLE | OP_PRE_CLEAR => {
                 let template = ctx
                     .gamedata
                     .ok_or(())?
@@ -1716,16 +2166,49 @@ pub fn operation(ctx: &Ctx<'_>, commander: Commander, request: OpRequest) -> Opt
                             && cell.item_flag == Some(0)
                     })
                     .ok_or(())?;
-                group.bullet = group.bullet.saturating_sub(1);
+                if request.act == OP_PRE_CLEAR
+                    && ctx
+                        .gamedata
+                        .ok_or(())?
+                        .expedition(cell.item_id.ok_or(())?)
+                        .and_then(|enemy| enemy.dungeon_id)
+                        != Some(0)
+                {
+                    return Err(());
+                }
                 group.kill_count = group.kill_count.saturating_add(1);
                 chapter.kill_count = chapter.kill_count.saturating_add(1);
                 chapter.continuous_kill_count = chapter.continuous_kill_count.saturating_add(1);
                 cell.item_flag = Some(1);
                 response.map_update.push(cell.clone());
-                doc.chapter_battle_update = BattleResponse {
-                    map_update: advance_wave(&mut chapter, Some(template)),
+                let updates = advance_wave(&mut chapter, Some(template));
+                if request.act == OP_SKIP_BATTLE {
+                    doc.chapter_battle_update = BattleResponse {
+                        map_update: updates,
+                    }
+                    .encode_to_vec();
+                } else {
+                    response.map_update.extend(updates);
                 }
-                .encode_to_vec();
+            }
+            OP_SUB_STRIKE => {
+                let template = ctx
+                    .gamedata
+                    .ok_or(())?
+                    .chapter_templates
+                    .get(&chapter.id)
+                    .ok_or(())?;
+                let score = request.arg1.filter(|score| *score <= 4).ok_or(())?;
+                let group_id = if request.group_id == 0 {
+                    chapter
+                        .last_group
+                        .or_else(|| chapter.main_group_list.first().map(|g| g.id))
+                        .ok_or(())?
+                } else {
+                    request.group_id
+                };
+                settle_sub_strike(&mut chapter, template, group_id, score, &mut response)
+                    .ok_or(())?;
             }
             OP_REQUEST => {
                 if let Some(group) = chapter
@@ -1741,6 +2224,14 @@ pub fn operation(ctx: &Ctx<'_>, commander: Commander, request: OpRequest) -> Opt
             }
             _ => {}
         }
+        if request.group_id > 0
+            && chapter
+                .main_group_list
+                .iter()
+                .any(|group| group.id == request.group_id)
+        {
+            chapter.last_group = Some(request.group_id);
+        }
         if doc.chapter_session.is_some() && !store_chapter(doc, &chapter) {
             return Err(());
         }
@@ -1750,15 +2241,57 @@ pub fn operation(ctx: &Ctx<'_>, commander: Commander, request: OpRequest) -> Opt
         Ok(response) => Some(response),
         Err(StoreError::Rejected(())) => Some(OpResponse {
             result: 1,
-            move_path: Vec::new(),
-            map_update: Vec::new(),
-            ship_update: Vec::new(),
-            ai_act_list: Vec::new(),
-            cell_flag_list: Vec::new(),
             auto_battle_time_update: Some(0),
+            ..Default::default()
         }),
         Err(StoreError::Persist(_)) => None,
     }
+}
+
+fn settle_sub_strike(
+    chapter: &mut CurrentChapter,
+    template: &Value,
+    group_id: u32,
+    score: u32,
+    response: &mut OpResponse,
+) -> Option<()> {
+    let buffs = misc_arg(template, "submarine_support_buff")?.as_array()?;
+    if misc_arg(template, "submarine_support")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+        == 0
+        || (chapter.support_group_list.is_empty() && score != 1)
+        || chapter.sub_strike_score.is_some()
+    {
+        return None;
+    }
+    let group = chapter
+        .main_group_list
+        .iter_mut()
+        .find(|group| group.id == group_id)?;
+    if !chapter.support_group_list.is_empty() {
+        group.bullet = group.bullet.saturating_sub(1);
+    }
+    chapter.sub_strike_score = Some(score);
+    if let Some(buff) = buffs
+        .iter()
+        .find(|row| json_number(row.get(0)) == Some(score))
+        .and_then(|row| json_number(row.get(1)))
+    {
+        chapter.buff_list.push(buff);
+        response.buff_list.push(buff);
+    }
+    if score == 4
+        && let Some(cell) = chapter.cell_list.iter_mut().find(|cell| {
+            cell.pos == group.pos
+                && cell.item_flag == Some(0)
+                && matches!(cell.item_type, Some(ENEMY | ELITE | BOSS | AMBUSH))
+        })
+    {
+        cell.item_flag = Some(1);
+        response.map_update.push(cell.clone());
+    }
+    Some(())
 }
 
 fn battle_group<'a>(
@@ -1782,7 +2315,7 @@ fn battle_group<'a>(
             && chapter.cell_list.iter().any(|cell| {
                 cell.pos == group.pos
                     && cell.item_id == Some(enemy_id)
-                    && [ENEMY, ELITE, BOSS].contains(&cell.item_type.unwrap_or(0))
+                    && [ENEMY, ELITE, BOSS, AMBUSH].contains(&cell.item_type.unwrap_or(0))
                     && cell.item_flag == Some(0)
             })
     })
@@ -2022,6 +2555,262 @@ pub fn update_custom_fleet(
 
 #[cfg(test)]
 mod tests {
+    fn move_to_target(ctx: &Ctx<'_>, commander: Commander, target: &ChapterPos) {
+        for _ in 0..10 {
+            let moved = operation(
+                ctx,
+                commander,
+                OpRequest {
+                    act: OP_MOVE,
+                    group_id: 1,
+                    arg1: Some(target.row),
+                    arg2: Some(target.column),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(moved.result, 0);
+            if moved.move_path.last() == Some(target) {
+                return;
+            }
+            assert!(
+                moved
+                    .map_update
+                    .iter()
+                    .any(|cell| cell.item_type == Some(AMBUSH) && cell.item_flag == Some(2))
+            );
+            let evaded = operation(
+                ctx,
+                commander,
+                OpRequest {
+                    act: OP_AMBUSH,
+                    group_id: 1,
+                    arg1: Some(1),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(evaded.result, 0);
+            assert_eq!(evaded.map_update[0].item_flag, Some(1));
+        }
+        panic!("fleet did not reach the target");
+    }
+    #[test]
+    fn audit_operations_persist_rewards_ammo_story_and_battle_updates() {
+        let dir = std::env::temp_dir().join(format!("shokaku-audit-s01-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = [
+            ("gameset", "{}"),
+            ("item_data_statistics", "{}"),
+            ("ship_data_template", r#"{"101171":{"group_type":10117}}"#),
+            ("ship_skin_template", "{}"),
+            (
+                "chapter_template",
+                r#"{"102":{"grids":[[0,0,true,1],[0,1,true,2],[0,2,true,3],[0,3,true,0],[0,4,true,6],[0,5,true,8]],
+                "box_list":[[0,1,[1]]],"box_refresh":[1],"ammo_total":5,"expedition_id_weight_list":[[1645011,100]],
+                "boss_refresh":1,"boss_expedition_id":[2000],"misc_arg":[["submarine_support",7],["submarine_support_buff",[[1,9741],[4,9729]]]]}}"#,
+            ),
+            ("map_event_list", r#"{"102":{"event_list":[36,37]}}"#),
+            (
+                "map_event_template",
+                r#"{"36":{"address":[0,3],"preinstall":0,"type":1,"memory":40045},
+                "37":{"address":[0,0],"preinstall":4,"type":1,"memory":40046}}"#,
+            ),
+            (
+                "box_data_template",
+                r#"{"1":{"type":1,"effect_id":10001,"effect_arg":10002}}"#,
+            ),
+            (
+                "drop_packs",
+                r#"{"10001":{"drops":[[1,1,31]]},"10002":{"drops":[[1,1,7]]}}"#,
+            ),
+            (
+                "expedition_data_template",
+                r#"{"1645011":{"dungeon_id":0}}"#,
+            ),
+            (
+                "ship_data_statistics",
+                r#"{"101171":{"name":"Ship","nationality":1,"ammo":1}}"#,
+            ),
+        ];
+        for (name, json) in config {
+            std::fs::write(dir.join(format!("{name}.json")), json).unwrap();
+        }
+        let data = GameData::load(&dir).unwrap();
+        let snapshot = crate::login::new_account::generate_created_without_data(
+            crate::login::new_account::NewAccount {
+                name: "Player".into(),
+                ship_id: 101171,
+                account_id: 77,
+                now: 50,
+            },
+            crate::login::Region::Jp,
+        )
+        .unwrap();
+        let path = dir.join("player.json");
+        std::fs::write(&path, r#"{"region":"JP","account_id":77,"commander_id":77,"exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]},"guild_membership":"not_joined"}"#).unwrap();
+        let load = || {
+            crate::player::state::PlayerState::load(
+                &path,
+                crate::login::Region::Jp,
+                snapshot.authenticated_profile(77).unwrap(),
+                snapshot.owned_ship_ids(),
+            )
+            .unwrap()
+        };
+        let player = load();
+        let ctx = Ctx {
+            player_state: Some(&player),
+            grant: None,
+            snapshot: Some(&snapshot),
+            gamedata: Some(&data),
+            clock: &crate::network::router::FixedClock(50),
+        };
+        let commander = Commander(77);
+        let template = &data.chapter_templates[&102];
+        let fresh = || {
+            let mut chapter = build_chapter(
+                102,
+                template,
+                proto::FleetInfo {
+                    main_team: vec![proto::TeamInfo {
+                        id: 1,
+                        ship_list: vec![*snapshot.owned_ship_ids().first().unwrap()],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                50,
+            )
+            .unwrap();
+            initialize_encounters(&mut chapter, template, &data);
+            chapter
+        };
+        let place = |chapter: &mut CurrentChapter, column| {
+            chapter.main_group_list[0].pos = pos(0, column);
+            assert!(matches!(
+                player.write(Some(77), |doc| {
+                    assert!(store_chapter(doc, chapter));
+                    Ok::<_, ()>(())
+                }),
+                Some(Ok(()))
+            ));
+        };
+        let op = |act, group_id, arg1| {
+            operation(
+                &ctx,
+                commander,
+                OpRequest {
+                    act,
+                    group_id,
+                    arg1,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        let saved = || {
+            player
+                .read(Some(77), |doc| {
+                    CurrentChapter::decode(doc.chapter_session.as_deref().unwrap()).unwrap()
+                })
+                .unwrap()
+        };
+        let mut chapter = fresh();
+        assert_eq!(chapter.cell_list[1].item_id, Some(1));
+        assert_eq!(chapter.cell_list[3].item_id, Some(36));
+        assert_eq!(chapter.cell_list[0].item_type, Some(NONE));
+
+        place(&mut chapter, 1);
+        let response = op(OP_BOX, 1, None);
+        assert_eq!(
+            (
+                response.drop_list[0].number,
+                response.extra_drop_list[0].number
+            ),
+            (31, 7)
+        );
+        assert_eq!(saved().cell_list[1].item_type, Some(NONE));
+        assert_eq!(op(OP_BOX, 1, None).result, 1);
+        let inventory = Inventory::from_login(
+            snapshot.payload(11003).unwrap(),
+            snapshot.payload(15001).unwrap(),
+        )
+        .unwrap();
+        player
+            .read(Some(77), |doc| {
+                assert_eq!(
+                    inventory
+                        .effective(doc.inventory.as_ref().unwrap())
+                        .balance(DropKind::Resource, 1),
+                    inventory.balance(DropKind::Resource, 1) + 38
+                );
+            })
+            .unwrap();
+
+        chapter = saved();
+        place(&mut chapter, 2);
+        assert_eq!(op(OP_SUPPLY, 1, None).result, 0);
+        chapter = saved();
+        assert_eq!(
+            (
+                chapter.main_group_list[0].bullet,
+                chapter.cell_list[2].item_id
+            ),
+            (6, Some(4))
+        );
+
+        place(&mut chapter, 3);
+        assert_eq!(op(OP_STORY, 1, Some(1)).map_update[0].item_flag, Some(1));
+        assert_eq!(op(OP_STORY, 1, Some(1)).result, 1);
+        assert_eq!(saved().cell_list[3].item_flag, Some(1));
+
+        chapter = saved();
+        set_attachment(&mut chapter.cell_list[0], AMBUSH, 3000);
+        chapter.cell_list[0].item_flag = Some(2);
+        place(&mut chapter, 0);
+        assert_eq!(op(OP_AMBUSH, 1, Some(0)).map_update[0].item_flag, Some(0));
+        assert_eq!(saved().cell_list[0].item_flag, Some(0));
+        assert_eq!(op(OP_AMBUSH, 1, Some(0)).result, 1);
+        assert!(resolve_ambush(&mut chapter.cell_list[0], true).is_some());
+        assert_eq!(chapter.cell_list[0].item_type, Some(NONE));
+
+        chapter = fresh();
+        place(&mut chapter, 4);
+        assert_eq!(op(OP_PRE_CLEAR, 1, None).result, 0);
+        assert_eq!(saved().cell_list[4].item_flag, Some(1));
+        assert_eq!(saved().kill_count, 1);
+        assert_eq!(op(OP_PRE_CLEAR, 1, None).result, 1);
+
+        chapter = fresh();
+        place(&mut chapter, 4);
+        assert_eq!(op(OP_SKIP_BATTLE, 1, None).result, 0);
+        assert_eq!(saved().main_group_list[0].bullet, 5);
+        assert_eq!(
+            battle_result(&ctx, commander, BattleRequest { arg: 1 })
+                .unwrap()
+                .map_update[0]
+                .item_type,
+            Some(BOSS)
+        );
+
+        chapter = saved();
+        place(&mut chapter, 0);
+        assert_eq!(op(OP_SUB_STRIKE, 0, Some(1)).buff_list, [9741]);
+        assert_eq!(op(OP_SUB_STRIKE, 0, Some(1)).result, 1);
+        drop(player);
+        let reloaded = load();
+        reloaded
+            .read(Some(77), |doc| {
+                let chapter =
+                    CurrentChapter::decode(doc.chapter_session.as_deref().unwrap()).unwrap();
+                assert_eq!(chapter.buff_list, [9741]);
+                assert_eq!(chapter.main_group_list[0].bullet, 5);
+            })
+            .unwrap();
+        drop(reloaded);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
     use super::*;
 
     #[test]
@@ -2115,21 +2904,7 @@ mod tests {
             .find(|cell| cell.item_type == Some(ENEMY))
             .unwrap();
         assert_ne!(enemy.item_id, Some(0));
-        let moved = operation(
-            &ctx,
-            Commander(77),
-            OpRequest {
-                act: OP_MOVE,
-                group_id: 1,
-                arg1: Some(enemy.pos.row),
-                arg2: Some(enemy.pos.column),
-                arg3: None,
-                arg4: None,
-                arg5: None,
-            },
-        )
-        .unwrap();
-        assert_eq!(moved.result, 0);
+        move_to_target(&ctx, Commander(77), &enemy.pos);
         let enemy_id = enemy.item_id.unwrap();
         assert!(
             battle_result(&ctx, Commander(77), BattleRequest { arg: 0 })
@@ -2271,21 +3046,7 @@ mod tests {
             .find(|cell| cell.item_type == Some(ENEMY))
             .unwrap();
         assert_ne!(enemy.item_id, Some(0));
-        let moved = operation(
-            &ctx,
-            Commander(77),
-            OpRequest {
-                act: OP_MOVE,
-                group_id: 1,
-                arg1: Some(enemy.pos.row),
-                arg2: Some(enemy.pos.column),
-                arg3: None,
-                arg4: None,
-                arg5: None,
-            },
-        )
-        .unwrap();
-        assert_eq!(moved.result, 0);
+        move_to_target(&ctx, Commander(77), &enemy.pos);
         let enemy_id = enemy.item_id.unwrap();
         let begin = crate::chapter::battle_packets::battle_begin(
             &ctx,
@@ -2371,21 +3132,7 @@ mod tests {
             .iter()
             .find(|cell| cell.item_type == Some(BOSS))
             .unwrap();
-        let moved = operation(
-            &ctx,
-            Commander(77),
-            OpRequest {
-                act: OP_MOVE,
-                group_id: 1,
-                arg1: Some(boss.pos.row),
-                arg2: Some(boss.pos.column),
-                arg3: None,
-                arg4: None,
-                arg5: None,
-            },
-        )
-        .unwrap();
-        assert_eq!(moved.result, 0);
+        move_to_target(&ctx, Commander(77), &boss.pos);
         let boss_id = boss.item_id.unwrap();
         let begin = crate::chapter::battle_packets::battle_begin(
             &ctx,
@@ -2977,6 +3724,7 @@ mod tests {
                 vision_lv: 0,
                 strategy_ids: Vec::new(),
                 used_strategies: Vec::new(),
+                box_strategies: Vec::new(),
             }],
             round: 0,
             submarine_auto: None,
@@ -2992,11 +3740,11 @@ mod tests {
             start_time: 0,
             operation_buff: Vec::new(),
             submarine_group_list: Vec::new(),
-            support_group_list: Vec::new(),
+            ..Default::default()
         };
 
         let update = collect_box(&mut chapter, 7).unwrap();
-        assert_eq!(update.item_type, Some(NONE));
+        assert_eq!(update.item_type, Some(BOX_CELL));
         assert_eq!(chapter.cell_list[0].item_id, Some(0));
         assert_eq!(collect_box(&mut chapter, 7), None);
     }
