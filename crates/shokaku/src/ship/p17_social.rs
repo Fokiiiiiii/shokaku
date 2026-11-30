@@ -1,6 +1,5 @@
 use crate::{
     network::router::{Commander, Ctx},
-    packet::Packet,
     proto::*,
     wire::{WireField, WireMessage, WireValue},
 };
@@ -87,38 +86,6 @@ fn record_trophy_claim(state: &mut P17SocialState, id: u32, timestamp: u32) -> R
     Ok(())
 }
 
-pub struct ReportShipDiscussion;
-impl Packet for ReportShipDiscussion {
-    const REQUEST: u16 = 17109;
-    const RESPONSE: u16 = 17110;
-    type Request = Cs17109;
-    type Response = Sc17110;
-}
-
-pub struct VoteInfo;
-impl Packet for VoteInfo {
-    const REQUEST: u16 = 17201;
-    const RESPONSE: u16 = 17202;
-    type Request = Cs17201;
-    type Response = Sc17202;
-}
-
-pub struct VoteRank;
-impl Packet for VoteRank {
-    const REQUEST: u16 = 17203;
-    const RESPONSE: u16 = 17204;
-    type Request = Cs17203;
-    type Response = Sc17204;
-}
-
-pub struct ClaimTrophy;
-impl Packet for ClaimTrophy {
-    const REQUEST: u16 = 17301;
-    const RESPONSE: u16 = 17302;
-    type Request = Cs17301;
-    type Response = Sc17302;
-}
-
 pub fn report_ship_discussion(
     ctx: &Ctx<'_>,
     commander: Commander,
@@ -148,18 +115,6 @@ pub fn report_ship_discussion(
     Some(Sc17110 {
         result: result.map_or_else(|code| code, |_| 0),
     })
-}
-
-pub fn vote_info(_: &Ctx<'_>, _: Commander, _: Cs17201) -> Option<Sc17202> {
-    Some(Sc17202 {
-        daily_vote: 0,
-        love_vote: 0,
-        daily_ship_list: Vec::new(),
-    })
-}
-
-pub fn vote_rank(_: &Ctx<'_>, _: Commander, _: Cs17203) -> Option<Sc17204> {
-    Some(Sc17204 { list: Vec::new() })
 }
 
 pub fn claim_trophy(ctx: &Ctx<'_>, commander: Commander, request: Cs17301) -> Option<Sc17302> {
@@ -390,45 +345,6 @@ mod tests {
         assert_eq!(record_trophy_claim(&mut state, 1001, 123), Err(1));
         state.trophy_claims.insert(0, 123);
         assert!(!state.valid());
-    }
-
-    #[test]
-    fn vote_reply_shapes_are_safe_empty_states() {
-        assert_eq!(
-            vote_info(
-                &Ctx {
-                    player_state: None,
-                    grant: None,
-                    snapshot: None,
-                    gamedata: None,
-                    clock: &crate::network::router::FixedClock(1),
-                },
-                Commander(1),
-                Cs17201 { r#type: 40 },
-            )
-            .unwrap(),
-            Sc17202 {
-                daily_vote: 0,
-                love_vote: 0,
-                daily_ship_list: Vec::new(),
-            }
-        );
-        assert!(
-            vote_rank(
-                &Ctx {
-                    player_state: None,
-                    grant: None,
-                    snapshot: None,
-                    gamedata: None,
-                    clock: &crate::network::router::FixedClock(1),
-                },
-                Commander(1),
-                Cs17203 { r#type: 999 },
-            )
-            .unwrap()
-            .list
-            .is_empty()
-        );
     }
 
     #[test]

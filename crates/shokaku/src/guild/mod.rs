@@ -10,7 +10,6 @@ pub mod modify;
 pub mod packets;
 pub mod public;
 pub mod public_user;
-pub mod rank;
 pub mod reads;
 pub mod requests;
 pub(crate) mod routes;

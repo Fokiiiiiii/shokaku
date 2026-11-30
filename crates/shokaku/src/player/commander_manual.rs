@@ -1,29 +1,11 @@
 use crate::{
-    inventory::ledger::{Drop, DropKind, Inventory},
-    network::router::{Commander, Ctx, Reply},
-    packet::Packet,
+    network::router::{Commander, Ctx},
     player::document::PlayerDocument,
     proto::*,
 };
 use prost::Message;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-
-pub struct GetTasks;
-impl Packet for GetTasks {
-    const REQUEST: u16 = 22302;
-    const RESPONSE: u16 = 22303;
-    type Request = Cs22302;
-    type Response = Sc22303;
-}
-
-pub struct GetPtAward;
-impl Packet for GetPtAward {
-    const REQUEST: u16 = 22304;
-    const RESPONSE: u16 = 22305;
-    type Request = Cs22304;
-    type Response = Sc22305;
-}
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -60,12 +42,6 @@ pub struct ManualPageState {
 struct PageConfig {
     #[serde(default)]
     task_list: Vec<Vec<Vec<u32>>>,
-    #[serde(default)]
-    target: Vec<u32>,
-    #[serde(default)]
-    drop_client: Vec<Vec<Vec<u32>>>,
-    #[serde(default)]
-    unlock: Vec<u32>,
 }
 
 fn page(ctx: &Ctx<'_>, id: u32) -> Option<PageConfig> {
@@ -102,10 +78,6 @@ fn page(ctx: &Ctx<'_>, id: u32) -> Option<PageConfig> {
     serde_json::from_value(normalize(ctx.gamedata?.handbook_pages.get(&id)?.clone())).ok()
 }
 
-fn inventory(ctx: &Ctx<'_>) -> Option<Inventory> {
-    Inventory::from_login(ctx.snapshot?.payload(11003)?, ctx.snapshot?.payload(15001)?)
-}
-
 fn manual_task_ids(config: &PageConfig) -> Vec<u32> {
     config
         .task_list
@@ -136,142 +108,6 @@ fn page_points(document: &PlayerDocument, ctx: &Ctx<'_>, config: &PageConfig) ->
         }
     }
     Some(points)
-}
-
-pub fn get_tasks(ctx: &Ctx<'_>, commander: Commander, request: Cs22302) -> Option<Reply<Sc22303>> {
-    let config = page(ctx, request.id);
-    let Some(config) = config else {
-        return Some(Reply::from(Sc22303 { result: 1 }));
-    };
-    let Some(entry) = request
-        .index
-        .checked_sub(1)
-        .and_then(|index| config.task_list.get(index as usize))
-    else {
-        return Some(Reply::from(Sc22303 { result: 1 }));
-    };
-    let Some(base) = ctx
-        .snapshot
-        .and_then(|snapshot| snapshot.payload(20001))
-        .and_then(|payload| Sc20001::decode(payload).ok())
-    else {
-        return Some(Reply::from(Sc22303 { result: 1 }));
-    };
-    let state = ctx.player_state?;
-    let unlocked = state.read(Some(commander.0), |document| {
-        let complete = |id: &u32| {
-            document
-                .tasks
-                .as_ref()
-                .is_some_and(|tasks| tasks.is_finished(*id, &base))
-                || base
-                    .info
-                    .iter()
-                    .any(|task| task.id == *id && task.submit_time != 0)
-        };
-        config.unlock.iter().all(complete)
-            && entry
-                .get(1)
-                .is_none_or(|prerequisites| prerequisites.iter().all(complete))
-    })?;
-    if !unlocked {
-        return Some(Reply::from(Sc22303 { result: 1 }));
-    }
-    let ids = entry.first()?.iter().rev().copied().collect::<Vec<_>>();
-    let now = ctx.clock.unix_seconds();
-    let added = state.write(Some(commander.0), |document| {
-        let tasks = document.tasks.get_or_insert_with(Default::default);
-        let new_tasks = tasks.add_manual_tasks(&ids, now);
-        let manual = document
-            .commander_manual
-            .get_or_insert_with(Default::default);
-        let page = manual.pages.entry(request.id).or_default();
-        for id in &ids {
-            if !page.task_ids.contains(id) {
-                page.task_ids.push(*id);
-            }
-        }
-        if !tasks.valid()
-            || document
-                .commander_manual
-                .as_ref()
-                .is_some_and(|manual| !manual.valid())
-        {
-            return Err(());
-        }
-        Ok::<_, ()>(new_tasks)
-    })?;
-    let Ok(added) = added else {
-        return Some(Reply::from(Sc22303 { result: 1 }));
-    };
-    let mut reply = Reply::from(Sc22303 { result: 0 });
-    if !added.is_empty() {
-        reply = reply.with_push(20003, &Sc20003 { info: added });
-    }
-    Some(reply)
-}
-
-pub fn get_pt_award(ctx: &Ctx<'_>, commander: Commander, request: Cs22304) -> Option<Sc22305> {
-    let Some(config) = page(ctx, request.id) else {
-        return Some(Sc22305 {
-            result: 1,
-            drop_list: vec![],
-        });
-    };
-    let Some(inventory) = inventory(ctx) else {
-        return Some(Sc22305 {
-            result: 1,
-            drop_list: vec![],
-        });
-    };
-    let result = ctx.player_state?.write(Some(commander.0), |document| {
-        let points = page_points(document, ctx, &config).ok_or(())?;
-        let manual = document
-            .commander_manual
-            .get_or_insert_with(Default::default);
-        let page_state = manual.pages.get_mut(&request.id).ok_or(())?;
-        let index = usize::try_from(page_state.award).map_err(|_| ())?;
-        let target = *config.target.get(index).ok_or(())?;
-        let values = config.drop_client.get(index).ok_or(())?;
-        if points < target {
-            return Err(());
-        }
-        let drop_list = values
-            .iter()
-            .filter_map(|values| {
-                Some(Dropinfo {
-                    r#type: *values.first()?,
-                    id: *values.get(1)?,
-                    number: *values.get(2)?,
-                })
-            })
-            .collect::<Vec<_>>();
-        let grants = drop_list
-            .iter()
-            .filter(|drop| matches!(drop.r#type, 1 | 2))
-            .map(|drop| Drop {
-                kind: DropKind::from_lua(drop.r#type),
-                id: drop.id,
-                count: u64::from(drop.number),
-            })
-            .collect::<Vec<_>>();
-        let ledger = inventory
-            .grant(&document.inventory.clone().unwrap_or_default(), &grants)
-            .map_err(|_| ())?;
-        page_state.award = page_state.award.checked_add(1).ok_or(())?;
-        document.inventory = Some(ledger);
-        Ok::<_, ()>(drop_list)
-    })?;
-    match result {
-        Ok(drop_list) => Some(Sc22305 {
-            result: 0,
-            drop_list,
-        }),
-        Err(_) => Some(Sc22305 {
-            result: 1,
-            drop_list: vec![],
-        }),
-    }
 }
 
 pub fn list(ctx: &Ctx<'_>, commander: Commander) -> Option<Sc22300> {
@@ -359,24 +195,4 @@ pub fn project(payload: &[u8], document: &PlayerDocument) -> Option<Vec<u8>> {
         }
     }
     Some(response.encode_to_vec())
-}
-
-pub fn task_awards(ctx: &Ctx<'_>, ids: &[u32]) -> Vec<Dropinfo> {
-    ids.iter()
-        .filter_map(|id| ctx.gamedata?.tasks.get(id))
-        .flat_map(|row| {
-            row.get("award_display")
-                .cloned()
-                .and_then(|value| crate::player::gamedata::value_entries_from(value).ok())
-                .unwrap_or_default()
-        })
-        .filter_map(|entry| {
-            let fields = crate::player::gamedata::value_entries_from(entry).ok()?;
-            Some(Dropinfo {
-                r#type: u32::try_from(fields.first()?.as_u64()?).ok()?,
-                id: u32::try_from(fields.get(1)?.as_u64()?).ok()?,
-                number: u32::try_from(fields.get(2)?.as_u64()?).ok()?,
-            })
-        })
-        .collect()
 }

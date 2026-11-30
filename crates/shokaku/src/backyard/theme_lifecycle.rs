@@ -53,22 +53,6 @@ impl Packet for Delete {
     type Response = proto::Sc19124;
 }
 
-pub struct Unpublish;
-impl Packet for Unpublish {
-    const REQUEST: u16 = 19125;
-    const RESPONSE: u16 = 19126;
-    type Request = proto::Cs19125;
-    type Response = proto::Sc19126;
-}
-
-pub struct Uncollect;
-impl Packet for Uncollect {
-    const REQUEST: u16 = 19127;
-    const RESPONSE: u16 = 19128;
-    type Request = proto::Cs19127;
-    type Response = proto::Sc19128;
-}
-
 pub struct Report;
 impl Packet for Report {
     const REQUEST: u16 = 19129;
@@ -86,28 +70,6 @@ pub fn delete(
         delete_template(lists, commander.0, request.pos)
     })?;
     Some(proto::Sc19124 { result })
-}
-
-pub fn unpublish(
-    ctx: &Ctx<'_>,
-    commander: Commander,
-    request: proto::Cs19125,
-) -> Option<proto::Sc19126> {
-    let result = update_lists(ctx, commander, |lists| {
-        unpublish_template(lists, commander.0, request.pos)
-    })?;
-    Some(proto::Sc19126 { result })
-}
-
-pub fn uncollect(
-    ctx: &Ctx<'_>,
-    commander: Commander,
-    request: proto::Cs19127,
-) -> Option<proto::Sc19128> {
-    let result = update_lists(ctx, commander, |lists| {
-        uncollect_theme(lists, &request.theme_id)
-    })?;
-    Some(proto::Sc19128 { result })
 }
 
 pub fn report(
@@ -199,39 +161,6 @@ fn delete_template(lists: &mut ThemeLists, commander: u32, pos: u32) -> i32 {
     RESULT_OK
 }
 
-fn unpublish_template(lists: &mut ThemeLists, commander: u32, pos: u32) -> i32 {
-    if !(1..=MAX_TEMPLATE_POS).contains(&pos) {
-        return RESULT_FAILED;
-    }
-    let id = template_id(commander, pos);
-    let Some(bytes) = lists.custom.get(&id).cloned() else {
-        return RESULT_FAILED;
-    };
-    let Ok(mut theme) = proto::Dormtheme::decode(bytes.as_slice()) else {
-        return RESULT_FAILED;
-    };
-    if theme.user_id != commander || theme.pos != pos || theme.upload_time == 0 {
-        return RESULT_FAILED;
-    }
-    theme.upload_time = 0;
-    theme.like_count = 0;
-    theme.fav_count = 0;
-    lists.custom.insert(id.clone(), theme.encode_to_vec());
-    lists.collected.remove(&id);
-    RESULT_OK
-}
-
-fn uncollect_theme(lists: &mut ThemeLists, id: &str) -> i32 {
-    if id.is_empty() || id.len() > MAX_THEME_ID_BYTES {
-        return RESULT_FAILED;
-    }
-    if lists.collected.remove(id).is_some() {
-        RESULT_OK
-    } else {
-        RESULT_FAILED
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -270,26 +199,6 @@ mod tests {
     }
 
     #[test]
-    fn unpublishing_keeps_draft_but_clears_public_counters_and_collection() {
-        let mut value = lists();
-        assert_eq!(unpublish_template(&mut value, 7, 1), RESULT_OK);
-        let saved = proto::Dormtheme::decode(value.custom["71"].as_slice()).unwrap();
-        assert_eq!(
-            (saved.upload_time, saved.like_count, saved.fav_count),
-            (0, 0, 0)
-        );
-        assert!(!value.collected.contains_key("71"));
-        assert_eq!(unpublish_template(&mut value, 7, 1), RESULT_FAILED);
-    }
-
-    #[test]
-    fn cancelling_collection_is_successful_once() {
-        let mut value = lists();
-        assert_eq!(uncollect_theme(&mut value, "71"), RESULT_OK);
-        assert_eq!(uncollect_theme(&mut value, "71"), RESULT_FAILED);
-    }
-
-    #[test]
     fn valid_theme_report_is_accepted_for_the_client_callback() {
         let request = proto::Cs19129 {
             target_id: 8,
@@ -320,22 +229,12 @@ pub mod alternative {
     const RESULT_OK: i32 = 0;
     const RESULT_FAILED: i32 = 1;
     const RESULT_NOT_FOUND: i32 = 20;
-    const MAX_THEME_SLOTS: u32 = 10;
-
     pub struct Like;
     impl Packet for Like {
         const REQUEST: u16 = 19121;
         const RESPONSE: u16 = 19122;
         type Request = proto::Cs19121;
         type Response = proto::Sc19122;
-    }
-
-    pub struct Delete;
-    impl Packet for Delete {
-        const REQUEST: u16 = 19123;
-        const RESPONSE: u16 = 19124;
-        type Request = proto::Cs19123;
-        type Response = proto::Sc19124;
     }
 
     pub fn like(
@@ -351,21 +250,6 @@ pub mod alternative {
             .and_then(Result::ok)
             .unwrap_or(RESULT_FAILED);
         Some(proto::Sc19122 { result })
-    }
-
-    pub fn delete(
-        ctx: &Ctx<'_>,
-        commander: Commander,
-        request: proto::Cs19123,
-    ) -> Option<proto::Sc19124> {
-        let result = ctx
-            .player_state?
-            .write(Some(commander.0), |doc| {
-                Ok::<i32, ()>(delete_state(doc, commander, request.pos))
-            })
-            .and_then(Result::ok)
-            .unwrap_or(RESULT_FAILED);
-        Some(proto::Sc19124 { result })
     }
 
     fn like_state(
@@ -399,33 +283,6 @@ pub mod alternative {
         RESULT_OK
     }
 
-    fn delete_state(
-        doc: &mut crate::player::document::PlayerDocument,
-        commander: Commander,
-        pos: u32,
-    ) -> i32 {
-        if !(1..=MAX_THEME_SLOTS).contains(&pos) {
-            return RESULT_FAILED;
-        }
-        let Some(lists) = doc.theme_lists.as_mut() else {
-            return RESULT_FAILED;
-        };
-        let id = format!("{}{}", commander.0, pos);
-        let Some(bytes) = lists.custom.get(&id) else {
-            return RESULT_FAILED;
-        };
-        let Ok(theme) = proto::Dormtheme::decode(bytes.as_slice()) else {
-            return RESULT_FAILED;
-        };
-        if theme.user_id != commander.0 || theme.pos != pos {
-            return RESULT_FAILED;
-        }
-        lists.custom.remove(&id);
-        lists.collected.remove(&id);
-        lists.liked.remove(&id);
-        RESULT_OK
-    }
-
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -456,23 +313,6 @@ pub mod alternative {
             let saved = proto::Dormtheme::decode(lists.custom["other"].as_slice()).unwrap();
             assert_eq!(saved.like_count, 1);
             assert!(lists.liked.contains("other"));
-        }
-
-        #[test]
-        fn deleting_a_theme_clears_local_collection_and_like_state() {
-            let mut doc = crate::player::document::PlayerDocument::default();
-            let mut lists = crate::backyard::theme_lists::ThemeLists::default();
-            lists
-                .custom
-                .insert("71".to_owned(), theme("71", 7, 1, 123).encode_to_vec());
-            lists.collected.insert("71".to_owned(), 123);
-            lists.liked.insert("71".to_owned());
-            doc.theme_lists = Some(lists);
-            assert_eq!(delete_state(&mut doc, Commander(7), 1), RESULT_OK);
-            let lists = doc.theme_lists.unwrap();
-            assert!(!lists.custom.contains_key("71"));
-            assert!(!lists.collected.contains_key("71"));
-            assert!(!lists.liked.contains("71"));
         }
     }
 }

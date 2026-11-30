@@ -124,28 +124,6 @@ impl TaskState {
         })
     }
 
-    pub(crate) fn add_manual_tasks(&mut self, ids: &[u32], now: u32) -> Vec<TaskAdd> {
-        let mut added = Vec::new();
-        for id in ids {
-            if self.entries.contains_key(id) {
-                continue;
-            }
-            let entry = TaskEntry {
-                progress: 0,
-                accept_time: now,
-                submit_time: 0,
-            };
-            self.entries.insert(*id, entry.clone());
-            added.push(TaskAdd {
-                id: *id,
-                progress: 0,
-                accept_time: now,
-                submit_time: Some(0),
-            });
-        }
-        added
-    }
-
     pub(crate) fn is_finished(&self, id: u32, base: &Sc20001) -> bool {
         self.get(id, base)
             .is_some_and(|entry| entry.submit_time != 0)

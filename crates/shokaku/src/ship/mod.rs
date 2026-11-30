@@ -21,7 +21,6 @@ pub mod p17_social;
 pub mod packets;
 pub mod phantom;
 pub mod preference;
-pub mod progress;
 pub mod random_flagship;
 pub mod rename;
 pub mod routes;

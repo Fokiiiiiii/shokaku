@@ -12,7 +12,6 @@ pub mod dress;
 pub mod extra;
 pub mod fishing_exchange;
 pub(crate) mod greeting;
-pub mod misc_packets;
 pub mod name;
 pub mod order_manage;
 pub mod order_ops;

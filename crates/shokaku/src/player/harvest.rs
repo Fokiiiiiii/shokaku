@@ -1,7 +1,6 @@
 use crate::{
     inventory::ledger::{Cost, Drop, DropKind, Inventory},
     network::router::{Commander, Ctx, Reply},
-    packet::Packet,
     proto::{Cs11013, Resource, Sc11003, Sc11004, Sc11014},
 };
 use prost::Message;
@@ -10,15 +9,6 @@ const INVALID_OPERATION: u32 = 1;
 const DATABASE_ERROR: u32 = 11;
 const SYSTEM_ERROR: u32 = 12;
 const FULL_RESOURCE_BAG: u32 = 111;
-
-pub struct HarvestResource;
-
-impl Packet for HarvestResource {
-    const REQUEST: u16 = 11013;
-    const RESPONSE: u16 = 11014;
-    type Request = Cs11013;
-    type Response = Sc11014;
-}
 
 pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs11013) -> Option<Reply<Sc11014>> {
     let (resource_id, field_id, technology_group) = match request.r#type {

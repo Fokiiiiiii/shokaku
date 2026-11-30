@@ -416,32 +416,39 @@ pub struct CommanderTemplate {
 }
 
 #[derive(Clone, Debug, Deserialize)]
-pub(crate) struct CommissionConfig {
-    #[serde(default)]
-    pub(crate) r#type: u32,
-    #[serde(default)]
-    pub(crate) time: u32,
-    #[serde(default)]
-    pub(crate) exp: u32,
-    #[serde(default, deserialize_with = "numbered_entries")]
-    pub(crate) drop_display: Vec<CommissionDisplay>,
-    #[serde(default)]
-    pub(crate) special_drop: Option<Value>,
-    #[serde(default)]
-    pub(crate) collect_time: u32,
-    #[serde(default)]
-    pub(crate) ship_num: u32,
-    #[serde(default)]
-    pub(crate) ship_lv: u32,
-    #[serde(default, deserialize_with = "numbered_values")]
-    pub(crate) ship_type: Vec<u32>,
+struct CommissionConfig {
+    #[serde(default, rename = "type")]
+    _type: u32,
+    #[serde(default, rename = "time")]
+    _time: u32,
+    #[serde(default, rename = "exp")]
+    _exp: u32,
+    #[serde(
+        default,
+        rename = "drop_display",
+        deserialize_with = "numbered_entries"
+    )]
+    _drop_display: Vec<CommissionDisplay>,
+    #[serde(default, rename = "special_drop")]
+    _special_drop: Option<Value>,
+    #[serde(default, rename = "collect_time")]
+    _collect_time: u32,
+    #[serde(default, rename = "ship_num")]
+    _ship_num: u32,
+    #[serde(default, rename = "ship_lv")]
+    _ship_lv: u32,
+    #[serde(default, rename = "ship_type", deserialize_with = "numbered_values")]
+    _ship_type: Vec<u32>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
-pub(crate) struct CommissionDisplay {
-    pub(crate) r#type: u32,
-    pub(crate) id: u32,
-    pub(crate) nums: String,
+struct CommissionDisplay {
+    #[serde(rename = "type")]
+    _type: u32,
+    #[serde(rename = "id")]
+    _id: u32,
+    #[serde(rename = "nums")]
+    _nums: String,
 }
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct CommanderTalentTemplate {
@@ -1348,29 +1355,6 @@ impl GameData {
         self.ship_levels.as_ref()?.keys().next_back().copied()
     }
 
-    pub fn next_ship_max_level(&self, current: u32) -> Option<u32> {
-        self.ship_levels
-            .as_ref()?
-            .values()
-            .filter(|row| row.level_limit == Some(1) && row.id > current)
-            .map(|row| row.id)
-            .min()
-    }
-
-    pub fn ship_max_level_cost(&self, current: u32, rarity: u32) -> Option<Vec<[u32; 3]>> {
-        let row = self.ship_levels.as_ref()?.get(&current)?;
-        match rarity {
-            2 => Some(row.need_item_rarity2.clone()),
-            3 => Some(row.need_item_rarity3.clone()),
-            4 => Some(row.need_item_rarity4.clone()),
-            5 => Some(row.need_item_rarity5.clone()),
-            6 => Some(row.need_item_rarity6.clone()),
-            _ => None,
-        }
-    }
-    pub fn ship_level_exp(&self, level: u32) -> Option<u32> {
-        self.ship_levels.as_ref()?.get(&level)?.exp
-    }
     pub fn gameset(&self, key: &str) -> Option<&GameSetEntry> {
         self.gamesets.get(key)
     }
@@ -1435,10 +1419,6 @@ impl GameData {
     }
     pub(crate) fn expedition(&self, id: u32) -> Option<&Expedition> {
         self.expeditions.get(&id)
-    }
-
-    pub(crate) fn commission(&self, id: u32) -> Option<CommissionConfig> {
-        CommissionConfig::deserialize(self.collection_templates.get(&id)?).ok()
     }
 
     pub(crate) fn world_table(&self, table: &str) -> Option<&BTreeMap<u32, Value>> {
@@ -1508,16 +1488,6 @@ impl GameData {
         &self.activity_map_event_list
     }
 
-    pub fn game_room_shops(&self) -> impl Iterator<Item = (u32, &Value)> {
-        self.game_room_shop.iter().map(|(id, value)| (*id, value))
-    }
-
-    pub fn activity_map_event_rows(&self) -> impl Iterator<Item = (u32, &Value)> {
-        self.activity_map_event_list
-            .iter()
-            .map(|(id, value)| (*id, value))
-    }
-
     pub fn child2_site_normal(&self, id: u32) -> Option<&Value> {
         self.child2_site_normal.get(&id)
     }
@@ -1548,10 +1518,6 @@ impl GameData {
 
     pub fn party_invitation(&self, id: u32) -> Option<&Value> {
         self.party_invitations.get(&id)
-    }
-
-    pub fn newserver_shop_goods(&self, id: u32) -> Option<&Value> {
-        self.newserver_shop.get(&id)
     }
 
     pub fn atelier_item(&self, id: u32) -> Option<&Value> {

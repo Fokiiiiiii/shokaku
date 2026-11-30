@@ -10,18 +10,9 @@ use prost::Message;
 use serde_json::Value;
 use std::collections::BTreeSet;
 
-const QUICK_FINISH_ITEM: u32 = 15_003;
 const MAX_MOD_MATERIALS: usize = 12;
 const MAX_DEVELOPED_SHIPS: usize = 1_024;
 const ATTR_IDS: [u32; 5] = [2, 3, 4, 5, 6];
-
-pub struct QuickFinish;
-impl Packet for QuickFinish {
-    const REQUEST: u16 = 12_008;
-    const RESPONSE: u16 = 12_009;
-    type Request = proto::Cs12008;
-    type Response = proto::Sc12009;
-}
 
 pub struct Remould;
 impl Packet for Remould {
@@ -45,111 +36,6 @@ impl Packet for ShipMaintenance {
     const RESPONSE: u16 = 12_021;
     type Request = proto::Cs12020;
     type Response = proto::Sc12021;
-}
-
-pub fn quick_finish(
-    ctx: &Ctx<'_>,
-    commander: Commander,
-    request: proto::Cs12008,
-) -> Option<proto::Sc12009> {
-    let snapshot = ctx.snapshot?;
-    let base = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
-    let outcome = ctx.player_state?.write(Some(commander.0), |doc| {
-        let baseline = snapshot
-            .frames()
-            .find(|frame| frame.packet_id == 12024)
-            .and_then(|frame| proto::Sc12024::decode(frame.payload.as_slice()).ok())
-            .map_or_else(Vec::new, |state| state.worklist_list);
-        let baseline_count = baseline.len();
-        let mut selected = BTreeSet::new();
-        let mut positions = Vec::new();
-        for pos in request.pos_list {
-            if pos == 0 || !selected.insert(pos) {
-                continue;
-            }
-            let index = usize::try_from(pos - 1).map_err(|_| ())?;
-            if index < baseline_count {
-                let build = baseline.get(index).ok_or(())?;
-                let finish_time = doc
-                    .ship_build_updates
-                    .get(&pos)
-                    .copied()
-                    .unwrap_or(build.finish_time);
-                if finish_time <= ctx.clock.unix_seconds() {
-                    continue;
-                }
-                doc.ship_build_updates.insert(pos, ctx.clock.unix_seconds());
-            } else {
-                let local = index - baseline_count;
-                let build = doc.ship_builds.get_mut(local).ok_or(())?;
-                if build.finish_time <= ctx.clock.unix_seconds() {
-                    continue;
-                }
-                build.finish_time = ctx.clock.unix_seconds();
-            }
-            positions.push(pos);
-        }
-        if positions.is_empty() {
-            return Err(());
-        }
-        let ledger = base
-            .spend(
-                &doc.inventory.clone().unwrap_or_default(),
-                &positions
-                    .iter()
-                    .map(|_| Cost {
-                        kind: DropKind::Item,
-                        id: QUICK_FINISH_ITEM,
-                        count: 1,
-                    })
-                    .collect::<Vec<_>>(),
-            )
-            .map_err(|_| ())?;
-        doc.inventory = Some(ledger);
-        let now = ctx.clock.unix_seconds();
-        let mut placed_finish = now;
-        for index in 0..baseline_count + doc.ship_builds.len() {
-            let position = u32::try_from(index + 1).map_err(|_| ())?;
-            let (finish, duration) = if index < baseline_count {
-                let build = baseline.get(index).ok_or(())?;
-                (
-                    doc.ship_build_updates
-                        .get(&position)
-                        .copied()
-                        .unwrap_or(build.finish_time),
-                    build.time,
-                )
-            } else {
-                let build = doc.ship_builds.get(index - baseline_count).ok_or(())?;
-                (build.finish_time, crate::ship::packets::BUILDING_TIME)
-            };
-            let started_at = finish.saturating_sub(duration);
-            if started_at > now {
-                let next_finish = placed_finish.saturating_add(duration);
-                if index < baseline_count {
-                    doc.ship_build_updates.insert(position, next_finish);
-                } else if let Some(build) = doc.ship_builds.get_mut(index - baseline_count) {
-                    build.finish_time = next_finish;
-                }
-                placed_finish = next_finish;
-            } else {
-                placed_finish = placed_finish.max(finish);
-            }
-        }
-        Ok::<_, ()>(positions)
-    });
-    let result = outcome?;
-    match result {
-        Ok(pos_list) => Some(proto::Sc12009 {
-            result: 0,
-            pos_list,
-        }),
-        Err(StoreError::Rejected(_)) => Some(proto::Sc12009 {
-            result: 1,
-            pos_list: Vec::new(),
-        }),
-        Err(StoreError::Persist(_)) => None,
-    }
 }
 
 pub fn remould(

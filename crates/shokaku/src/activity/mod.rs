@@ -15,6 +15,5 @@ pub mod queries;
 pub mod routes;
 pub mod task_progress;
 pub mod task_quick;
-pub mod task_submit;
 pub mod tasks;
 pub mod vote_packets;

@@ -9,15 +9,7 @@ packet!(BossPage, Cs26031, Sc26032, 26031);
 packet!(AtelierRequest, Cs26051, Sc26052, 26051);
 packet!(AtelierComposite, Cs26053, Sc26054, 26053);
 packet!(AtelierRefreshBuff, Cs26055, Sc26056, 26055);
-packet!(CityRebuildData, Cs26060, Sc26061, 26060);
-packet!(CityRebuildRecruited, Cs26062, Sc26063, 26062);
-packet!(CityRebuildBuild, Cs26064, Sc26065, 26064);
-packet!(CityRebuildBuff, Cs26066, Sc26067, 26066);
-packet!(CityRebuildResult, Cs26068, Sc26069, 26068);
-packet!(CityRebuildChooseLevel, Cs26070, Sc26071, 26070);
-packet!(CityRebuildStart, Cs26072, Sc26073, 26072);
 packet!(CollabBossRushData, Cs26081, Sc26082, 26081);
-packet!(ActivityItems, Cs26106, Sc26107, 26106);
 packet!(NewServerShop, Cs26041, Sc26042, 26041);
 packet!(NewServerShopBuy, Cs26043, Sc26044, 26043);
 

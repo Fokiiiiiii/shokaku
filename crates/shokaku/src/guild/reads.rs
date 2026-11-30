@@ -148,3 +148,20 @@ mod tests {
         assert_eq!(rank.counts(1_707_058_800, "JP"), [0, 1, 2]);
     }
 }
+
+#[test]
+fn guild_rank_wire_rows_match_the_client_descriptor() {
+    use crate::proto::RankInfo;
+    use prost::Message;
+    let response = crate::proto::Sc62030 {
+        list: vec![RankInfo {
+            period: 1,
+            rankuserinfo: vec![crate::proto::RankUserInfo {
+                user_id: 17,
+                count: 0,
+            }],
+        }],
+    };
+    let decoded = crate::proto::Sc62030::decode(response.encode_to_vec().as_slice()).unwrap();
+    assert_eq!(decoded.list[0].rankuserinfo[0].user_id, 17);
+}

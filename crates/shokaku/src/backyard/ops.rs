@@ -14,7 +14,6 @@ const MAX_NAME_CHARS: usize = 20;
 const MAX_FLOORS: u32 = 2;
 const MAX_DORM_LEVEL: u32 = 4;
 const MAX_SHIPS_PER_FLOOR: usize = 6;
-const TRAINING_INTERVAL_SECONDS: u32 = 15 * 60;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -213,7 +212,7 @@ pub fn add_ship(
             dorm.next_timestamp = ctx
                 .clock
                 .unix_seconds()
-                .saturating_add(TRAINING_INTERVAL_SECONDS);
+                .saturating_add(super::extra::settlement_interval(ctx, dorm.lv));
         }
         super::pop::seed_ticks(doc, &dorm, ctx.clock.unix_seconds().max(1));
         save_snapshot(doc, &dorm);

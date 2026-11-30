@@ -5,14 +5,6 @@ use prost::Message;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-pub struct ShopRefresh;
-impl crate::packet::Packet for ShopRefresh {
-    const REQUEST: u16 = 21020;
-    const RESPONSE: u16 = 21021;
-    type Request = Cs21020;
-    type Response = Sc21021;
-}
-
 pub struct SeasonOrOrderSync;
 impl crate::packet::Packet for SeasonOrOrderSync {
     const REQUEST: u16 = 21024;
@@ -78,82 +70,6 @@ fn transact<T>(
         }
         doc.island = Some(saved);
         Ok(value)
-    })
-}
-
-pub fn shop_refresh(ctx: &Ctx<'_>, commander: Commander, request: Cs21020) -> Option<Sc21021> {
-    let result = transact(ctx, commander, |snapshot, config, now, region, _| {
-        let normal = config.normal_shops.get(&request.shop_id)?;
-        if normal.refresh_set == 0 || normal.refresh_free > 1 {
-            return None;
-        }
-        let existing = snapshot
-            .island
-            .private_data
-            .as_ref()?
-            .shop_list
-            .iter()
-            .find(|shop| shop.id == request.shop_id)?
-            .clone();
-        if existing.exist_time <= now || existing.refresh_count >= normal.refresh_set {
-            return None;
-        }
-        let mut cost = None;
-        if !(normal.refresh_free == 1 && existing.refresh_count == 0) {
-            let values = normal.refresh_player.as_array()?;
-            if values.len() >= 3 {
-                let kind = values[0].as_u64()? as u32;
-                let id = values[1].as_u64()? as u32;
-                let amount = values[2].as_u64()? as u32;
-                if amount > 0 {
-                    if kind != 41 {
-                        return None;
-                    }
-                    cost = Some((id, amount));
-                }
-            }
-        }
-        if let Some((id, amount)) = cost {
-            let item = snapshot
-                .island
-                .private_data
-                .as_mut()?
-                .item_list
-                .iter_mut()
-                .find(|item| item.id == id)?;
-            item.num = item.num.checked_sub(amount)?;
-            snapshot
-                .island
-                .private_data
-                .as_mut()?
-                .item_list
-                .retain(|item| item.num > 0);
-        }
-        let private = snapshot.island.private_data.as_mut()?;
-        let shop = private
-            .shop_list
-            .iter_mut()
-            .find(|shop| shop.id == request.shop_id)?;
-        shop.refresh_count = shop.refresh_count.checked_add(1)?;
-        shop.goods_list.clear();
-        let info = crate::island::shop::get_shop(
-            config,
-            snapshot,
-            request.shop_id,
-            now,
-            crate::island::shop::anchor(region),
-        )?;
-        Some(info)
-    })?;
-    Some(match result {
-        Ok(shop_info) => Sc21021 {
-            result: 0,
-            shop_info: Some(shop_info),
-        },
-        Err(_) => Sc21021 {
-            result: 1,
-            shop_info: None,
-        },
     })
 }
 
@@ -238,9 +154,23 @@ fn reset_season(
 
 pub(crate) const SEASON_REVIEW_POINTS: u32 = 4;
 
-pub fn use_item(_ctx: &Ctx<'_>, _commander: Commander, _request: Cs21026) -> Option<Sc21027> {
+pub fn use_item(ctx: &Ctx<'_>, commander: Commander, request: Cs21026) -> Option<Sc21027> {
+    let result = transact(ctx, commander, |snapshot, config, _, _, _| {
+        if request.count == 0 || config.items.get(&request.id)?.usage != "usage_island_gift" {
+            return None;
+        }
+        let items = &mut snapshot.island.private_data.as_mut()?.item_list;
+        let index = items.iter().position(|entry| entry.id == request.id)?;
+        let remaining = items[index].num.checked_sub(request.count)?;
+        if remaining == 0 {
+            items.remove(index);
+        } else {
+            items[index].num = remaining;
+        }
+        Some(())
+    });
     Some(Sc21027 {
-        result: 1,
+        result: u32::from(!matches!(result, Some(Ok(())))),
         drop_list: Vec::new(),
         ship_list: Vec::new(),
     })

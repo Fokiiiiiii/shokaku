@@ -653,42 +653,15 @@ mod tests {
 
 pub mod alternative {
     use crate::{
-        login::roster::Roster,
         network::router::{Commander, Ctx},
         packet::Packet,
         proto::*,
     };
-    use prost::Message;
     use serde::{Deserialize, Serialize};
     use std::collections::{BTreeMap, BTreeSet};
 
     const MAX_AWARD_INDEX: u32 = 3;
-    const MAX_DAILY_DISCUSSIONS: u32 = 1;
     const MAX_DISCUSSION_LENGTH: usize = 100;
-    const SERVER_DAY_SECONDS: u32 = 86_400;
-    const DISCUSSION_NICKNAME: &str = "Commander";
-
-    const COLLECTION_RULES: &[(u32, &[u32], &[u32])] = &[
-        (1, &[10701, 20601, 30603], &[4, 10, 13]),
-        (2, &[20121, 10117, 30105], &[6, 12, 15]),
-        (3, &[10105, 10106, 10107], &[4, 10, 13]),
-        (4, &[10111, 10112, 10113, 10114, 10115], &[7, 17, 22]),
-        (5, &[10203, 10204, 10205], &[6, 12, 15]),
-        (6, &[10206, 10207, 10208], &[7, 13, 16]),
-        (7, &[10303, 10304, 10305], &[6, 12, 15]),
-        (8, &[10306, 10307], &[4, 8, 10]),
-        (9, &[10702, 10703, 10705], &[6, 12, 15]),
-        (10, &[10705, 10706, 10707], &[7, 13, 16]),
-        (11, &[10504, 10502, 10103, 10104], &[5, 13, 17]),
-        (12, &[20108, 20109, 20110], &[3, 9, 12]),
-        (13, &[20201, 20202, 20203], &[5, 11, 14]),
-        (14, &[20501, 20502], &[5, 9, 11]),
-        (15, &[20503, 20504], &[4, 8, 10]),
-        (16, &[20401, 20402, 20403], &[7, 13, 16]),
-        (17, &[20301, 20302, 20303, 20304, 20305], &[10, 20, 25]),
-        (18, &[40201, 40202, 40203], &[3, 9, 12]),
-    ];
-
     #[derive(Clone, Default, Serialize, Deserialize)]
     #[serde(deny_unknown_fields)]
     pub struct ShipCollectionState {
@@ -738,115 +711,12 @@ pub mod alternative {
         }
     }
 
-    fn claim_award(state: &mut ShipCollectionState, id: u32, index: u32) -> Result<(), u32> {
-        if id == 0 || index == 0 || index > MAX_AWARD_INDEX {
-            return Err(1);
-        }
-        let last = state.awards.get(&id).copied().unwrap_or(0);
-        if index != last + 1 {
-            return Err(1);
-        }
-        state.awards.insert(id, index);
-        Ok(())
-    }
-
-    fn award_eligible(id: u32, index: u32, stars: &BTreeMap<u32, u32>) -> bool {
-        if index == 0 {
-            return false;
-        }
-        let Some((_, groups, levels)) = COLLECTION_RULES.iter().find(|(key, _, _)| *key == id)
-        else {
-            return false;
-        };
-        let Some(required) = levels.get(index.saturating_sub(1) as usize) else {
-            return false;
-        };
-        groups
-            .iter()
-            .map(|group| stars.get(group).copied().unwrap_or(0))
-            .sum::<u32>()
-            >= *required
-    }
-
-    pub struct Award;
-    impl Packet for Award {
-        const REQUEST: u16 = 17005;
-        const RESPONSE: u16 = 17006;
-        type Request = Cs17005;
-        type Response = Sc17006;
-    }
-
-    pub struct Fetch;
-    impl Packet for Fetch {
-        const REQUEST: u16 = 17101;
-        const RESPONSE: u16 = 17102;
-        type Request = Cs17101;
-        type Response = Sc17102;
-    }
-
-    pub struct Post;
-    impl Packet for Post {
-        const REQUEST: u16 = 17103;
-        const RESPONSE: u16 = 17104;
-        type Request = Cs17103;
-        type Response = Sc17104;
-    }
-
     pub struct Review;
     impl Packet for Review {
         const REQUEST: u16 = 17105;
         const RESPONSE: u16 = 17106;
         type Request = Cs17105;
         type Response = Sc17106;
-    }
-
-    fn owned_groups(ctx: &Ctx<'_>, commander: Commander) -> Option<BTreeSet<u32>> {
-        let snapshot = ctx.snapshot?;
-        let state = ctx.player_state?;
-        let ids = state.read(Some(commander.0), |doc| {
-            Roster::new(snapshot, ctx.grant, doc).owned_ids().clone()
-        })?;
-        Some(ids.into_iter().map(|id| id / 10).collect())
-    }
-
-    fn owned_stars(ctx: &Ctx<'_>, groups: &BTreeSet<u32>) -> BTreeMap<u32, u32> {
-        let info = ctx
-            .snapshot
-            .and_then(|snapshot| snapshot.payload(17001))
-            .and_then(|payload| Sc17001::decode(payload).ok());
-        let recorded: BTreeMap<_, _> = info
-            .into_iter()
-            .flat_map(|info| info.ship_info_list)
-            .map(|ship| (ship.id, ship.star))
-            .collect();
-        let templates: BTreeMap<_, _> = groups
-            .iter()
-            .filter_map(|group| {
-                ctx.gamedata
-                    .and_then(|data| data.ship_template(group.saturating_mul(10).saturating_add(1)))
-                    .and_then(|template| template.star)
-                    .map(|star| (*group, star))
-            })
-            .collect();
-        groups
-            .iter()
-            .map(|group| {
-                let star = recorded.get(group).copied().unwrap_or_default();
-                let template_star = templates.get(group).copied().unwrap_or_default();
-                (*group, star.max(template_star))
-            })
-            .collect()
-    }
-
-    fn read_state<R>(
-        ctx: &Ctx<'_>,
-        commander: Commander,
-        f: impl FnOnce(&ShipCollectionState) -> R,
-    ) -> Option<R> {
-        ctx.player_state?.read(Some(commander.0), |doc| {
-            let state = doc.ship_collection.clone().unwrap_or_default();
-            f(&state)
-        })
     }
 
     fn update_state<R>(
@@ -864,111 +734,6 @@ pub mod alternative {
             crate::player::store::StoreError::Rejected(code) => code,
             crate::player::store::StoreError::Persist(_) => 1,
         }))
-    }
-
-    pub fn award(ctx: &Ctx<'_>, commander: Commander, request: Cs17005) -> Option<Sc17006> {
-        let groups = owned_groups(ctx, commander)?;
-        let stars = owned_stars(ctx, &groups);
-        if !award_eligible(request.id, request.award_index, &stars) {
-            return Some(Sc17006 { result: 1 });
-        }
-        let result = update_state(ctx, commander, |state| {
-            claim_award(state, request.id, request.award_index)
-        })?;
-        Some(Sc17006 {
-            result: result.map_or_else(|code| code, |_| 0),
-        })
-    }
-
-    fn discussion_info(state: &ShipCollectionState, group_id: u32, now: u32) -> ShipDiscussInfo {
-        let day = now / SERVER_DAY_SECONDS;
-        let mut discussions: Vec<_> = state
-            .discussions
-            .iter()
-            .filter(|item| item.ship_group_id == group_id)
-            .collect();
-        discussions.sort_by_key(|item| std::cmp::Reverse(item.id));
-        let daily_count = discussions
-            .iter()
-            .filter(|item| item.posted_day == day)
-            .count() as u32;
-        ShipDiscussInfo {
-            ship_group_id: group_id,
-            discuss_count: discussions.len() as u32,
-            heart_count: 0,
-            discuss_list: discussions
-                .into_iter()
-                .map(|item| DiscussInfo {
-                    id: item.id,
-                    good_count: item.good_count,
-                    nick_name: DISCUSSION_NICKNAME.to_string(),
-                    context: item.context.clone(),
-                    bad_count: item.bad_count,
-                })
-                .collect(),
-            daily_discuss_count: daily_count,
-        }
-    }
-
-    pub fn fetch(ctx: &Ctx<'_>, commander: Commander, request: Cs17101) -> Option<Sc17102> {
-        if request.ship_group_id == 0 {
-            return None;
-        }
-        let state = read_state(ctx, commander, |state| {
-            discussion_info(state, request.ship_group_id, ctx.clock.unix_seconds())
-        })?;
-        Some(Sc17102 {
-            ship_discuss: state,
-        })
-    }
-
-    pub fn post(ctx: &Ctx<'_>, commander: Commander, request: Cs17103) -> Option<Sc17104> {
-        let group_id = request.ship_group_id;
-        let now = ctx.clock.unix_seconds();
-        let day = now / SERVER_DAY_SECONDS;
-        let owned = owned_groups(ctx, commander)?;
-        let result = if group_id == 0 || !owned.contains(&group_id) {
-            Err(1)
-        } else if request.context.trim().is_empty() {
-            Err(2012)
-        } else if request.context.chars().count() > MAX_DISCUSSION_LENGTH {
-            Err(2011)
-        } else {
-            update_state(ctx, commander, |state| {
-                if state
-                    .discussions
-                    .iter()
-                    .filter(|item| item.ship_group_id == group_id && item.posted_day == day)
-                    .count() as u32
-                    >= MAX_DAILY_DISCUSSIONS
-                {
-                    return Err(6);
-                }
-                state.next_discussion_id =
-                    state.next_discussion_id.checked_add(1).ok_or(1u32)?.max(1);
-                state.discussions.push(StoredDiscussion {
-                    id: state.next_discussion_id,
-                    ship_group_id: group_id,
-                    context: request.context,
-                    posted_day: day,
-                    good_count: 0,
-                    bad_count: 0,
-                });
-                Ok(())
-            })?
-        };
-        let info = if result.is_ok() {
-            read_state(ctx, commander, |state| {
-                discussion_info(state, group_id, now)
-            })
-        } else {
-            None
-        };
-        Some(Sc17104 {
-            result: result.map_or_else(|code| code, |_| 0),
-            ship_discuss: info,
-            need_level: 0,
-        })
     }
 
     pub fn review(ctx: &Ctx<'_>, commander: Commander, request: Cs17105) -> Option<Sc17106> {
@@ -990,67 +755,6 @@ pub mod alternative {
         Some(Sc17106 {
             result: result.map_or_else(|code| code, |_| 0),
         })
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        #[test]
-        fn award_progress_is_sequential_and_persistent_in_state() {
-            let mut state = ShipCollectionState::default();
-            assert!(state.valid());
-            assert_eq!(claim_award(&mut state, 1, 1), Ok(()));
-            assert_eq!(claim_award(&mut state, 1, 1), Err(1));
-            assert_eq!(claim_award(&mut state, 1, 2), Ok(()));
-            assert_eq!(state.awards.get(&1), Some(&2));
-        }
-
-        #[test]
-        fn award_rejects_unknown_or_out_of_range_requests() {
-            let mut state = ShipCollectionState::default();
-            assert_eq!(claim_award(&mut state, 0, 1), Err(1));
-            assert_eq!(claim_award(&mut state, 1, 0), Err(1));
-            assert_eq!(claim_award(&mut state, 1, MAX_AWARD_INDEX + 1), Err(1));
-            assert!(state.awards.is_empty());
-        }
-
-        #[test]
-        fn collection_awards_require_the_configured_ship_stars() {
-            let stars = BTreeMap::from([(10701, 4), (20601, 3), (30603, 3)]);
-            assert!(award_eligible(1, 1, &stars));
-            assert!(award_eligible(1, 2, &stars));
-            assert!(!award_eligible(1, 3, &stars));
-            assert!(!award_eligible(999, 1, &stars));
-        }
-
-        #[test]
-        fn discussion_info_counts_today_and_returns_latest_first() {
-            let state = ShipCollectionState {
-                discussions: vec![
-                    StoredDiscussion {
-                        id: 1,
-                        ship_group_id: 20,
-                        context: "first".into(),
-                        posted_day: 1,
-                        good_count: 0,
-                        bad_count: 0,
-                    },
-                    StoredDiscussion {
-                        id: 2,
-                        ship_group_id: 20,
-                        context: "today".into(),
-                        posted_day: 2,
-                        good_count: 1,
-                        bad_count: 0,
-                    },
-                ],
-                ..ShipCollectionState::default()
-            };
-            let info = discussion_info(&state, 20, 2 * SERVER_DAY_SECONDS);
-            assert_eq!(info.daily_discuss_count, 1);
-            assert_eq!(info.discuss_list[0].id, 2);
-        }
     }
 }
 pub use alternative::ShipCollectionState;

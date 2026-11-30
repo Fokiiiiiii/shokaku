@@ -2,7 +2,7 @@ use crate::{
     network::router::{Commander, Ctx},
     packet::Packet,
     player::{document::Membership, store::StoreError},
-    proto::{Cs60010, Cs62024, Sc60011, Sc62025},
+    proto::{Cs60010, Sc60011},
 };
 
 const INVALID_REQUEST: u32 = 1;
@@ -15,15 +15,6 @@ impl Packet for DissolveGuild {
     const RESPONSE: u16 = 60011;
     type Request = Cs60010;
     type Response = Sc60011;
-}
-
-pub struct GuildCapital;
-
-impl Packet for GuildCapital {
-    const REQUEST: u16 = 62024;
-    const RESPONSE: u16 = 62025;
-    type Request = Cs62024;
-    type Response = Sc62025;
 }
 
 pub fn dissolve(ctx: &Ctx<'_>, commander: Commander, request: Cs60010) -> Option<Sc60011> {
@@ -71,30 +62,4 @@ pub fn dissolve(ctx: &Ctx<'_>, commander: Commander, request: Cs60010) -> Option
         Err(StoreError::Rejected(())) | Err(StoreError::Persist(_)) => INVALID_REQUEST,
     };
     Some(Sc60011 { result })
-}
-
-pub fn capital(ctx: &Ctx<'_>, commander: Commander, request: Cs62024) -> Option<Sc62025> {
-    let state = ctx.player_state?;
-    if request.r#type != 0 {
-        return None;
-    }
-    let is_member = state.read(Some(commander.0), |document| {
-        if document.commander_id == commander.0
-            && matches!(document.guild_membership, Membership::Joined)
-        {
-            document.guild.is_some()
-        } else {
-            false
-        }
-    });
-    match is_member {
-        Some(true) => Some(Sc62025 {
-            result: 0,
-            capital: crate::guild::packets::BASE_CAPITAL,
-        }),
-        Some(false) | None => Some(Sc62025 {
-            result: INVALID_REQUEST,
-            capital: 0,
-        }),
-    }
 }

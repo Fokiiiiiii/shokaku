@@ -73,7 +73,8 @@ pub fn remove_ship(
                 .position(|ship| ship.id == request.ship_id && ship.id != 0)
                 .ok_or(())?;
             let (exp, consumed_food) = if dorm.ship_list[index].floor == 1 {
-                let (exp, food, _) = super::extra::settlement(&dorm, ctx.clock.unix_seconds());
+                let (exp, food, _, _) =
+                    super::extra::settlement_for(ctx, &dorm, ctx.clock.unix_seconds());
                 let training = dorm.ship_list.iter().filter(|ship| ship.floor == 1).count() as u32;
                 let awarded = super::extra::award_exp(ctx, doc, request.ship_id, exp)?;
                 (awarded, food / training)

@@ -1,5 +1,5 @@
 use crate::{
-    backyard::theme_lists::{ThemeLists, ThemeReport},
+    backyard::theme_lists::ThemeLists,
     network::router::{Commander, Ctx},
     packet::Packet,
     proto,
@@ -35,14 +35,6 @@ impl Packet for Collect {
     const RESPONSE: u16 = 19120;
     type Request = proto::Cs19119;
     type Response = proto::Sc19120;
-}
-
-pub struct Like;
-impl Packet for Like {
-    const REQUEST: u16 = 19121;
-    const RESPONSE: u16 = 19122;
-    type Request = proto::Cs19121;
-    type Response = proto::Sc19122;
 }
 
 pub fn legacy_list(
@@ -119,26 +111,6 @@ pub fn collect(
     Some(proto::Sc19120 { result })
 }
 
-pub fn like(
-    ctx: &Ctx<'_>,
-    commander: Commander,
-    request: proto::Cs19121,
-) -> Option<proto::Sc19122> {
-    let result = ctx.player_state?.read(Some(commander.0), |doc| {
-        let lists = doc.theme_lists.as_ref();
-        let Some(theme) =
-            lists.and_then(|lists| shared_theme(lists, &request.theme_id, request.upload_time))
-        else {
-            return RESULT_NOT_FOUND;
-        };
-        if theme.user_id == commander.0 {
-            return RESULT_FAILED;
-        }
-        RESULT_NOT_FOUND
-    })?;
-    Some(proto::Sc19122 { result })
-}
-
 fn shared_theme(lists: &ThemeLists, id: &str, upload_time: u32) -> Option<proto::Dormtheme> {
     if id.is_empty() || id.len() > 128 || upload_time == 0 {
         return None;
@@ -197,8 +169,6 @@ fn collect_theme(lists: &mut ThemeLists, id: &str, upload_time: u32) -> i32 {
 }
 use std::collections::BTreeSet;
 
-const MAX_REPORTS: usize = 128;
-const MAX_REPORT_NAME_CHARS: usize = 64;
 const MAX_THEME_ID_BYTES: usize = 128;
 
 pub struct Unshare;
@@ -215,14 +185,6 @@ impl Packet for Uncollect {
     const RESPONSE: u16 = 19128;
     type Request = proto::Cs19127;
     type Response = proto::Sc19128;
-}
-
-pub struct Report;
-impl Packet for Report {
-    const REQUEST: u16 = 19129;
-    const RESPONSE: u16 = 19130;
-    type Request = proto::Cs19129;
-    type Response = proto::Sc19130;
 }
 
 pub struct PreviewMd5;
@@ -301,43 +263,6 @@ pub fn uncollect(
     Some(proto::Sc19128 { result })
 }
 
-pub fn report(
-    ctx: &Ctx<'_>,
-    commander: Commander,
-    request: proto::Cs19129,
-) -> Option<proto::Sc19130> {
-    let result = if valid_report(&request) {
-        ctx.player_state
-            .and_then(|state| {
-                state
-                    .write(Some(commander.0), |doc| {
-                        let mut lists = doc.theme_lists.clone().unwrap_or_default();
-                        if lists.reports.len() >= MAX_REPORTS {
-                            return Ok::<i32, ()>(RESULT_FAILED);
-                        }
-                        lists.reports.push(ThemeReport {
-                            target_id: request.target_id,
-                            target_name: request.target_name.clone(),
-                            theme_id: request.theme_id.clone(),
-                            theme_name: request.theme_name.clone(),
-                            reason: request.reason,
-                        });
-                        if lists.valid() {
-                            doc.theme_lists = Some(lists);
-                            Ok(RESULT_OK)
-                        } else {
-                            Ok(RESULT_FAILED)
-                        }
-                    })
-                    .and_then(Result::ok)
-            })
-            .unwrap_or(RESULT_FAILED)
-    } else {
-        RESULT_FAILED
-    };
-    Some(proto::Sc19130 { result })
-}
-
 pub fn preview_md5(
     ctx: &Ctx<'_>,
     commander: Commander,
@@ -372,16 +297,6 @@ fn valid_theme_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= MAX_THEME_ID_BYTES && !id.chars().any(char::is_control)
 }
 
-fn valid_report(request: &proto::Cs19129) -> bool {
-    request.target_id != 0
-        && !request.target_name.trim().is_empty()
-        && request.target_name.chars().count() <= MAX_REPORT_NAME_CHARS
-        && valid_theme_id(&request.theme_id)
-        && !request.theme_name.trim().is_empty()
-        && request.theme_name.chars().count() <= MAX_REPORT_NAME_CHARS
-        && request.reason != 0
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -400,16 +315,6 @@ mod tests {
             custom: BTreeMap::from([(theme.id.clone(), theme.encode_to_vec())]),
             collected: BTreeMap::new(),
             ..Default::default()
-        }
-    }
-
-    fn report_request() -> proto::Cs19129 {
-        proto::Cs19129 {
-            target_id: 42,
-            target_name: "司令官".to_owned(),
-            theme_id: "4201".to_owned(),
-            theme_name: "テーマ".to_owned(),
-            reason: 1,
         }
     }
 
@@ -465,17 +370,6 @@ mod tests {
         assert_eq!(collect_theme(&mut values, "7-1", 100), RESULT_OK);
         assert_eq!(collect_theme(&mut values, "7-1", 100), RESULT_FAILED);
         assert_eq!(collect_theme(&mut values, "7-1", 99), RESULT_NOT_FOUND);
-    }
-
-    #[test]
-    fn report_accepts_client_report_and_rejects_empty_target_or_reason() {
-        let mut request = report_request();
-        assert!(valid_report(&request));
-        request.target_id = 0;
-        assert!(!valid_report(&request));
-        request = report_request();
-        request.reason = 0;
-        assert!(!valid_report(&request));
     }
 
     #[test]

@@ -21,14 +21,6 @@ const EDUCATE_ENDLESS_RANK_TYPE: u32 = 12;
 const EDUCATE_ATTR_RANK_TYPE: u32 = 13;
 const PAGE_SIZE: usize = 20;
 
-pub struct Page;
-impl Packet for Page {
-    const REQUEST: u16 = 18201;
-    const RESPONSE: u16 = 18202;
-    type Request = Cs18201;
-    type Response = Sc18202;
-}
-
 pub struct SelfRank;
 impl Packet for SelfRank {
     const REQUEST: u16 = 18203;

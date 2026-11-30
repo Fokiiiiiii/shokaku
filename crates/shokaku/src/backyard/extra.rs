@@ -32,14 +32,6 @@ impl Packet for ShipExp {
     type Response = proto::Sc19027;
 }
 
-pub struct Visit;
-impl Packet for Visit {
-    const REQUEST: u16 = 19101;
-    const RESPONSE: u16 = 19102;
-    type Request = proto::Cs19101;
-    type Response = proto::Sc19102;
-}
-
 pub struct Oss;
 impl Packet for Oss {
     const REQUEST: u16 = 19103;
@@ -70,7 +62,7 @@ pub(crate) fn save_dorm(doc: &mut PlayerDocument, dorm: &proto::Sc19001) {
     });
 }
 
-pub(super) fn settlement(dorm: &proto::Sc19001, now: u32) -> (u32, u32, u32) {
+fn settlement(dorm: &proto::Sc19001, now: u32) -> (u32, u32, u32) {
     let ship_count = dorm.ship_list.iter().filter(|ship| ship.floor == 1).count() as u32;
     let elapsed = now.saturating_sub(dorm.load_time);
     let ticks = elapsed / SETTLEMENT_INTERVAL_SECONDS;
@@ -81,6 +73,164 @@ pub(super) fn settlement(dorm: &proto::Sc19001, now: u32) -> (u32, u32, u32) {
         fed_ticks.saturating_mul(per_tick_food),
         now.saturating_add(SETTLEMENT_INTERVAL_SECONDS - elapsed % SETTLEMENT_INTERVAL_SECONDS),
     )
+}
+
+pub(super) fn settlement_interval(ctx: &Ctx<'_>, level: u32) -> u32 {
+    ctx.gamedata
+        .and_then(|data| data.backyard_config("dorm_data_template", level))
+        .and_then(configured_interval)
+        .unwrap_or(SETTLEMENT_INTERVAL_SECONDS)
+}
+
+fn configured_interval(level: &Value) -> Option<u32> {
+    u32::try_from(level.get("time")?.as_u64()?)
+        .ok()
+        .filter(|period| *period != 0)
+}
+
+pub(super) fn settlement_for(
+    ctx: &Ctx<'_>,
+    dorm: &proto::Sc19001,
+    now: u32,
+) -> (u32, u32, u32, u32) {
+    if let Some(configured) = ctx
+        .gamedata
+        .and_then(|data| configured_settlement_reward(data, dorm, now, snapshot_level(ctx)))
+    {
+        return configured;
+    }
+    let (exp, food, next_timestamp) = settlement(dorm, now);
+    (
+        exp,
+        food,
+        next_timestamp.saturating_sub(SETTLEMENT_INTERVAL_SECONDS),
+        next_timestamp,
+    )
+}
+
+fn snapshot_level(ctx: &Ctx<'_>) -> u32 {
+    ctx.snapshot
+        .and_then(|snapshot| snapshot.payload(11003))
+        .and_then(|payload| proto::Sc11003::decode(payload).ok())
+        .map(|profile| profile.level)
+        .unwrap_or(1)
+}
+
+fn configured_settlement_reward(
+    gamedata: &crate::player::gamedata::GameData,
+    dorm: &proto::Sc19001,
+    now: u32,
+    commander_level: u32,
+) -> Option<(u32, u32, u32, u32)> {
+    let level = gamedata.backyard_config("dorm_data_template", dorm.lv)?;
+    let period = configured_interval(level)?;
+    let start = if dorm.load_time == 0 {
+        now
+    } else {
+        dorm.load_time
+    };
+    let elapsed = now.saturating_sub(start);
+    let ticks = u64::from(elapsed / period);
+    let load_time = start.saturating_add((elapsed / period) * period);
+    let next_timestamp = load_time.saturating_add(period);
+    let training_ships = dorm.ship_list.iter().filter(|ship| ship.floor == 1).count();
+    if training_ships == 0 || ticks == 0 {
+        return Some((0, 0, load_time, next_timestamp));
+    }
+    let ratio = |name: &str| {
+        gamedata.gameset_number(&format!("dorm_{name}_ratio_by_{}", training_ships.min(6)))
+    };
+    let (
+        Some(exp_ratio),
+        Some(food_ratio),
+        Some(exp_base),
+        Some(comfort_degree),
+        Some(limit_base),
+        Some(limit_by_level),
+        Some(level_exp),
+        Some(level_consume),
+    ) = (
+        ratio("exp"),
+        ratio("food"),
+        gamedata.gameset_number("dorm_exp_base"),
+        gamedata.gameset_number("dorm_exp_ratio_comfort_degree"),
+        gamedata.gameset_number("dorm_exp_once_limit_base"),
+        gamedata.gameset_number("dorm_exp_once_limit_by_level"),
+        level
+            .get("exp")
+            .and_then(Value::as_u64)
+            .and_then(|value| u32::try_from(value).ok()),
+        level
+            .get("consume")
+            .and_then(Value::as_u64)
+            .and_then(|value| u32::try_from(value).ok()),
+    )
+    else {
+        return None;
+    };
+    let food_per_tick = u64::from(food_ratio) * u64::from(level_consume) / 100;
+    let fed_ticks = u64::from(dorm.food)
+        .checked_div(food_per_tick)
+        .map(|available_ticks| ticks.min(available_ticks))
+        .unwrap_or(ticks);
+    let comfort = dorm_comfort(gamedata, dorm, level);
+    let scaled_level_exp = f64::from(level_exp) * f64::from(comfort)
+        / f64::from(comfort.saturating_add(comfort_degree).max(1));
+    let exp_per_tick = f64::from(exp_ratio) / 100.0
+        * (f64::from(exp_base) + scaled_level_exp)
+        * (1.0 + 0.05 * f64::from(commander_level));
+    let cap = limit_base.saturating_add(limit_by_level.saturating_mul(commander_level));
+    let exp = (exp_per_tick * fed_ticks as f64)
+        .floor()
+        .max(0.0)
+        .min(f64::from(cap)) as u32;
+    let food = fed_ticks
+        .saturating_mul(food_per_tick)
+        .min(u64::from(dorm.food)) as u32;
+    Some((exp, food, load_time, next_timestamp))
+}
+
+fn dorm_comfort(
+    gamedata: &crate::player::gamedata::GameData,
+    dorm: &proto::Sc19001,
+    level: &Value,
+) -> u32 {
+    let groups = [1, 2, 3, 4, 5, 6, 7, 2, 2, 6, 2, 2, 2, 2, 2, 2];
+    let mut comfort_by_group = std::collections::BTreeMap::<u32, Vec<u32>>::new();
+    for owned in &dorm.furniture_id_list {
+        let Some(config) = gamedata.backyard_config("furniture_data_template", owned.id) else {
+            continue;
+        };
+        let kind = config.get("type").and_then(Value::as_u64).unwrap_or(2) as usize;
+        let group = groups.get(kind.saturating_sub(1)).copied().unwrap_or(2);
+        let comfort = config
+            .get("comfortable")
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as u32;
+        let values = comfort_by_group.entry(group).or_default();
+        values.extend(std::iter::repeat_n(comfort, owned.count.min(512) as usize));
+    }
+    let mut comfort = level
+        .get("comfortable")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as u32;
+    if dorm.floor_num >= 2 {
+        comfort = comfort.saturating_add(20);
+    }
+    if let Some(entries) = level.get("comfortable_count").and_then(Value::as_array) {
+        for entry in entries {
+            let Some(values) = entry.as_array() else {
+                continue;
+            };
+            let group = values.first().and_then(Value::as_u64).unwrap_or(0) as u32;
+            let count = values.get(1).and_then(Value::as_u64).unwrap_or(0) as usize;
+            if let Some(values) = comfort_by_group.get_mut(&group) {
+                values.sort_unstable_by(|left, right| right.cmp(left));
+                comfort = comfort.saturating_add(values.iter().take(count).copied().sum());
+            }
+        }
+    }
+    comfort
 }
 
 pub(super) fn award_exp(
@@ -306,12 +456,12 @@ pub fn ship_exp(
         let Some(mut dorm) = read_dorm(ctx, doc) else {
             return Ok::<_, ()>(None);
         };
-        let (exp, food, next_timestamp) = settlement(&dorm, now);
+        let (exp, food, load_time, next_timestamp) = settlement_for(ctx, &dorm, now);
         for ship in dorm.ship_list.iter().filter(|ship| ship.floor == 1) {
             award_exp(ctx, doc, ship.id, exp)?;
         }
         dorm.food = dorm.food.saturating_sub(food);
-        dorm.load_time = next_timestamp.saturating_sub(SETTLEMENT_INTERVAL_SECONDS);
+        dorm.load_time = load_time;
         dorm.load_exp = exp;
         dorm.load_food = food;
         dorm.next_timestamp = next_timestamp;
@@ -332,25 +482,6 @@ pub fn ship_exp(
                 next_timestamp: now.saturating_add(SETTLEMENT_INTERVAL_SECONDS),
             }),
     )
-}
-
-pub fn visit(
-    _ctx: &Ctx<'_>,
-    _commander: Commander,
-    _request: proto::Cs19101,
-) -> Option<proto::Sc19102> {
-    Some(proto::Sc19102 {
-        lv: 0,
-        food: 0,
-        food_max_increase: 0,
-        food_max_increase_count: 0,
-        ship_list: Vec::new(),
-        furniture_id_list: Vec::new(),
-        floor_num: 0,
-        exp_pos: 0,
-        furniture_put_list: Vec::new(),
-        name: String::new(),
-    })
 }
 
 pub fn oss(

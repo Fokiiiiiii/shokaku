@@ -1,8 +1,6 @@
 pub mod challenge2_packets;
 pub mod challenge_requests;
 pub mod commission_cancel;
-pub mod commission_finish;
-pub mod commission_flush;
 pub mod commission_run;
 pub mod commission_start;
 pub mod exercise_fleet;

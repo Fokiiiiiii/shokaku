@@ -5,14 +5,10 @@ use crate::{packet::Packet, proto::*};
 use prost::Message;
 
 packet!(RankPage, Cs18201, Sc18202, 18201);
-packet!(RankSelf, Cs18203, Sc18204, 18203);
 packet!(Rename, Cs11007, Sc11008, 11007);
 packet!(Manifesto, Cs11009, Sc11010, 11009);
 packet!(Secretaries, Cs11011, Sc11012, 11011);
 packet!(HarvestResource, Cs11013, Sc11014, 11013);
-packet!(StoryRead, Cs11017, Sc11018, 11017);
-packet!(StoryList, Cs11032, Sc11033, 11032);
-
 pub(crate) fn register(router: Router) -> Router {
     router
         .authed::<crate::player::cheater_mark::Mark, _>(crate::player::cheater_mark::route)

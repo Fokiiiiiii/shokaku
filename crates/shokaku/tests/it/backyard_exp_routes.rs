@@ -10,6 +10,7 @@ use shokaku::{
     network::router::{Commander, Ctx, FixedClock},
     player::{
         document::{Membership, PlayerDocument},
+        gamedata::GameData,
         state::PlayerState,
     },
     proto::{Cs19002, Cs19004, Cs19026, Sc12001, Sc19001},
@@ -19,6 +20,38 @@ use std::fs;
 
 #[test]
 fn settlement_and_exit_persist_exp_and_food_across_reload() {
+    check_settlement(900, 30, 1, None);
+}
+
+#[test]
+fn dorm_settlement_uses_gamedata_interval_exp_cap_and_food_cost() {
+    let data = crate::common::gamedata_dir();
+    fs::write(
+        data.join("dorm_data_template.json"),
+        r#"{"1":{"time":300,"exp":0,"consume":2}}"#,
+    )
+    .unwrap();
+    fs::write(data.join("ship_level.json"), r#"{"1":{"exp":10000}}"#).unwrap();
+    let mut gameset = serde_json::json!({
+        "dorm_exp_base": {"key_value": 20},
+        "dorm_exp_ratio_comfort_degree": {"key_value": 1},
+        "dorm_exp_once_limit_base": {"key_value": 15},
+        "dorm_exp_once_limit_by_level": {"key_value": 0}
+    });
+    for i in 1..=6 {
+        for kind in ["exp", "food"] {
+            gameset[format!("dorm_{kind}_ratio_by_{i}")] = serde_json::json!({"key_value": 100});
+        }
+    }
+    fs::write(
+        data.join("gameset.json"),
+        serde_json::to_vec(&gameset).unwrap(),
+    )
+    .unwrap();
+    check_settlement(300, 15, 2, Some(&GameData::load(data).unwrap()));
+}
+
+fn check_settlement(period: u32, exp: u32, food_cost: u32, gamedata: Option<&GameData>) {
     let account_id = 190001;
     let start = 1_700_000_000;
     let snapshot = generate_created_without_data(
@@ -54,7 +87,8 @@ fn settlement_and_exit_persist_exp_and_food_across_reload() {
         .shiplist
         .remove(0);
     let mut dorm = Sc19001::decode(snapshot.payload(19001).unwrap()).unwrap();
-    dorm.food = 3;
+    dorm.lv = 1;
+    dorm.food = 1 + 2 * food_cost;
     let mut trained = initial.clone();
     trained.exp += 40;
     state
@@ -77,7 +111,7 @@ fn settlement_and_exit_persist_exp_and_food_across_reload() {
         player_state: Some(&state),
         grant: None,
         snapshot: Some(&snapshot),
-        gamedata: None,
+        gamedata,
         clock: &FixedClock(start),
     };
     assert_eq!(
@@ -95,7 +129,7 @@ fn settlement_and_exit_persist_exp_and_food_across_reload() {
     );
 
     let ctx = Ctx {
-        clock: &FixedClock(start + 900),
+        clock: &FixedClock(start + period),
         ..ctx
     };
     assert_eq!(
@@ -104,19 +138,30 @@ fn settlement_and_exit_persist_exp_and_food_across_reload() {
         }),
         Some(start)
     );
+    assert_eq!(
+        state.read(Some(account_id), |doc| {
+            Sc19001::decode(doc.backyard.as_ref().unwrap().snapshot.as_slice())
+                .unwrap()
+                .next_timestamp
+        }),
+        Some(start + period)
+    );
     let first = extra::ship_exp(&ctx, commander, Cs19026 { r#type: 0 }).unwrap();
-    assert_eq!((first.exp, first.food), (30, 1));
+    assert_eq!(
+        (first.exp, first.food, first.next_timestamp),
+        (exp, food_cost, start + 2 * period)
+    );
     let repeated = extra::ship_exp(&ctx, commander, Cs19026 { r#type: 0 }).unwrap();
     assert_eq!((repeated.exp, repeated.food), (0, 0));
     let ctx = Ctx {
-        clock: &FixedClock(start + 1800),
+        clock: &FixedClock(start + 2 * period),
         ..ctx
     };
     let request = Cs19004 {
         ship_id: initial.id,
     };
     let exit = layout::remove_ship(&ctx, commander, request.clone()).unwrap();
-    assert_eq!((exit.response.result, exit.response.exp), (0, 30));
+    assert_eq!((exit.response.result, exit.response.exp), (0, exp));
     assert_eq!(exit.pushes.len(), 1);
     assert_eq!(exit.pushes[0].packet_id, 19001);
     let updated = Sc19001::decode(exit.pushes[0].payload.as_slice()).unwrap();
@@ -140,7 +185,7 @@ fn settlement_and_exit_persist_exp_and_food_across_reload() {
     };
     let projected = reloaded
         .read(Some(account_id), |doc| {
-            projection::project(&snapshot, account_id, &request, doc, start + 1800)
+            projection::project(&snapshot, account_id, &request, doc, start + 2 * period)
         })
         .flatten()
         .unwrap();
@@ -161,7 +206,7 @@ fn settlement_and_exit_persist_exp_and_food_across_reload() {
             _ => {}
         }
     }
-    assert_eq!(ship_exp, Some(trained.exp + 60));
+    assert_eq!(ship_exp, Some(trained.exp + 2 * exp));
     let saved_dorm = saved_dorm.unwrap();
     assert_eq!(saved_dorm.food, 1);
     assert!(saved_dorm.ship_list.is_empty());

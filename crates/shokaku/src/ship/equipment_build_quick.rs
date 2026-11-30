@@ -7,7 +7,6 @@ use serde_json::Value;
 use crate::{
     inventory::ledger::{self as inventory, Cost, DropKind, Inventory},
     network::router::{Commander, Ctx},
-    packet::Packet,
     proto::{self, Cs12006, Cs12008, Sc12007, Sc12009},
 };
 
@@ -39,22 +38,6 @@ impl ShipEquipmentState {
                         .all(|pos| (1..=MAX_SHIP_EQUIP_POSITIONS).contains(pos))
             })
     }
-}
-
-pub struct Equip;
-impl Packet for Equip {
-    const REQUEST: u16 = 12006;
-    const RESPONSE: u16 = 12007;
-    type Request = Cs12006;
-    type Response = Sc12007;
-}
-
-pub struct QuickFinish;
-impl Packet for QuickFinish {
-    const REQUEST: u16 = 12008;
-    const RESPONSE: u16 = 12009;
-    type Request = Cs12008;
-    type Response = Sc12009;
 }
 
 fn base_equipment(ctx: &Ctx<'_>) -> Option<Inventory> {

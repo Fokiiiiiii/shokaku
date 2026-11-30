@@ -2,7 +2,6 @@ use crate::{
     inventory::ledger::{Cost, Drop, DropKind, Inventory},
     login::roster::Roster,
     network::router::{Commander, Ctx, Reply},
-    packet::Packet,
     player::document::PlayerDocument,
     proto::{self, Activityinfo, Shipinfo},
 };
@@ -18,38 +17,6 @@ const TYPE_BUILD_FREE: u64 = 85;
 const TYPE_BLACK_FRIDAY_SHOP: u64 = 120;
 const BOSS_HP_MAX: u32 = 10_000;
 const SHOP_FAILURE: u32 = 1;
-
-pub struct Summary;
-impl Packet for Summary {
-    const REQUEST: u16 = 26021;
-    const RESPONSE: u16 = 26022;
-    type Request = proto::Cs26021;
-    type Response = proto::Sc26022;
-}
-
-pub struct BossPage;
-impl Packet for BossPage {
-    const REQUEST: u16 = 26031;
-    const RESPONSE: u16 = 26032;
-    type Request = proto::Cs26031;
-    type Response = proto::Sc26032;
-}
-
-pub struct NewServerShop;
-impl Packet for NewServerShop {
-    const REQUEST: u16 = 26041;
-    const RESPONSE: u16 = 26042;
-    type Request = proto::Cs26041;
-    type Response = proto::Sc26042;
-}
-
-pub struct NewServerShopBuy;
-impl Packet for NewServerShopBuy {
-    const REQUEST: u16 = 26043;
-    const RESPONSE: u16 = 26044;
-    type Request = proto::Cs26043;
-    type Response = proto::Sc26044;
-}
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

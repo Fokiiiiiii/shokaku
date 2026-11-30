@@ -488,31 +488,6 @@ pub fn project_skin_rewards(payload: &[u8], rewards: &BTreeSet<u32>) -> Option<V
     Some(message.encode_to_vec())
 }
 
-pub fn purchases(ctx: &Ctx<'_>, commander: Commander, id: u32) -> u32 {
-    let monthly = ctx
-        .gamedata
-        .and_then(|data| data.game_room_shop(id))
-        .and_then(|row| number(row, "month_re"))
-        .is_some_and(|value| value != 0);
-    ctx.player_state
-        .and_then(|state| {
-            state.read(Some(commander.0), |doc| {
-                let region = &doc.region;
-                doc.mini_game_shop
-                    .as_ref()?
-                    .purchases
-                    .get(&id)
-                    .filter(|purchase| {
-                        !monthly
-                            || purchase.month_start == month_start(ctx.clock.unix_seconds(), region)
-                    })
-                    .map(|purchase| purchase.count)
-            })
-        })
-        .flatten()
-        .unwrap_or_default()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

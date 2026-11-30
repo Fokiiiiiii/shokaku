@@ -2,7 +2,6 @@ use crate::{
     inventory::ledger::{Cost, DropKind, Inventory},
     login::roster::Roster,
     network::router::{Commander, Ctx},
-    packet::Packet,
     proto::*,
 };
 use prost::Message;
@@ -15,22 +14,6 @@ const SYSTEM: u32 = 12;
 const SYSTEM_EXTRA: u32 = 13;
 const COLLAB_BOSS_RUSH_TYPE: u64 = 132;
 const FULL_BOSS_HP: u32 = 10_000;
-
-pub struct Data;
-impl Packet for Data {
-    const REQUEST: u16 = 26081;
-    const RESPONSE: u16 = 26082;
-    type Request = Cs26081;
-    type Response = Sc26082;
-}
-
-pub struct ActivityItems;
-impl Packet for ActivityItems {
-    const REQUEST: u16 = 26106;
-    const RESPONSE: u16 = 26107;
-    type Request = Cs26106;
-    type Response = Sc26107;
-}
 
 fn number(row: &Value, key: &str) -> u64 {
     row.get(key).and_then(Value::as_u64).unwrap_or(0)
@@ -103,13 +86,6 @@ pub fn data(ctx: &Ctx<'_>, _commander: Commander, req: Cs26081) -> Option<Sc2608
     Some(Sc26082 {
         result: 0,
         boss_list,
-    })
-}
-
-pub fn activity_items(_ctx: &Ctx<'_>, _commander: Commander, _req: Cs26106) -> Option<Sc26107> {
-    Some(Sc26107 {
-        ret: 0,
-        item_list: Vec::new(),
     })
 }
 

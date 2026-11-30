@@ -1,10 +1,7 @@
 use crate::{
     login::roster::Roster,
     network::router::{Commander, Ctx},
-    packet::Packet,
-    proto::{
-        Cs11009, Cs11011, Cs11017, Cs11032, Kvdata, Sc11003, Sc11010, Sc11012, Sc11018, Sc11033,
-    },
+    proto::{Cs11009, Cs11011, Kvdata, Sc11003, Sc11010, Sc11012},
     wire::{WireField, WireMessage, WireValue},
 };
 use prost::Message;
@@ -14,8 +11,6 @@ use std::collections::BTreeSet;
 const SECRETARY_LIMIT: usize = 5;
 const MANIFESTO_MAX_BYTES: usize = 4096;
 const STORY_LIMIT: usize = 4096;
-const STORY_BATCH_LIMIT: usize = 256;
-
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MainTutorialState {
@@ -51,48 +46,6 @@ impl MainTutorialState {
             && self.stories.len() <= STORY_LIMIT
             && !self.stories.contains(&0)
     }
-}
-
-pub struct Manifesto;
-impl Packet for Manifesto {
-    const REQUEST: u16 = 11009;
-    const RESPONSE: u16 = 11010;
-    type Request = Cs11009;
-    type Response = Sc11010;
-}
-
-pub struct Secretaries;
-impl Packet for Secretaries {
-    const REQUEST: u16 = 11011;
-    const RESPONSE: u16 = 11012;
-    type Request = Cs11011;
-    type Response = Sc11012;
-    fn valid_payload(payload: &[u8]) -> bool {
-        use crate::packet::Required;
-        crate::wire::WireMessage::parse(payload).is_some_and(|wire| {
-            wire.repeated(1).all(|value| {
-                value
-                    .as_bytes()
-                    .is_some_and(|bytes| crate::wire::has_fields(bytes, Kvdata::REQUIRED))
-            })
-        })
-    }
-}
-
-pub struct StoryRead;
-impl Packet for StoryRead {
-    const REQUEST: u16 = 11017;
-    const RESPONSE: u16 = 11018;
-    type Request = Cs11017;
-    type Response = Sc11018;
-}
-
-pub struct StoryList;
-impl Packet for StoryList {
-    const REQUEST: u16 = 11032;
-    const RESPONSE: u16 = 11033;
-    type Request = Cs11032;
-    type Response = Sc11033;
 }
 
 fn save<T>(
@@ -172,43 +125,6 @@ pub fn secretaries(ctx: &Ctx<'_>, commander: Commander, request: Cs11011) -> Opt
     Some(Sc11012 {
         result: if saved.is_some() { 0 } else { 1 },
     })
-}
-
-pub fn story_read(ctx: &Ctx<'_>, commander: Commander, request: Cs11017) -> Option<Sc11018> {
-    let result = if request.story_id == 0 {
-        1
-    } else if save(ctx, commander, |progress| {
-        progress.stories.insert(request.story_id);
-    })
-    .is_some()
-    {
-        0
-    } else {
-        1
-    };
-    Some(Sc11018 {
-        result,
-        drop_list: Vec::new(),
-    })
-}
-
-pub fn story_list(ctx: &Ctx<'_>, commander: Commander, request: Cs11032) -> Option<Sc11033> {
-    let ids = request.story_ids;
-    let valid = ids.len() <= STORY_BATCH_LIMIT
-        && ids.iter().all(|id| *id != 0)
-        && ids.iter().copied().collect::<BTreeSet<_>>().len() == ids.len();
-    let result = if !valid {
-        1
-    } else if save(ctx, commander, |progress| {
-        progress.stories.extend(ids);
-    })
-    .is_some()
-    {
-        0
-    } else {
-        1
-    };
-    Some(Sc11033 { result })
 }
 
 pub fn project(payload: &[u8], progress: &MainTutorialState) -> Option<Vec<u8>> {

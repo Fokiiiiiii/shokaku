@@ -1,6 +1,5 @@
 use crate::{
     network::router::{Commander, Ctx},
-    packet::Packet,
     proto::*,
 };
 use prost::Message;
@@ -36,35 +35,6 @@ impl AtelierState {
                 (1..=ATELIER_SLOTS).contains(pos) && *id != 0 && *count != 0
             })
     }
-}
-
-pub struct Request;
-impl Packet for Request {
-    const REQUEST: u16 = 26051;
-    const RESPONSE: u16 = 26052;
-    type Request = Cs26051;
-    type Response = Sc26052;
-}
-pub struct Composite;
-impl Packet for Composite {
-    const REQUEST: u16 = 26053;
-    const RESPONSE: u16 = 26054;
-    type Request = Cs26053;
-    type Response = Sc26054;
-}
-pub struct RefreshBuff;
-impl Packet for RefreshBuff {
-    const REQUEST: u16 = 26055;
-    const RESPONSE: u16 = 26056;
-    type Request = Cs26055;
-    type Response = Sc26056;
-}
-pub struct CityData;
-impl Packet for CityData {
-    const REQUEST: u16 = 26060;
-    const RESPONSE: u16 = 26061;
-    type Request = Cs26060;
-    type Response = Sc26061;
 }
 
 fn activity_is(ctx: &Ctx<'_>, id: u32, kind: u32) -> bool {
@@ -409,7 +379,11 @@ pub fn refresh_buff(ctx: &Ctx<'_>, commander: Commander, req: Cs26055) -> Option
     })
 }
 
-pub fn city_rebuild_data(ctx: &Ctx<'_>, _commander: Commander, req: Cs26060) -> Option<Sc26061> {
+pub(crate) fn city_rebuild_data(
+    ctx: &Ctx<'_>,
+    _commander: Commander,
+    req: Cs26060,
+) -> Option<Sc26061> {
     let zero = NinjaPt { b: 0, m: 0, k: 0 };
     let initial = NinjaPt { b: 0, m: 0, k: 0 };
     let info = (req.act_id != 0).then(|| NinjaInfo {

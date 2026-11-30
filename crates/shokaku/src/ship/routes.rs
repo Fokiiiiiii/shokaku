@@ -29,8 +29,6 @@ impl Packet for Ships {
 packet!(Like, Cs17107, Sc17108, 17107);
 packet!(ReportShipDiscussion, Cs17109, Sc17110, 17109);
 packet!(ClaimTrophy, Cs17301, Sc17302, 17301);
-packet!(ReviewDiscussion, Cs17105, Sc17106, 17105);
-packet!(ReportDiscussion, Cs17109, Sc17110, 17109);
 packet!(Total, Cs11800, Sc11801, 11800);
 packet!(Batch, Cs12212, Sc12213, 12212);
 packet!(RegularBuildExchange, Cs12047, Sc12048, 12047);

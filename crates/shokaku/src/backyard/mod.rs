@@ -9,6 +9,5 @@ pub mod public_themes;
 pub(crate) mod routes;
 pub mod theme_lifecycle;
 pub mod theme_lists;
-pub mod theme_sharing;
 pub mod theme_social;
 pub mod theme_template;

@@ -11,6 +11,71 @@ fn read<T: Message + Default>(stream: &mut std::net::TcpStream) -> T {
 }
 
 #[test]
+fn island_use_item_consumes_only_owned_gifts_and_saves_the_remaining_count() {
+    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
+        return;
+    };
+    let path = std::path::PathBuf::from(path);
+    let base = Snapshot::load(&path, Region::Jp, 190001).unwrap();
+    let id = base.authenticated_profile(190001).unwrap().commander_id;
+    let (server, state_path, _, mut auth) = common::start(&path, &base);
+    common::login(&mut auth);
+    common::send(
+        &mut auth,
+        21200,
+        1,
+        &Cs21200 { island_id: id }.encode_to_vec(),
+    );
+    let mut island: Sc21201 = read(&mut auth);
+    drop((auth, server));
+    island.island.private_data.as_mut().unwrap().item_list = vec![
+        PbIslandItem { id: 13, num: 3 },
+        PbIslandItem { id: 14, num: 1 },
+    ];
+    let mut doc: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    doc["island"]["snapshot"] = serde_json::to_value(island.encode_to_vec()).unwrap();
+    std::fs::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    let data = common::gamedata_dir();
+    std::fs::write(
+        data.join("island_item_data_template.json"),
+        r#"{"13":{"type":1,"group_max":0,"rarity":1,"usage":"usage_island_gift"},"14":{"type":1,"group_max":0,"rarity":1}}"#,
+    )
+    .unwrap();
+    let (server, _, mut auth) = common::launch(&path, &state_path, Some(&data));
+    common::login(&mut auth);
+    for (index, id, count, result) in [(2, 13, 2, 0), (3, 13, 2, 1), (4, 14, 1, 1)] {
+        common::send(
+            &mut auth,
+            21026,
+            index,
+            &Cs21026 {
+                id,
+                count,
+                arg: Vec::new(),
+            }
+            .encode_to_vec(),
+        );
+        let frame = read_frame(&mut auth).unwrap().unwrap();
+        assert_eq!((frame.packet_id, frame.packet_index), (21027, index));
+        let response = Sc21027::decode(frame.payload.as_slice()).unwrap();
+        assert_eq!(response.result, result);
+        assert!(response.drop_list.is_empty() && response.ship_list.is_empty());
+    }
+    drop((auth, server));
+    let doc: shokaku::player::document::PlayerDocument =
+        serde_json::from_slice(&std::fs::read(state_path).unwrap()).unwrap();
+    let saved = Sc21201::decode(doc.island.unwrap().snapshot.as_slice()).unwrap();
+    assert_eq!(
+        saved.island.private_data.unwrap().item_list,
+        [
+            PbIslandItem { id: 13, num: 1 },
+            PbIslandItem { id: 14, num: 1 }
+        ],
+    );
+}
+
+#[test]
 fn island_ship_care_routes_persist() {
     let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
         return;
