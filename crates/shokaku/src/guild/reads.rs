@@ -30,9 +30,9 @@ impl DonationRank {
             self.month = month;
             self.monthly = 0;
         }
-        self.weekly += 1;
-        self.monthly += 1;
-        self.total += 1;
+        self.weekly = self.weekly.saturating_add(1);
+        self.monthly = self.monthly.saturating_add(1);
+        self.total = self.total.saturating_add(1);
     }
 
     fn counts(&self, now: u32, region: &str) -> [u32; 3] {
@@ -104,9 +104,12 @@ pub fn rank(ctx: &Ctx<'_>, commander: Commander, req: Cs62029) -> Option<Sc62030
         (
             matches!(doc.guild_membership, Membership::Joined),
             doc.guild_logistics.as_ref().map(|state| {
-                state
-                    .donation_rank
-                    .counts(ctx.clock.unix_seconds(), &doc.region)
+                let rank = match req.r#type {
+                    2 => &state.task_rank,
+                    3 => &state.operation_rank,
+                    _ => &state.donation_rank,
+                };
+                rank.counts(ctx.clock.unix_seconds(), &doc.region)
             }),
         )
     })?;
@@ -117,14 +120,15 @@ pub fn rank(ctx: &Ctx<'_>, commander: Commander, req: Cs62029) -> Option<Sc62030
         list: (1..=3)
             .map(|period| RankInfo {
                 period,
-                rankuserinfo: counts
-                    .filter(|counts| req.r#type == 1 && counts[2] > 0)
-                    .map_or_else(Vec::new, |counts| {
+                rankuserinfo: counts.filter(|counts| counts[2] > 0).map_or_else(
+                    Vec::new,
+                    |counts| {
                         vec![RankUserInfo {
                             user_id: commander.0,
                             count: counts[(period - 1) as usize],
                         }]
-                    }),
+                    },
+                ),
             })
             .collect(),
     })

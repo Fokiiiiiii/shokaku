@@ -6,7 +6,9 @@ pub(crate) fn register(router: Router) -> Router {
         .authed::<crate::guild::packets::GuildRequests, _>(crate::guild::packets::requests)
         .authed::<crate::guild::search_shop::Search, _>(crate::guild::search_shop::search)
         .authed::<crate::guild::search_shop::GetShop, _>(crate::guild::search_shop::get_shop)
-        .authed::<crate::guild::search_shop::BuyShop, _>(crate::guild::search_shop::buy_shop)
+        .authed_with_pushes::<crate::guild::search_shop::BuyShop, _>(
+            crate::guild::search_shop::buy_shop,
+        )
         .authed::<crate::guild::member_packets::Apply, _>(crate::guild::member_packets::apply)
         .authed::<crate::guild::member_packets::SetDuty, _>(crate::guild::member_packets::set_duty)
         .authed::<crate::guild::member_packets::Fire, _>(crate::guild::member_packets::fire)

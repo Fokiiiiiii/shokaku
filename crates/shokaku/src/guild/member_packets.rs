@@ -100,6 +100,35 @@ pub fn apply(ctx: &Ctx<'_>, commander: Commander, request: Cs60005) -> Option<Sc
         {
             return Err(APPLICATIONS_FULL);
         }
+        if let Some(profile) = ctx
+            .snapshot
+            .and_then(|snapshot| proto::Sc11003::decode(snapshot.payload(11003)?).ok())
+            && profile.id == commander.0
+        {
+            let message = proto::MsgInfo {
+                timestamp: now,
+                player: proto::PlayerInfo {
+                    id: profile.id,
+                    name: document
+                        .commander
+                        .as_ref()
+                        .and_then(|c| c.name.clone())
+                        .unwrap_or(profile.name),
+                    lv: document
+                        .gm
+                        .as_ref()
+                        .and_then(|gm| gm.commander_level)
+                        .unwrap_or(profile.level),
+                    display: profile.display,
+                },
+                content: request.content.clone(),
+            };
+            document
+                .guild_incoming
+                .entry(request.id)
+                .or_default()
+                .insert(commander.0, message.encode_to_vec());
+        }
         actions.applications.insert(
             request.id,
             GuildApplication {
@@ -208,7 +237,7 @@ pub fn impeach(ctx: &Ctx<'_>, commander: Commander, request: Cs60016) -> Option<
             return Err(INVALID);
         };
         if self_duty != 2
-            || guild.base.kick_leader_cd != 0
+            || guild.base.kick_leader_cd > now
             || leader.online != 0
             || now.saturating_sub(leader.pre_online_time) <= IMPEACH_OFFLINE_SECONDS
         {
@@ -218,6 +247,37 @@ pub fn impeach(ctx: &Ctx<'_>, commander: Commander, request: Cs60016) -> Option<
         Ok(())
     });
     Some(Sc60017 { result })
+}
+
+pub(crate) fn settle_impeachment(doc: &mut crate::player::document::PlayerDocument, now: u32) {
+    let Some(mut info) = doc
+        .guild_info
+        .as_deref()
+        .and_then(|bytes| proto::Sc60000::decode(bytes).ok())
+    else {
+        return;
+    };
+    let guild = &mut info.guild;
+    if guild.base.kick_leader_cd == 0 || guild.base.kick_leader_cd > now {
+        return;
+    }
+    let successor = guild
+        .member
+        .iter()
+        .position(|member| member.duty == 2 && Some(member.id) == doc.guild_impeacher)
+        .or_else(|| guild.member.iter().position(|member| member.duty == 2));
+    if let Some(successor) = successor {
+        if let Some(leader) = guild.member.iter_mut().find(|member| member.duty == 1) {
+            leader.duty = 2;
+        }
+        guild.member[successor].duty = 1;
+    }
+    guild.base.kick_leader_cd = 0;
+    doc.guild_impeacher = None;
+    doc.guild_info = Some(super::packets::encode_saved(
+        &info,
+        doc.guild_info.as_deref(),
+    ));
 }
 
 fn mutate_guild(
@@ -242,8 +302,15 @@ fn mutate_guild(
         if envelope.guild.base.id == 0 || envelope.guild.member.len() > MAX_GUILD_MEMBERS {
             return Err(INVALID);
         }
+        let previous_deadline = envelope.guild.base.kick_leader_cd;
         mutate(&mut envelope.guild, now)?;
-        document.guild_info = Some(envelope.encode_to_vec());
+        if envelope.guild.base.kick_leader_cd > previous_deadline {
+            document.guild_impeacher = Some(commander.0);
+        }
+        document.guild_info = Some(super::packets::encode_saved(
+            &envelope,
+            document.guild_info.as_deref(),
+        ));
         Ok(())
     }) {
         Some(Ok(())) => 0,

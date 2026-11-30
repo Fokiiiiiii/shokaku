@@ -69,6 +69,10 @@ pub(crate) fn begin(
                 {
                     return Err(());
                 }
+                if state.boss_attempt != Some(started_at) {
+                    let logistics = doc.guild_logistics.get_or_insert_with(Default::default);
+                    logistics.liveness = logistics.liveness.saturating_add(10);
+                }
                 state.boss_attempt = Some(started_at);
                 Ok(())
             })
@@ -156,12 +160,21 @@ pub(crate) fn finish(
                     2,
                     state.boss_damage(started_at) == crate::guild::requests::BOSS_TOTAL_HP,
                 );
-                Ok(())
+                Ok(damage)
             })
         })
-        .is_some_and(|result| result.is_ok());
+        .and_then(Result::ok);
     crate::proto::Sc40004 {
-        result: u32::from(!accepted),
+        result: u32::from(accepted.is_none()),
+        drop_info: accepted
+            .filter(|damage| *damage != 0)
+            .map(|damage| Dropinfo {
+                r#type: 1,
+                id: 3000,
+                number: damage,
+            })
+            .into_iter()
+            .collect(),
         ..Default::default()
     }
 }

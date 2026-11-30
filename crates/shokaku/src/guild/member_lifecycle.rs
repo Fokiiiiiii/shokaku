@@ -61,9 +61,17 @@ pub fn quit(ctx: &Ctx<'_>, commander: Commander, request: Cs60018) -> Option<Sc6
             return Err(INVALID);
         }
         remove_member(&mut info.guild, commander.0)?;
+        document.guild_directory.insert(
+            info.guild.base.id,
+            super::packets::encode_saved(&info, document.guild_info.as_deref()),
+        );
         document.guild_info = None;
         document.guild_membership = Membership::NotJoined;
         document.guild_wait_until = Some(now.saturating_add(GUILD_WAIT_SECONDS));
+        document.guild_impeacher = None;
+        if let Some(logistics) = &mut document.guild_logistics {
+            logistics.clear_guild();
+        }
         Ok(())
     });
     Some(Sc60019 {
@@ -89,10 +97,17 @@ pub fn accept_request(
         {
             return Err(INVALID);
         }
-        let Some(bytes) = document.guild_info.as_deref() else {
-            return Err(INVALID);
-        };
-        let mut envelope = proto::Sc60000::decode(bytes).map_err(|_| INVALID)?;
+        let mut envelope = document
+            .guild_info
+            .as_deref()
+            .and_then(|bytes| proto::Sc60000::decode(bytes).ok())
+            .or_else(|| {
+                document
+                    .guild
+                    .as_ref()
+                    .map(super::packets::created_guild_info)
+            })
+            .ok_or(INVALID)?;
         let guild = &mut envelope.guild;
         if !guild
             .member
@@ -111,16 +126,23 @@ pub fn accept_request(
         if guild.member.len() >= guild_member_capacity(guild.base.level) {
             return Err(GUILD_FULL);
         }
+        let application = document
+            .guild_incoming
+            .get_mut(&guild.base.id)
+            .and_then(|incoming| incoming.remove(&request.player_id))
+            .and_then(|bytes| proto::MsgInfo::decode(bytes.as_slice()).ok())
+            .filter(|application| application.player.id == request.player_id)
+            .ok_or(INVALID)?;
         let member = proto::MemberInfo {
             liveness: 0,
             duty: 5,
             id: request.player_id,
-            name: format!("指揮官{}", request.player_id),
-            lv: 1,
+            name: application.player.name,
+            lv: application.player.lv,
             adv: String::new(),
             online: 0,
             pre_online_time: 0,
-            display: None,
+            display: application.player.display,
             join_time: now,
         };
         let log = proto::LogInfo {
@@ -133,7 +155,10 @@ pub fn accept_request(
         guild.member.push(member.clone());
         guild.log.push(log.clone());
         guild.base.member_count = guild.member.len() as u32;
-        document.guild_info = Some(envelope.encode_to_vec());
+        document.guild_info = Some(super::packets::encode_saved(
+            &envelope,
+            document.guild_info.as_deref(),
+        ));
         Ok((member, log))
     });
     let (result, push) = match result? {
@@ -163,10 +188,17 @@ pub fn reject_request(ctx: &Ctx<'_>, commander: Commander, request: Cs60022) -> 
         {
             return Err(INVALID);
         }
-        let Some(bytes) = document.guild_info.as_deref() else {
-            return Err(INVALID);
-        };
-        let info = proto::Sc60000::decode(bytes).map_err(|_| INVALID)?;
+        let info = document
+            .guild_info
+            .as_deref()
+            .and_then(|bytes| proto::Sc60000::decode(bytes).ok())
+            .or_else(|| {
+                document
+                    .guild
+                    .as_ref()
+                    .map(super::packets::created_guild_info)
+            })
+            .ok_or(INVALID)?;
         if !info
             .guild
             .member
@@ -175,6 +207,11 @@ pub fn reject_request(ctx: &Ctx<'_>, commander: Commander, request: Cs60022) -> 
         {
             return Err(INVALID);
         }
+        document
+            .guild_incoming
+            .get_mut(&info.guild.base.id)
+            .and_then(|incoming| incoming.remove(&request.player_id))
+            .ok_or(INVALID)?;
         Ok(())
     });
     Some(Sc60023 {
@@ -186,10 +223,14 @@ pub fn reject_request(ctx: &Ctx<'_>, commander: Commander, request: Cs60022) -> 
     })
 }
 
-pub fn guild_list(_: &Ctx<'_>, _: Commander, _: Cs60024) -> Option<Sc60025> {
-    Some(Sc60025 {
-        guild_list: Vec::new(),
-    })
+pub fn guild_list(ctx: &Ctx<'_>, commander: Commander, request: Cs60024) -> Option<Sc60025> {
+    if request.r#type != 0 {
+        return None;
+    }
+    let guild_list = ctx.player_state?.read(Some(commander.0), |doc| {
+        super::search_shop::directory(ctx, doc)
+    })?;
+    Some(Sc60025 { guild_list })
 }
 
 fn remove_member(guild: &mut proto::GuildInfo, commander_id: u32) -> Result<(), u32> {

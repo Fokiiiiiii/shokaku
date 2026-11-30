@@ -76,6 +76,8 @@ pub fn join_event(ctx: &Ctx<'_>, commander: Commander, request: Cs61031) -> Opti
             return Err(());
         }
         state.joined_operation_at = Some(operation.started_at);
+        let logistics = doc.guild_logistics.get_or_insert_with(Default::default);
+        logistics.operation_rank.record(now, &doc.region);
         Ok::<_, ()>(())
     });
     Some(Sc61032 {

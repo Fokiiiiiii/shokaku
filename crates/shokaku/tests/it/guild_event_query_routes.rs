@@ -304,12 +304,15 @@ fn guild_event_join_recommendation_and_report_rank_follow_lua_flow() {
     };
     for (index, expected) in [(72, 0), (73, 1)] {
         common::send(&mut auth, 40003, index, &finish.encode_to_vec());
-        assert_eq!(
-            Sc40004::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice())
-                .unwrap()
-                .result,
-            expected
-        );
+        let battle =
+            Sc40004::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice()).unwrap();
+        assert_eq!(battle.result, expected);
+        if expected == 0 {
+            assert_eq!(battle.drop_info[0].id, 3000);
+            assert!(battle.drop_info[0].number > 0);
+        } else {
+            assert!(battle.drop_info.is_empty());
+        }
     }
     drop((server, auth));
     let (server, unauth, mut auth) = common::launch(&path, &state_path, None);
