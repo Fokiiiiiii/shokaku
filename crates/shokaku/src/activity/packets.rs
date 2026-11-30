@@ -3,6 +3,7 @@ use crate::{
     login::roster::Roster,
     network::router::{Commander, Ctx, Reply},
     packet::Packet,
+    player::document::PlayerDocument,
     proto::{self, Activityinfo, Shipinfo},
 };
 use prost::Message;
@@ -59,16 +60,29 @@ pub struct ShopState {
     selected: BTreeMap<u32, BTreeMap<u32, Vec<u32>>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     build_tickets: BTreeMap<u32, i64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    virtual_items: BTreeMap<u32, u32>,
 }
 
 impl ShopState {
     pub(crate) fn project_tickets(&self, payload: &[u8]) -> Option<Vec<u8>> {
-        if self.build_tickets.is_empty() {
+        if self.build_tickets.is_empty() && self.virtual_items.is_empty() {
             return Some(payload.to_vec());
         }
         let mut activities = proto::Sc11200::decode(payload).ok()?;
         for info in &mut activities.activity_list {
-            if let Some(&delta) = self.build_tickets.get(&info.id) {
+            let delta = self
+                .build_tickets
+                .get(&info.id)
+                .copied()
+                .unwrap_or_default()
+                .checked_add(i64::from(
+                    self.virtual_items
+                        .get(&info.id)
+                        .copied()
+                        .unwrap_or_default(),
+                ))?;
+            if delta != 0 {
                 let count = i64::from(info.data1.unwrap_or(0)).saturating_add(delta);
                 info.data1 = Some(count.clamp(0, i64::from(u32::MAX)) as u32);
             }
@@ -83,7 +97,15 @@ impl ShopState {
             .copied()
             .unwrap_or(0)
             .checked_add(delta)?;
-        u32::try_from(i64::from(info.data1.unwrap_or(0)).checked_add(next)?).ok()?;
+        let effective = i64::from(info.data1.unwrap_or(0))
+            .checked_add(next)?
+            .checked_add(i64::from(
+                self.virtual_items
+                    .get(&info.id)
+                    .copied()
+                    .unwrap_or_default(),
+            ))?;
+        u32::try_from(effective).ok()?;
         if next == 0 {
             self.build_tickets.remove(&info.id);
         } else {
@@ -91,6 +113,46 @@ impl ShopState {
         }
         Some(())
     }
+
+    fn add_virtual_item(&mut self, info: &Activityinfo, count: u32) -> Option<()> {
+        let next = self
+            .virtual_items
+            .get(&info.id)
+            .copied()
+            .unwrap_or_default()
+            .checked_add(count)?;
+        let effective = i64::from(info.data1.unwrap_or_default())
+            .checked_add(
+                self.build_tickets
+                    .get(&info.id)
+                    .copied()
+                    .unwrap_or_default(),
+            )?
+            .checked_add(i64::from(next))?;
+        u32::try_from(effective).ok()?;
+        self.virtual_items.insert(info.id, next);
+        Some(())
+    }
+}
+
+pub(crate) fn grant_island_virtual_item(
+    ctx: &Ctx<'_>,
+    doc: &mut PlayerDocument,
+    item_id: u32,
+    count: u32,
+) -> Option<()> {
+    let data = ctx.gamedata?;
+    let item = data.world_config("item_virtual_data_statistics", item_id)?;
+    if val(item, "virtual_type") != 101 || count == 0 {
+        return None;
+    }
+    let activity_id = val(item, "link_id");
+    if let Some((_, info, _)) = activity(ctx, activity_id) {
+        doc.activity_shop_purchases
+            .get_or_insert_with(ShopState::default)
+            .add_virtual_item(&info, count)?;
+    }
+    Some(())
 }
 
 pub(crate) fn build_ticket_activity(ctx: &Ctx<'_>, pool_id: u32) -> Option<Activityinfo> {
@@ -969,6 +1031,28 @@ mod tests {
         let decoded: ShopState = serde_json::from_slice(&encoded).unwrap();
         assert_eq!(decoded.bought[&10][&20], 2);
         assert_eq!(decoded.selected[&10][&20], vec![31, 32]);
+    }
+
+    #[test]
+    fn virtual_activity_item_persists_and_projects_data1() {
+        let info = Activityinfo {
+            id: 990031,
+            data1: Some(4),
+            ..Default::default()
+        };
+        let mut state = ShopState::default();
+        state.add_virtual_item(&info, 2).unwrap();
+        let saved: ShopState =
+            serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+        let payload = proto::Sc11200 {
+            activity_list: vec![info],
+            hx_list: vec![123],
+        }
+        .encode_to_vec();
+        let projected =
+            proto::Sc11200::decode(saved.project_tickets(&payload).unwrap().as_slice()).unwrap();
+        assert_eq!(projected.activity_list[0].data1, Some(6));
+        assert_eq!(projected.hx_list, vec![123]);
     }
 
     #[test]

@@ -23,7 +23,7 @@ fn binary_rejects_overlarge_meowfficer_state_before_listening() {
         std::process::id(),
         profile.commander_id
     ));
-    let commanders: serde_json::Map<String, serde_json::Value> = (1..=201)
+    let commanders: serde_json::Map<String, serde_json::Value> = (1..=401)
         .map(|id| {
             (
                 id.to_string(),

@@ -383,7 +383,7 @@ mod tests {
     }
 
     #[test]
-    fn expanded_bag_can_claim_commander_101() {
+    fn expanded_bag_can_claim_up_to_four_hundred_commanders() {
         let (_, templates) = fixture();
         let mut state = MeowfficerState {
             boxes: vec![MeowfficerBox {
@@ -394,7 +394,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        for id in 1..=100 {
+        for id in 1..=399 {
             state.commanders.insert(
                 id,
                 Meowfficer {
@@ -404,11 +404,18 @@ mod tests {
                 },
             );
         }
-        assert!(claim(&mut state, 1, 100, &templates, 100, 0).is_err());
+        state.boxes.push(MeowfficerBox {
+            id: 2,
+            pool_id: 1,
+            finish_time: 100,
+            ..Default::default()
+        });
+        assert!(claim(&mut state, 1, 399, &templates, 100, 0).is_err());
         assert_eq!(
-            claim(&mut state, 1, 110, &templates, 100, 0).unwrap().0,
-            101
+            claim(&mut state, 1, 400, &templates, 100, 0).unwrap().0,
+            400
         );
+        assert!(claim(&mut state, 2, 500, &templates, 100, 0).is_err());
         assert!(meowfficer::validate(&state));
     }
 }

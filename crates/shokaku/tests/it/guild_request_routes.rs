@@ -32,6 +32,12 @@ fn inform_and_theme_author_return_client_contract_responses() {
     };
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    saved["commander"] =
+        serde_json::json!({"name": "Current Author", "renamed_at": 0, "flagship_skin_id": 301051});
+    saved["attire"] = serde_json::json!({"icon_frame": 601});
+    std::fs::write(&state_path, serde_json::to_vec(&saved).unwrap()).unwrap();
     let (server, mut auth) = launch_authenticated(&path, &state_path);
 
     common::send(
@@ -65,6 +71,9 @@ fn inform_and_theme_author_return_client_contract_responses() {
     let author = Sc50114::decode(response.payload.as_slice()).unwrap();
     assert_eq!(author.result, 0);
     assert_eq!(author.player.id, self_id);
+    assert_eq!(author.player.name, "Current Author");
+    let display = author.player.display.unwrap();
+    assert_eq!((display.skin, display.icon_frame), (301051, 601));
     drop((server, auth));
     std::fs::remove_file(state_path).unwrap();
     std::fs::remove_file(path).unwrap();

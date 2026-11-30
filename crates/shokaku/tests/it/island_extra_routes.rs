@@ -13,17 +13,28 @@ fn island_extra_routes_submit_achievement_and_fishing() {
         return;
     };
     let path = std::path::PathBuf::from(path);
-    let base = Snapshot::load(&path, Region::Jp, 190001).unwrap();
+    let snapshot_path = common::snapshot_with_activity(&path, 990031, false);
+    let base = Snapshot::load(&snapshot_path, Region::Jp, 190001).unwrap();
     let id = base.authenticated_profile(190001).unwrap().commander_id;
-    let (server, state_path, _, auth) = common::start(&path, &base);
+    let (server, state_path, _, auth) = common::start(&snapshot_path, &base);
     drop(auth);
     drop(server);
     let data = common::gamedata_dir();
-    std::fs::write(data.join("island_task.json"), r#"{"10":{"target_id":[],"reward_exp":7,"trigger_type":2,"unlock_condition":[],"type":1,"reward_show":[[41,30,2]]}}"#).unwrap();
+    std::fs::write(data.join("island_task.json"), r#"{"10":{"target_id":[],"reward_exp":7,"trigger_type":2,"unlock_condition":[],"type":1,"reward_show":[[41,30,2],[8,170008,1]]}}"#).unwrap();
     std::fs::write(data.join("island_achievement.json"), r#"{"11":{"target_type":37,"target_value1":0,"target_num":2,"award":[[41,30,3],[1,14,10]]}}"#).unwrap();
     std::fs::write(data.join("island_fish.json"), r#"{"5001":{"hard":1}}"#).unwrap();
     std::fs::write(data.join("island_fish_point.json"), r#"{"1":{"id":1}}"#).unwrap();
-    let (server, _, mut auth) = common::launch(&path, &state_path, Some(&data));
+    std::fs::write(
+        data.join("item_virtual_data_statistics.json"),
+        r#"{"170008":{"virtual_type":101,"link_id":990031}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        data.join("activity_template.json"),
+        r#"{"990031":{"type":1}}"#,
+    )
+    .unwrap();
+    let (server, _, mut auth) = common::launch(&snapshot_path, &state_path, Some(&data));
     common::login(&mut auth);
     common::send(
         &mut auth,
@@ -45,6 +56,24 @@ fn island_extra_routes_submit_achievement_and_fishing() {
         Sc21042::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice()).unwrap();
     assert_eq!(response.result, 0);
     assert_eq!(response.drop_list[0].number, 2);
+    assert!(
+        response
+            .drop_list
+            .iter()
+            .any(|drop| (drop.r#type, drop.id, drop.number) == (8, 170008, 1))
+    );
+    common::send(&mut auth, 11001, 7, &[8, 1]);
+    let mut activity = None;
+    loop {
+        let frame = read_frame(&mut auth).unwrap().unwrap();
+        if frame.packet_id == 11200 {
+            activity = Some(Sc11200::decode(frame.payload.as_slice()).unwrap());
+        }
+        if frame.packet_id == 11002 {
+            break;
+        }
+    }
+    assert_eq!(activity.unwrap().activity_list[0].data1, Some(0));
     common::send(
         &mut auth,
         21052,
@@ -96,4 +125,6 @@ fn island_extra_routes_submit_achievement_and_fishing() {
     drop(auth);
     drop(server);
     std::fs::remove_dir_all(data).unwrap();
+    std::fs::remove_file(state_path).unwrap();
+    std::fs::remove_file(snapshot_path).unwrap();
 }

@@ -87,6 +87,13 @@ impl PlayerState {
             return Err(invalid());
         }
         let mut document: PlayerDocument = serde_json::from_slice(&data).map_err(|_| invalid())?;
+        if let Some(home) = document
+            .meowfficer
+            .as_mut()
+            .and_then(|meowfficer| meowfficer.home.as_mut())
+        {
+            home.scene_open = false;
+        }
         let matches_region = matches!(
             (Region::parse(&document.region), region),
             (Some(Region::Jp), Region::Jp)
@@ -1893,7 +1900,8 @@ mod tests {
     fn rejects_overlarge_meowfficer_state_on_load() {
         let path = path();
         let mut document: serde_json::Value = serde_json::from_str(STATE).unwrap();
-        let commanders: serde_json::Map<String, serde_json::Value> = (1..=201)
+        let over_limit = crate::meowfficer::overview::MAX_COMMANDERS + 1;
+        let commanders: serde_json::Map<String, serde_json::Value> = (1..=over_limit)
             .map(|id| {
                 (
                     id.to_string(),

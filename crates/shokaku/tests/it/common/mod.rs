@@ -115,6 +115,34 @@ pub fn rejection_or_silence(stream: &mut TcpStream, id: u16, payload: &[u8]) {
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
+pub fn snapshot_with_activity(source: &Path, activity_id: u32, active: bool) -> PathBuf {
+    let bytes = fs::read(source).unwrap();
+    let mut input = bytes.as_slice();
+    let mut output = Vec::new();
+    while let Some(mut frame) = read_frame(&mut input).unwrap() {
+        if frame.packet_id == 11200 {
+            frame.payload = shokaku::proto::Sc11200 {
+                activity_list: vec![shokaku::proto::Activityinfo {
+                    id: activity_id,
+                    data1: Some(0),
+                    stop_time: if active { u32::MAX } else { 1 },
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }
+            .encode_to_vec();
+        }
+        output.extend(encode_frame(frame.packet_id, frame.packet_index, &frame.payload).unwrap());
+    }
+    let path = support::temp_dir().join(format!(
+        "shokaku-activity-snapshot-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::write(&path, output).unwrap();
+    path
+}
+
 pub fn start(snapshot_path: &Path, snapshot: &Snapshot) -> (Server, PathBuf, TcpStream, TcpStream) {
     let profile = snapshot.authenticated_profile(190001).unwrap();
     let state_path = support::temp_dir().join(format!(

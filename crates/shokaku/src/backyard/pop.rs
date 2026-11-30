@@ -140,6 +140,46 @@ fn read_dorm(ctx: &Ctx<'_>, doc: &PlayerDocument) -> Option<proto::Sc19001> {
     }
 }
 
+pub(super) fn seed_ticks(doc: &mut PlayerDocument, dorm: &proto::Sc19001, now: u32) {
+    if dorm.ship_list.len() > MAX_TRACKED_SHIPS {
+        return;
+    }
+    if dorm.ship_list.is_empty() && doc.backyard_pop.is_none() {
+        return;
+    }
+    let progress = doc.backyard_pop.get_or_insert_with(Default::default);
+    progress
+        .last_tick
+        .retain(|id, _| dorm.ship_list.iter().any(|ship| ship.id == *id));
+    for ship in &dorm.ship_list {
+        progress.last_tick.entry(ship.id).or_insert(now);
+    }
+}
+
+pub fn seed_for_login(ctx: &Ctx<'_>, account: u32) -> Option<()> {
+    let store = ctx.player_state?;
+    let now = ctx.clock.unix_seconds().max(1);
+    let needs_seed = store.read(Some(account), |doc| {
+        read_dorm(ctx, doc).is_some_and(|dorm| {
+            dorm.ship_list.iter().any(|ship| {
+                doc.backyard_pop
+                    .as_ref()
+                    .is_none_or(|progress| !progress.last_tick.contains_key(&ship.id))
+            })
+        })
+    })?;
+    if needs_seed {
+        store
+            .write(Some(account), |doc| {
+                let dorm = read_dorm(ctx, doc).ok_or(())?;
+                seed_ticks(doc, &dorm, now);
+                Ok::<_, ()>(())
+            })?
+            .ok()?;
+    }
+    Some(())
+}
+
 fn random_value(ship_id: u32, tick: u32, lane: u32) -> u32 {
     let mut bytes = [0; 4];
     if getrandom::fill(&mut bytes).is_ok() {

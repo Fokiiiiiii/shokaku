@@ -286,6 +286,12 @@ pub(crate) fn submit_task(
     id: u32,
     now: u32,
     region: &str,
+    document: &mut crate::player::document::PlayerDocument,
+    mut grant_virtual_item: impl FnMut(
+        &mut crate::player::document::PlayerDocument,
+        u32,
+        u32,
+    ) -> Option<()>,
 ) -> Option<Vec<Dropinfo>> {
     let task = config.tasks.get(&id)?;
     let public = &mut snapshot.island.public_data;
@@ -315,6 +321,9 @@ pub(crate) fn submit_task(
             return None;
         }
         match kind {
+            8 => {
+                grant_virtual_item(document, id, number)?;
+            }
             41 => {
                 if let Some(item) = private.item_list.iter_mut().find(|v| v.id == id) {
                     item.num = item.num.checked_add(number)?;
@@ -444,8 +453,10 @@ pub(crate) fn grant_ticket(
 }
 
 pub fn submit(ctx: &Ctx<'_>, commander: Commander, req: Cs21038) -> Option<Sc21039> {
-    let result = transaction(ctx, commander, |s, c, now, region| {
-        submit_task(s, c, req.task_id, now, region)
+    let result = transaction_document(ctx, commander, |s, c, now, region, doc| {
+        submit_task(s, c, req.task_id, now, region, doc, |doc, item, count| {
+            crate::activity::packets::grant_island_virtual_item(ctx, doc, item, count)
+        })
     })?;
     Some(match result {
         Ok(drop_list) => Sc21039 {
@@ -479,7 +490,19 @@ mod tests {
             accept_tasks(&mut snapshot, &config, &[10, 10, 11, 999], 42, "JP").len(),
             2
         );
-        assert!(submit_task(&mut snapshot.clone(), &config, 10, 42, "JP").is_none());
+        let mut document = crate::player::document::PlayerDocument::default();
+        assert!(
+            submit_task(
+                &mut snapshot.clone(),
+                &config,
+                10,
+                42,
+                "JP",
+                &mut document,
+                |_, _, _| Some(())
+            )
+            .is_none()
+        );
         let request = Cs21036 {
             task_id: 0,
             target_id: 20,
@@ -488,14 +511,34 @@ mod tests {
         let changed = update_tasks(&mut snapshot, &config, &request).unwrap();
         assert_eq!(changed.len(), 2);
         assert_eq!(changed[0].process_list[0].target_count, 2);
-        let drops = submit_task(&mut snapshot, &config, 10, 42, "JP").unwrap();
+        let drops = submit_task(
+            &mut snapshot,
+            &config,
+            10,
+            42,
+            "JP",
+            &mut document,
+            |_, _, _| Some(()),
+        )
+        .unwrap();
         assert_eq!(drops[0].number, 2);
         assert_eq!(snapshot.island.public_data.exp, 7);
         assert_eq!(
             snapshot.island.private_data.as_ref().unwrap().item_list[0].num,
             2
         );
-        assert!(submit_task(&mut snapshot, &config, 10, 42, "JP").is_none());
+        assert!(
+            submit_task(
+                &mut snapshot,
+                &config,
+                10,
+                42,
+                "JP",
+                &mut document,
+                |_, _, _| Some(())
+            )
+            .is_none()
+        );
         assert!(accept_tasks(&mut snapshot, &config, &[10], 43, "JP").is_empty());
         std::fs::remove_dir_all(path).unwrap();
     }

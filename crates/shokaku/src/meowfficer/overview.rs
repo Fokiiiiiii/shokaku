@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 pub const COMMANDER_BOX_COUNT: usize = 10;
 pub const COMMANDER_HOME_NUMBER: usize = 8;
 pub const COMMANDER_PRESET_COUNT: usize = 3;
-pub const MAX_COMMANDERS: usize = 200;
+pub const MAX_COMMANDERS: usize = 400;
 
 pub fn validate(state: &MeowfficerState) -> bool {
     if state.commanders.len() > MAX_COMMANDERS

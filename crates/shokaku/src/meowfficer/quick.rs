@@ -11,14 +11,7 @@ const TOOL_ID: u32 = 20010;
 const TOOL_SECONDS: u32 = 1200;
 const WORKERS: usize = 4;
 
-fn accelerate(
-    state: &mut MeowfficerState,
-    inventory: &Inventory,
-    ledger: &Ledger,
-    now: u32,
-    request: &Cs25037,
-) -> Result<Ledger, ()> {
-    let available = inventory.effective(ledger).balance(DropKind::Item, TOOL_ID);
+fn plan(state: &MeowfficerState, available: u64, now: u32) -> (Vec<(usize, u64)>, u64, u32, u32) {
     let mut indices: Vec<_> = state
         .boxes
         .iter()
@@ -32,7 +25,7 @@ fn accelerate(
     let mut affected = 0u32;
     let mut finished = 0u32;
     let mut reductions = Vec::new();
-    for &i in &indices {
+    for i in indices {
         if remaining == 0 {
             break;
         }
@@ -51,13 +44,31 @@ fn accelerate(
         }
         reductions.push((i, take));
     }
-    if used == 0
-        || u64::from(request.item_cnt) != used
-        || request.affect_cnt != affected
-        || request.finish_cnt != finished
-    {
-        return Err(());
+    (reductions, used, affected, finished)
+}
+
+fn accelerate(
+    state: &mut MeowfficerState,
+    inventory: &Inventory,
+    ledger: &Ledger,
+    now: u32,
+    request: &Cs25037,
+) -> Result<Ledger, ()> {
+    let available = inventory.effective(ledger).balance(DropKind::Item, TOOL_ID);
+    let mut matched = None;
+    for elapsed in 0..=5 {
+        let sent_at = now.saturating_sub(elapsed);
+        let candidate = plan(state, available, sent_at);
+        if candidate.1 != 0
+            && u64::from(request.item_cnt) == candidate.1
+            && request.affect_cnt == candidate.2
+            && request.finish_cnt == candidate.3
+        {
+            matched = Some(candidate);
+            break;
+        }
     }
+    let (reductions, used, _, _) = matched.ok_or(())?;
     let spent = inventory
         .spend(
             ledger,
@@ -68,7 +79,11 @@ fn accelerate(
             }],
         )
         .map_err(|_| ())?;
-    apply_reductions(state, now, &reductions, TOOL_SECONDS);
+    let still_running: Vec<_> = reductions
+        .into_iter()
+        .filter(|(index, _)| state.boxes[*index].finish_time > now)
+        .collect();
+    apply_reductions(state, now, &still_running, TOOL_SECONDS);
     Ok(spent)
 }
 
@@ -221,6 +236,65 @@ mod tests {
                 state.boxes[4].finish_time
             ),
             (100, 100, 2500)
+        );
+    }
+
+    #[test]
+    fn quick_finish_accepts_client_count_at_one_item_time_boundary() {
+        let inventory = Inventory::from_login(
+            &Sc11003::default().encode_to_vec(),
+            &Sc15001 {
+                item_list: vec![Iteminfo {
+                    id: TOOL_ID,
+                    count: 2,
+                }],
+                ..Default::default()
+            }
+            .encode_to_vec(),
+        )
+        .unwrap();
+        let mut state = MeowfficerState {
+            boxes: vec![
+                MeowfficerBox {
+                    id: 1,
+                    begin_time: 100,
+                    finish_time: 1301,
+                    ..Default::default()
+                },
+                MeowfficerBox {
+                    id: 2,
+                    begin_time: 250,
+                    finish_time: 1500,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let ledger = accelerate(
+            &mut state,
+            &inventory,
+            &Ledger::default(),
+            101,
+            &Cs25037 {
+                item_cnt: 2,
+                affect_cnt: 1,
+                finish_cnt: 1,
+            },
+        )
+        .unwrap();
+        assert_eq!(state.boxes[0].finish_time, 101);
+        assert_eq!(
+            (
+                state.boxes[1].begin_time,
+                state.boxes[1].finish_time - state.boxes[1].begin_time
+            ),
+            (101, 1250)
+        );
+        assert_eq!(
+            inventory
+                .effective(&ledger)
+                .balance(DropKind::Item, TOOL_ID),
+            0
         );
     }
 }

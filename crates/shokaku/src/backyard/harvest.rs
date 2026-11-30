@@ -91,12 +91,15 @@ fn harvest(ctx: &Ctx<'_>, commander: Commander, ship_id: u32, money_only: bool) 
         for index in &candidates {
             let ship = &mut dorm.ship_list[*index];
             if ship.pop_intimacy > 0 {
-                let current = roster
-                    .ship(ship.id)
-                    .map(|ship| ship.intimacy)
-                    .unwrap_or_default();
-                let updated = harvested_intimacy(current, ship.pop_intimacy, max_intimacy);
-                if updated > current {
+                let owned = roster.ship(ship.id).ok_or(())?;
+                let current = owned.intimacy;
+                let cap = if owned.proposed {
+                    max_intimacy
+                } else {
+                    max_intimacy.min(10_000)
+                };
+                let updated = harvested_intimacy(current, ship.pop_intimacy, cap);
+                if updated != current {
                     next_intimacy.insert(ship.id, updated);
                 }
                 ship.pop_intimacy = 0;

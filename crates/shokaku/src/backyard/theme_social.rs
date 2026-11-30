@@ -108,12 +108,7 @@ pub fn collect(
         .player_state?
         .write(Some(commander.0), |doc| {
             let mut lists = doc.theme_lists.clone().unwrap_or_default();
-            let result = collect_theme(
-                &mut lists,
-                commander.0,
-                &request.theme_id,
-                request.upload_time,
-            );
+            let result = collect_theme(&mut lists, &request.theme_id, request.upload_time);
             if result != RESULT_OK {
                 return Ok::<_, ()>(result);
             }
@@ -185,16 +180,18 @@ fn publish_theme(lists: &mut ThemeLists, commander: u32, pos: u32, upload_time: 
     }
 }
 
-fn collect_theme(lists: &mut ThemeLists, commander: u32, id: &str, upload_time: u32) -> i32 {
-    let Some(theme) = shared_theme(lists, id, upload_time) else {
+fn collect_theme(lists: &mut ThemeLists, id: &str, upload_time: u32) -> i32 {
+    let Some(mut theme) = shared_theme(lists, id, upload_time) else {
         return RESULT_NOT_FOUND;
     };
-    if theme.user_id == commander || lists.collected.contains_key(id) {
+    if lists.collected.contains_key(id) {
         return RESULT_FAILED;
     }
     if lists.collected.len() >= MAX_COLLECTIONS {
         return RESULT_FAILED;
     }
+    theme.fav_count = theme.fav_count.saturating_add(1);
+    lists.custom.insert(id.to_owned(), theme.encode_to_vec());
     lists.collected.insert(id.to_owned(), upload_time);
     RESULT_OK
 }
@@ -262,6 +259,7 @@ pub fn unshare(
             theme.fav_count = 0;
             *bytes = theme.encode_to_vec();
             lists.collected.remove(&theme_id);
+            lists.liked.remove(&theme_id);
             Ok(RESULT_OK)
         })
         .and_then(Result::ok)
@@ -282,11 +280,17 @@ pub fn uncollect(
                         let Some(lists) = doc.theme_lists.as_mut() else {
                             return Ok::<i32, ()>(RESULT_FAILED);
                         };
-                        if lists.collected.remove(&request.theme_id).is_some() {
-                            Ok(RESULT_OK)
-                        } else {
-                            Ok(RESULT_FAILED)
+                        let Some(upload_time) = lists.collected.remove(&request.theme_id) else {
+                            return Ok(RESULT_FAILED);
+                        };
+                        if let Some(mut theme) = shared_theme(lists, &request.theme_id, upload_time)
+                        {
+                            theme.fav_count = theme.fav_count.saturating_sub(1);
+                            lists
+                                .custom
+                                .insert(request.theme_id.clone(), theme.encode_to_vec());
                         }
+                        Ok(RESULT_OK)
                     })
                     .and_then(Result::ok)
             })
@@ -456,12 +460,11 @@ mod tests {
     }
 
     #[test]
-    fn collection_checks_owner_timestamp_and_duplicates() {
+    fn collection_checks_timestamp_and_duplicates() {
         let mut values = lists();
-        assert_eq!(collect_theme(&mut values, 8, "7-1", 100), RESULT_OK);
-        assert_eq!(collect_theme(&mut values, 8, "7-1", 100), RESULT_FAILED);
-        assert_eq!(collect_theme(&mut values, 7, "7-1", 100), RESULT_FAILED);
-        assert_eq!(collect_theme(&mut values, 8, "7-1", 99), RESULT_NOT_FOUND);
+        assert_eq!(collect_theme(&mut values, "7-1", 100), RESULT_OK);
+        assert_eq!(collect_theme(&mut values, "7-1", 100), RESULT_FAILED);
+        assert_eq!(collect_theme(&mut values, "7-1", 99), RESULT_NOT_FOUND);
     }
 
     #[test]
