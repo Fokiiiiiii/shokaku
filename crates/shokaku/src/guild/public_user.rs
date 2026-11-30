@@ -36,7 +36,7 @@ fn user_info(
     logistics: Option<&crate::guild::logistics::GuildLogisticsState>,
     now: u32,
 ) -> proto::UserGuildInfo {
-    let day = now / 86_400;
+    let day = crate::guild::logistics::server_day(now);
     let current =
         logistics.filter(|state| state.donate_day == day && !state.donate_tasks.is_empty());
     proto::UserGuildInfo {
@@ -89,10 +89,10 @@ mod tests {
             donate_tasks: vec![1, 2, 3],
             ..Default::default()
         };
-        let today = super::user_info(Some(&state), 10 * 86_400);
+        let today = super::user_info(Some(&state), 11 * 86_400 - 9 * 3_600 - 1);
         assert_eq!(today.donate_count, 2);
         assert_eq!(today.donate_tasks, [1, 2, 3]);
-        let tomorrow = super::user_info(Some(&state), 11 * 86_400);
+        let tomorrow = super::user_info(Some(&state), 11 * 86_400 - 9 * 3_600);
         assert_eq!(tomorrow.donate_count, 0);
         assert_eq!(
             tomorrow.donate_tasks,

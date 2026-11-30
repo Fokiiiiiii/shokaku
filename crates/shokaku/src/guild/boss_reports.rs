@@ -69,6 +69,9 @@ pub(crate) fn begin(
                 {
                     return Err(());
                 }
+                if state.boss_attempt != Some(started_at) {
+                    state.member_liveness = state.member_liveness.saturating_add(10);
+                }
                 state.boss_attempt = Some(started_at);
                 Ok(())
             })
@@ -140,6 +143,20 @@ pub(crate) fn finish(
                     && state.operation_boss_damage.len() >= 100
                 {
                     state.operation_boss_damage.pop_first();
+                }
+                for report in &mut state.event_reports {
+                    if report.event_type == 2
+                        && report.operation_started_at == started_at
+                        && report.rank.is_none()
+                    {
+                        report.rank = Some(
+                            state
+                                .operation_boss_damage
+                                .get(&started_at)
+                                .cloned()
+                                .unwrap_or_default(),
+                        );
+                    }
                 }
                 let saved = state
                     .operation_boss_damage

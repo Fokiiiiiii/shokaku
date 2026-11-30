@@ -960,24 +960,28 @@ impl PlayerState {
                     .is_ok()
             }),
             60_037 => {
-                let (created, weekly, logistics, membership, info) = self.store.read(|p| {
-                    (
-                        p.guild.clone(),
-                        p.guild_weekly_technology.clone(),
-                        p.guild_logistics.clone(),
-                        p.guild_membership,
-                        p.guild_info.clone(),
-                    )
-                });
+                let (created, weekly, logistics, requests, membership, info) =
+                    self.store.read(|p| {
+                        (
+                            p.guild.clone(),
+                            p.guild_weekly_technology.clone(),
+                            p.guild_logistics.clone(),
+                            p.guild_requests.clone(),
+                            p.guild_membership,
+                            p.guild_info.clone(),
+                        )
+                    });
                 let now = crate::network::router::Clock::unix_seconds(
                     &crate::network::router::SystemClock,
                 );
+                let operations = requests.as_ref().zip(authenticated);
                 if let Some(guild) = created {
                     return guild::handle_created(
                         frame,
                         &guild,
                         weekly.as_ref(),
                         logistics.as_ref(),
+                        operations,
                         now,
                     );
                 }
@@ -993,7 +997,13 @@ impl PlayerState {
                     info.as_deref(),
                 )?;
                 if membership == guild::GuildMembership::Joined {
-                    guild::project_saved_guild(response, logistics.as_ref(), weekly.as_ref(), now)
+                    guild::project_saved_guild(
+                        response,
+                        logistics.as_ref(),
+                        operations,
+                        weekly.as_ref(),
+                        now,
+                    )
                 } else {
                     Some(response)
                 }

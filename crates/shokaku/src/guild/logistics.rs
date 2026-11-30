@@ -55,6 +55,26 @@ const CONTRIBUTIONS: [(u32, u32, u32, u32); 20] = [
     (1, 3, 450, 1),
 ];
 
+#[derive(Default)]
+pub struct DonationRollover(Option<(u32, u32)>);
+
+#[derive(Clone, PartialEq, Message)]
+pub struct DonationTasksPush {
+    #[prost(uint32, repeated, packed = "false", tag = "1")]
+    pub donate_tasks: Vec<u32>,
+}
+
+impl DonationRollover {
+    pub fn observe(&mut self, commander: Option<u32>, now: u32) -> Option<DonationTasksPush> {
+        let day = server_day(now);
+        let previous = std::mem::replace(&mut self.0, commander.map(|id| (id, day)));
+        let (id, previous_day) = previous?;
+        (commander == Some(id) && day > previous_day).then(|| DonationTasksPush {
+            donate_tasks: daily_tasks(day),
+        })
+    }
+}
+
 pub struct Donate;
 pub struct BuySupply;
 pub struct GetSupplyAward;
@@ -183,8 +203,7 @@ impl GuildLogisticsState {
         if self.donate_day != day || self.donate_tasks.is_empty() {
             self.donate_day = day;
             self.donate_count = 0;
-            let start = day.wrapping_mul(7) % 20;
-            self.donate_tasks = (0..3).map(|offset| (start + offset) % 20 + 1).collect();
+            self.donate_tasks = daily_tasks(day);
         }
         if !self.capital_initialized {
             self.capital = INITIAL_CAPITAL;
@@ -231,7 +250,7 @@ struct DonationPush {
 pub fn donate(ctx: &Ctx<'_>, commander: Commander, req: Cs62002) -> Option<Reply<Sc62003>> {
     let state = ctx.player_state?;
     let now = ctx.clock.unix_seconds();
-    let day = now / DAY;
+    let day = server_day(now);
     let Some(task) = req
         .id
         .checked_sub(1)
@@ -344,7 +363,7 @@ pub fn buy_supply(ctx: &Ctx<'_>, commander: Commander, req: Cs62007) -> Option<R
         let guild = doc
             .guild_logistics
             .get_or_insert_with(GuildLogisticsState::default);
-        guild.initialize_day(now / DAY);
+        guild.initialize_day(server_day(now));
         if guild.benefit_finish_time > now || guild.capital < SUPPLY_COST {
             return Err(());
         }
@@ -387,7 +406,7 @@ pub fn get_supply_award(ctx: &Ctx<'_>, commander: Commander, req: Cs62009) -> Op
         let guild = doc
             .guild_logistics
             .get_or_insert_with(GuildLogisticsState::default);
-        guild.initialize_day(now / DAY);
+        guild.initialize_day(server_day(now));
         if guild.supply_claim_day != day {
             guild.supply_claim_day = day;
             guild.supply_claim_count = 0;
@@ -469,6 +488,18 @@ pub(crate) fn daily_tasks(day: u32) -> Vec<u32> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn donation_rollover_emits_candidates_once_per_jp_day_for_the_connected_player() {
+        let mut rollover = super::DonationRollover::default();
+        let midnight = 11 * 86_400 - 9 * 3_600;
+        assert!(rollover.observe(Some(7), midnight - 1).is_none());
+        let push = rollover.observe(Some(7), midnight).unwrap();
+        assert_eq!(push.donate_tasks, super::daily_tasks(11));
+        assert!(rollover.observe(Some(7), midnight + 1).is_none());
+        assert!(rollover.observe(None, midnight + 86_400).is_none());
+        assert!(rollover.observe(Some(8), midnight + 86_400).is_none());
+    }
+
     use super::{CapitalLogEntry, GuildLogisticsState, daily_tasks};
 
     #[test]

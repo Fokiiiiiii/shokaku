@@ -80,6 +80,20 @@ fn guild_operation_and_assault_fleet_persist_valid_changes() {
     let mut document: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
     document["guild_membership"] = serde_json::json!("joined");
+    let guild = shokaku::proto::Sc60000 {
+        guild: shokaku::proto::GuildInfo {
+            base: shokaku::proto::GuildBaseInfo {
+                id: 42,
+                ..Default::default()
+            },
+            member: vec![shokaku::proto::MemberInfo {
+                id: 190001,
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    };
+    document["guild_info"] = serde_json::json!(guild.encode_to_vec());
     std::fs::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
     let (server, mut auth) = launch_authenticated(&path, &state_path);
 
@@ -115,7 +129,7 @@ fn guild_operation_and_assault_fleet_persist_valid_changes() {
     );
 
     drop((server, auth));
-    let stored: serde_json::Value =
+    let mut stored: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
     assert_eq!(stored["guild_requests"]["operations"]["chapter_id"], 1);
     assert_eq!(stored["guild_requests"]["operations"]["capital"], 19_000);
@@ -123,6 +137,31 @@ fn guild_operation_and_assault_fleet_persist_valid_changes() {
         stored["guild_requests"]["assault_fleet"]["1"]["ship_id"],
         ship_id
     );
+    stored["guild_requests"]["assault_fleet"]["1"]["updated_at"] = serde_json::json!(0);
+    let old = stored["guild_requests"]["assault_fleet"]["1"]["equipment"][0][0]
+        .as_u64()
+        .unwrap_or(0);
+    let new_equipment = if old == 101 { 102 } else { 101 };
+    stored["ship_equipment"] = serde_json::json!({ (ship_id.to_string()): {"1": new_equipment} });
+    std::fs::write(&state_path, serde_json::to_vec(&stored).unwrap()).unwrap();
+    let (server, mut auth) = launch_authenticated(&path, &state_path);
+    common::send(&mut auth, 60037, 23, &[8, 0]);
+    let guild =
+        shokaku::proto::Sc60000::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice())
+            .unwrap();
+    assert_eq!(guild.guild.guild_ex.active_event_cnt, 1);
+    let edit = Cs61003 {
+        ship_ids: vec![ShipidPos { pos: 1, ship_id }],
+    };
+    common::send(&mut auth, 61003, 24, &edit.encode_to_vec());
+    let update =
+        Sc61004::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice()).unwrap();
+    assert_eq!(update.result, 0);
+    common::send(&mut auth, 61011, 25, &Cs61011 { r#type: 0 }.encode_to_vec());
+    let fleet =
+        Sc61012::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice()).unwrap();
+    assert_eq!(fleet.ships[0].ships[0].equip_info_list[0].id, new_equipment);
+    drop((server, auth));
     std::fs::remove_file(state_path).unwrap();
     std::fs::remove_file(path).unwrap();
 }
