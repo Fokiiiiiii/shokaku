@@ -66,7 +66,7 @@ pub(crate) fn register(router: Router) -> Router {
         .authed::<crate::minigame::auctiongame_economy::GetRelief, _>(
             crate::minigame::auctiongame_economy::get_relief,
         )
-        .authed::<crate::minigame::auctiongame_social::Forfeit, _>(
+        .authed_with_pushes::<crate::minigame::auctiongame_social::Forfeit, _>(
             crate::minigame::auctiongame_social::forfeit,
         )
         .authed_with_pushes::<crate::minigame::auctiongame_social::Emoji, _>(
