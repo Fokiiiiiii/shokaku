@@ -71,6 +71,10 @@ fn guild_weekly_technology_packets_follow_lua_flow() {
     assert_eq!((created.packet_id, created.packet_index), (60002, 70));
     let created = Sc60002::decode(created.payload.as_slice()).unwrap();
     assert_eq!(created.result, 0);
+    common::send(&mut auth, 60037, 69, &[8, 0]);
+    let fleet =
+        Sc60000::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice()).unwrap();
+    assert_ne!(fleet.guild.member[0].display.as_ref().unwrap().icon, 0);
 
     common::send(&mut auth, 62013, 71, &Cs62013 { id: 1 }.encode_to_vec());
     let selected =

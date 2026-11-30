@@ -1,6 +1,6 @@
 use crate::{packet::Packet, proto};
 
-const PUBLIC_TECHNOLOGIES: [u32; 5] = [2030, 3030, 4009, 5009, 6012];
+pub(super) const PUBLIC_TECHNOLOGIES: [u32; 5] = [2030, 3030, 4009, 5009, 6012];
 
 pub struct PublicGuildTechnology;
 

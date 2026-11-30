@@ -1,10 +1,11 @@
 use crate::{
     inventory::ledger::{Cost, Drop, DropKind, Inventory},
-    network::router::{Commander, Ctx},
+    network::router::{Commander, Ctx, Reply},
     packet::Packet,
-    player::document::{GuildState, Membership},
+    player::document::{Membership, PlayerDocument},
     proto::{self, Cs60028, Cs60033, Cs60035, Sc60029, Sc60034, Sc60036},
 };
+use prost::Message;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -25,6 +26,41 @@ struct Good {
 }
 
 const GOODS: &[Good] = &[
+    Good {
+        id: 201,
+        goods: &[
+            102051, 102091, 203011, 105041, 206031, 112011, 108011, 105091, 105101, 403051, 502021,
+            502031, 201261, 202081, 301581, 301571, 408031, 403011, 302101, 202241, 501031, 501041,
+            206051, 202111, 301201, 401251, 801041, 301821, 301831, 303091, 101391, 202101, 102251,
+            408041, 408051, 101461, 102231, 102241, 103251, 108051, 202291, 301021, 301811, 403071,
+            408081, 502041, 502051, 605061, 501011, 501021,
+        ],
+        num: 1,
+        price: 800,
+        limit: 1,
+        weight: 0,
+    },
+    Good {
+        id: 202,
+        goods: &[
+            101091, 102041, 103061, 105031, 201011, 306051, 202171, 101381, 101431,
+        ],
+        num: 1,
+        price: 300,
+        limit: 1,
+        weight: 0,
+    },
+    Good {
+        id: 203,
+        goods: &[
+            101161, 101271, 301261, 301211, 201241, 201251, 301311, 301231, 301591, 301601, 301651,
+            301251, 301241, 401181, 101331, 301661, 102161, 101341, 301391,
+        ],
+        num: 1,
+        price: 2000,
+        limit: 1,
+        weight: 0,
+    },
     Good {
         id: 1,
         goods: &[15008],
@@ -215,50 +251,74 @@ impl Packet for BuyShop {
 }
 
 pub fn search(ctx: &Ctx<'_>, commander: Commander, req: Cs60028) -> Option<Sc60029> {
-    let own = ctx.player_state?.read(Some(commander.0), |doc| {
-        if !matches!(doc.guild_membership, Membership::Joined) {
-            return None;
-        }
-        let state = doc.guild.as_ref()?;
-        let matches = if req.r#type == 0 {
-            req.keyword.trim().parse::<u32>().ok() == Some(state.id)
-        } else {
-            state
-                .name
-                .to_lowercase()
-                .contains(&req.keyword.trim().to_lowercase())
-        };
-        matches.then(|| simple_guild(state, commander.0))
+    let guild = ctx.player_state?.read(Some(commander.0), |doc| {
+        let keyword = req.keyword.trim().to_lowercase();
+        directory(ctx, doc)
+            .into_iter()
+            .filter(|guild| {
+                !keyword.is_empty()
+                    && match req.r#type {
+                        0 => keyword.parse::<u32>().ok() == Some(guild.base.id),
+                        1 => guild.base.name.to_lowercase().contains(&keyword),
+                        _ => false,
+                    }
+            })
+            .collect::<Vec<_>>()
     })?;
     Some(Sc60029 {
-        result: u32::from(own.is_none()),
-        guild: own.into_iter().collect(),
+        result: u32::from(guild.is_empty()),
+        guild,
     })
 }
 
-fn simple_guild(state: &GuildState, commander: u32) -> proto::GuildSimpleInfo {
-    proto::GuildSimpleInfo {
-        base: proto::GuildBaseInfo {
-            id: state.id,
-            policy: state.policy,
-            faction: state.faction,
-            name: state.name.clone(),
-            level: 1,
-            announce: state.announce.clone(),
-            manifesto: state.manifesto.clone(),
-            exp: 0,
-            member_count: 1,
-            change_faction_cd: state.change_faction_cd,
-            kick_leader_cd: 0,
-        },
-        leader: proto::PlayerInfo {
-            id: commander,
-            name: state.commander_name.clone(),
-            lv: state.commander_level,
-            display: None,
-        },
-        tech_seat: 0,
+pub(crate) fn directory(ctx: &Ctx<'_>, doc: &PlayerDocument) -> Vec<proto::GuildSimpleInfo> {
+    let mut directory = BTreeMap::new();
+    for info in doc
+        .guild_directory
+        .values()
+        .map(Vec::as_slice)
+        .chain(doc.guild_info.as_deref())
+        .filter_map(|bytes| proto::Sc60000::decode(bytes).ok())
+        .chain(
+            doc.guild
+                .as_ref()
+                .filter(|_| doc.guild_info.is_none())
+                .map(super::packets::created_guild_info),
+        )
+    {
+        let guild = info.guild;
+        let Some(leader) = guild.member.into_iter().find(|member| member.duty == 1) else {
+            continue;
+        };
+        if guild.base.id == 0 {
+            continue;
+        }
+        let tech_seat = guild
+            .guild_ex
+            .technologys
+            .iter()
+            .find(|tech| (1000..=1020).contains(&tech.id))
+            .map_or(0, |tech| tech.id - 1000);
+        let display = if leader.id == doc.commander_id {
+            super::packets::profile_display(ctx.snapshot).or(leader.display)
+        } else {
+            leader.display
+        };
+        directory.insert(
+            guild.base.id,
+            proto::GuildSimpleInfo {
+                base: guild.base,
+                leader: proto::PlayerInfo {
+                    id: leader.id,
+                    name: leader.name,
+                    lv: leader.lv,
+                    display,
+                },
+                tech_seat,
+            },
+        );
     }
+    directory.into_values().collect()
 }
 
 fn next_refresh(now: u32) -> u32 {
@@ -283,7 +343,7 @@ fn random_stock(commander: u32, next: u32, refresh: u32) -> Vec<u32> {
     let mut seed = (u64::from(commander) << 32) ^ u64::from(next) ^ u64::from(refresh);
     let mut result = Vec::with_capacity(SHOP_SIZE);
     result.push(113);
-    for _ in 1..SHOP_SIZE {
+    for _ in 1..(SHOP_SIZE - 3) {
         seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
         let total: u64 = pool.iter().map(|good| u64::from(good.weight)).sum();
         let mut pick = (seed >> 32) % total;
@@ -300,6 +360,7 @@ fn random_stock(commander: u32, next: u32, refresh: u32) -> Vec<u32> {
             .unwrap_or(0);
         result.push(pool.remove(index).id);
     }
+    result.extend([201, 202, 203]);
     result
 }
 
@@ -343,16 +404,6 @@ pub fn get_shop(ctx: &Ctx<'_>, commander: Commander, req: Cs60033) -> Option<Sc6
         if req.r#type > 2 {
             return Err(());
         }
-        if !matches!(doc.guild_membership, Membership::Joined) {
-            if req.r#type == 2 {
-                return Err(());
-            }
-            return Ok(proto::ShopInfo {
-                refresh_count: 0,
-                next_refresh_time: next_refresh(now),
-                good_list: Vec::new(),
-            });
-        }
         let state = doc.guild_shop.get_or_insert_with(GuildShopState::default);
         ensure_shop(state, now);
         if req.r#type == 2 {
@@ -389,13 +440,13 @@ pub fn get_shop(ctx: &Ctx<'_>, commander: Commander, req: Cs60033) -> Option<Sc6
     }
 }
 
-pub fn buy_shop(ctx: &Ctx<'_>, commander: Commander, req: Cs60035) -> Option<Sc60036> {
+pub fn buy_shop(ctx: &Ctx<'_>, commander: Commander, req: Cs60035) -> Option<Reply<Sc60036>> {
     let now = ctx.clock.unix_seconds();
     let inventory = ctx.snapshot.and_then(|snapshot| {
         Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)
     });
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
-        if !matches!(doc.guild_membership, Membership::Joined)
+        if matches!(doc.guild_membership, Membership::Unknown)
             || req.index == 0
             || req.index as usize > SHOP_SIZE
             || req.selected.is_empty()
@@ -417,7 +468,10 @@ pub fn buy_shop(ctx: &Ctx<'_>, commander: Commander, req: Cs60035) -> Option<Sc6
             let count = selected.entry(item.id).or_default();
             *count = count.checked_add(item.count).ok_or(())?;
         }
-        let total: u32 = selected.values().copied().sum();
+        let total = selected
+            .values()
+            .try_fold(0u32, |sum, count| sum.checked_add(*count))
+            .ok_or(())?;
         let bought = *state.purchases.get(&req.index).unwrap_or(&0);
         if total == 0 || total > good.limit.saturating_sub(bought) {
             return Err(());
@@ -433,6 +487,25 @@ pub fn buy_shop(ctx: &Ctx<'_>, commander: Commander, req: Cs60035) -> Option<Sc6
                 }],
             )
             .map_err(|_| ())?;
+        if (201..=203).contains(&good.id) {
+            let template = *selected.keys().next().ok_or(())?;
+            let ship = add_ship(ctx, doc, template).ok_or(())?;
+            *doc.guild_shop
+                .as_mut()
+                .ok_or(())?
+                .purchases
+                .entry(req.index)
+                .or_default() += total;
+            doc.inventory = Some(ledger);
+            return Ok((
+                vec![proto::Dropinfo {
+                    r#type: 4,
+                    id: template,
+                    number: total,
+                }],
+                Some(ship),
+            ));
+        }
         let drops: Vec<Drop> = selected
             .iter()
             .map(|(&id, &count)| Drop {
@@ -444,25 +517,82 @@ pub fn buy_shop(ctx: &Ctx<'_>, commander: Commander, req: Cs60035) -> Option<Sc6
         ledger = inventory.grant(&ledger, &drops).map_err(|_| ())?;
         *state.purchases.entry(req.index).or_default() += total;
         doc.inventory = Some(ledger);
-        Ok(drops
-            .into_iter()
-            .map(|drop| proto::Dropinfo {
-                r#type: 2,
-                id: drop.id,
-                number: drop.count as u32,
-            })
-            .collect::<Vec<_>>())
+        Ok((
+            drops
+                .into_iter()
+                .map(|drop| proto::Dropinfo {
+                    r#type: 2,
+                    id: drop.id,
+                    number: drop.count as u32,
+                })
+                .collect::<Vec<_>>(),
+            None,
+        ))
     })?;
     match result {
-        Ok(drop_list) => Some(Sc60036 {
-            result: 0,
-            drop_list,
-        }),
-        Err(_) => Some(Sc60036 {
-            result: INVALID,
-            drop_list: Vec::new(),
-        }),
+        Ok((drop_list, ship)) => {
+            let reply = Reply::from(Sc60036 {
+                result: 0,
+                drop_list,
+            });
+            Some(match ship {
+                Some(ship) => reply.with_push(
+                    12042,
+                    &proto::Sc12042 {
+                        ship_list: vec![ship],
+                    },
+                ),
+                None => reply,
+            })
+        }
+        Err(_) => Some(
+            Sc60036 {
+                result: INVALID,
+                drop_list: Vec::new(),
+            }
+            .into(),
+        ),
     }
+}
+
+fn add_ship(ctx: &Ctx<'_>, doc: &mut PlayerDocument, template: u32) -> Option<proto::Shipinfo> {
+    let data = ctx.gamedata?;
+    let snapshot = ctx.snapshot?;
+    let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, doc);
+    let next = roster
+        .owned_ids()
+        .iter()
+        .chain(snapshot.owned_ship_ids())
+        .chain(&doc.retired_ships)
+        .chain(&doc.ship_advancement_removed)
+        .chain(doc.meta_ship_updates.keys())
+        .copied()
+        .max()
+        .unwrap_or_default()
+        .checked_add(1)?;
+    let group = data.ship_template(template)?.group_type;
+    use crate::ship::grant::{GrantConfig, Maximum, Retrofit, ShipMode};
+    let mut config = GrantConfig::default();
+    config.ships.mode = ShipMode::Groups;
+    config.ships.groups = vec![group];
+    config.level = Maximum::Value(1);
+    config.intimacy = Maximum::Value(0);
+    config.oath = false;
+    config.retrofit = Retrofit::None;
+    config.strength = Retrofit::None;
+    config.create_time = ctx.clock.unix_seconds();
+    let mut ship = crate::ship::grant::build_one(data, &config, template)
+        .ok()?
+        .ships
+        .into_iter()
+        .find(|ship| ship.template_id == template)?;
+    ship.id = next;
+    let stored = doc.support_shop.get_or_insert_with(Default::default);
+    if stored.ships.len() >= 4096 || stored.ships.contains_key(&next) {
+        return None;
+    }
+    stored.ships.insert(next, ship.encode_to_vec());
+    Some(ship)
 }
 
 #[cfg(test)]
@@ -478,6 +608,8 @@ mod tests {
         assert_eq!(random_stock(42, next, 0).len(), 10);
         assert_eq!(next_refresh(0), 57_600);
         assert_eq!(random_stock(42, next, 0)[0], 113);
+        assert_eq!(&random_stock(42, next, 0)[7..], [201, 202, 203]);
+        assert_eq!(&random_stock(42, next, 1)[7..], [201, 202, 203]);
     }
 
     #[test]

@@ -522,7 +522,9 @@ pub fn submit_one(ctx: &Ctx<'_>, commander: Commander, request: Cs20005) -> Opti
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let row = data.tasks.get(&request.id).ok_or(())?;
         let mut state = doc.tasks.clone().unwrap_or_default();
-        if !claimable_today(request.id, &state, now, region) {
+        if !claimable_today(request.id, &state, now, region)
+            || !crate::guild::weekly_technology::claimable_private_task(doc, request.id, now)
+        {
             return Err(());
         }
         let mut ledger = doc.inventory.clone().unwrap_or_default();
@@ -562,6 +564,7 @@ pub fn submit_one(ctx: &Ctx<'_>, commander: Commander, request: Cs20005) -> Opti
                 data, reflux, &ids, now,
             ));
         }
+        crate::guild::weekly_technology::record_task_claim(doc, &ids, now);
         crate::fleet::tactical_lessons::record_finished_tasks(
             doc.handbook
                 .get_or_insert_with(crate::fleet::tactical_lessons::HandbookState::default),
@@ -606,7 +609,11 @@ pub fn submit(ctx: &Ctx<'_>, commander: Commander, request: Cs20011) -> Option<R
             .id_list
             .iter()
             .copied()
-            .filter(|id| Some(*id) != dorm_task && claimable_today(*id, &state, now, region))
+            .filter(|id| {
+                Some(*id) != dorm_task
+                    && claimable_today(*id, &state, now, region)
+                    && crate::guild::weekly_technology::claimable_private_task(doc, *id, now)
+            })
             .collect();
         let mut ledger = doc.inventory.clone().unwrap_or_default();
         for id in &ids {
@@ -647,6 +654,7 @@ pub fn submit(ctx: &Ctx<'_>, commander: Commander, request: Cs20011) -> Option<R
         );
         let ledger = apply_drops(&inventory, &ledger, &drops)?;
         let ships = grant_task_ships(ctx, doc, &drops)?;
+        crate::guild::weekly_technology::record_task_claim(doc, &ids, now);
         doc.tasks = Some(state);
         doc.inventory = Some(ledger);
         let mut ids = ids;

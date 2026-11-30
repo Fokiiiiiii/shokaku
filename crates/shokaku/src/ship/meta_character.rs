@@ -593,14 +593,7 @@ pub fn quick_tactics(ctx: &Ctx<'_>, commander: Commander, req: Cs63319) -> Optio
     )?;
     let mut costs = Vec::new();
     let mut added_exp = 0u32;
-    for book in &req.books {
-        if book.num == 0 {
-            return Some(Sc63320 {
-                ret: INVALID,
-                level: None,
-                exp: None,
-            });
-        }
+    for book in selected_books(&req) {
         let Some(item) = data.item(book.id) else {
             return Some(Sc63320 {
                 ret: INVALID,
@@ -683,6 +676,12 @@ pub fn quick_tactics(ctx: &Ctx<'_>, commander: Commander, req: Cs63319) -> Optio
     })
 }
 
+fn selected_books(
+    request: &crate::proto::Cs63319,
+) -> impl Iterator<Item = &crate::proto::ItemInfo> {
+    request.books.iter().filter(|book| book.num > 0)
+}
+
 fn advance_skill(
     data: &crate::player::gamedata::GameData,
     skill_id: u32,
@@ -713,6 +712,24 @@ fn advance_skill(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quick_tactics_ignores_unselected_books() {
+        let request = crate::proto::Cs63319 {
+            books: vec![
+                crate::proto::ItemInfo { id: 16031, num: 0 },
+                crate::proto::ItemInfo { id: 16032, num: 2 },
+                crate::proto::ItemInfo { id: 16033, num: 0 },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            selected_books(&request)
+                .map(|book| book.id)
+                .collect::<Vec<_>>(),
+            [16032]
+        );
+    }
 
     #[test]
     fn meta_tactics_state_caps_daily_switches() {

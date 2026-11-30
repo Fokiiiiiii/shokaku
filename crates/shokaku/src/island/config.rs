@@ -35,6 +35,7 @@ pub(crate) struct IslandConfig {
     pub(crate) order_prices: BTreeMap<u32, OrderPrice>,
     pub(crate) order_favors: BTreeMap<u32, OrderFavor>,
     pub(crate) firm_orders: BTreeMap<u32, FirmOrder>,
+    pub(crate) firm_order_activities: BTreeMap<u32, Period>,
     pub(crate) order_slots: BTreeMap<u32, OrderSlot>,
     pub(crate) restaurants: BTreeMap<u32, Restaurant>,
     pub(crate) assistants: BTreeMap<u32, Assistant>,
@@ -186,6 +187,8 @@ pub(crate) struct FirmOrder {
     pub(crate) r#type: u32,
     pub(crate) activity_id: u32,
     pub(crate) group_id: u32,
+    #[serde(default)]
+    pub(crate) is_head: u32,
     pub(crate) next_order: u32,
     pub(crate) season_pt_num: u32,
     #[serde(default, deserialize_with = "nested_list")]
@@ -586,11 +589,21 @@ fn leap(year: u32) -> bool {
 impl IslandConfig {
     #[cfg(test)]
     pub(crate) fn load(dir: &std::path::Path) -> io::Result<Self> {
-        Self::from_catalog(&Catalog::new(dir))
+        let source = Catalog::new(dir);
+        Self::from_catalog(&source, &source.values("activity_template")?)
     }
 
-    pub(crate) fn from_catalog(source: &Catalog<'_>) -> io::Result<Self> {
+    pub(crate) fn from_catalog(
+        source: &Catalog<'_>,
+        activities: &BTreeMap<u32, Value>,
+    ) -> io::Result<Self> {
         let settings: BTreeMap<String, Setting> = source.named_rows("island_set")?;
+        let firm_orders: BTreeMap<u32, FirmOrder> = source.rows("island_order")?;
+        let firm_order_activities = activities
+            .iter()
+            .filter(|(_, activity)| activity["type"].as_u64() == Some(5002))
+            .filter_map(|(&id, activity)| Some((id, Period(activity.get("time")?.clone()))))
+            .collect();
         let (spawns, wild_objects) = if source.native {
             let rows = source.values("island_world_objects")?;
             let mut spawns = BTreeMap::new();
@@ -665,7 +678,8 @@ impl IslandConfig {
             fish_points: source.values("island_fish_point")?,
             order_prices: source.rows("island_order_price")?,
             order_favors: source.rows("island_order_favor")?,
-            firm_orders: source.rows("island_order")?,
+            firm_orders,
+            firm_order_activities,
             order_slots: source.rows("island_order_list")?,
             restaurants: source.rows("island_manage_restaurant")?,
             assistants: source.rows("island_manage_assistant")?,

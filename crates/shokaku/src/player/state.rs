@@ -932,6 +932,15 @@ impl PlayerState {
     }
 
     pub fn respond(&self, frame: &Frame, authenticated: Option<u32>) -> Option<Frame> {
+        self.respond_with_snapshot(frame, authenticated, None)
+    }
+
+    pub fn respond_with_snapshot(
+        &self,
+        frame: &Frame,
+        authenticated: Option<u32>,
+        snapshot: Option<&crate::login::snapshot::Snapshot>,
+    ) -> Option<Frame> {
         if authenticated != Some(self.account_id) {
             return None;
         }
@@ -965,7 +974,29 @@ impl PlayerState {
                     .is_ok()
             }),
             60_037 => {
-                let (created, weekly, logistics, requests, membership, info) =
+                let now = crate::network::router::Clock::unix_seconds(
+                    &crate::network::router::SystemClock,
+                );
+                if frame.marker == 0
+                    && frame.payload == [8, 0]
+                    && self.store.read(|doc| {
+                        doc.guild_info
+                            .as_deref()
+                            .and_then(|bytes| crate::proto::Sc60000::decode(bytes).ok())
+                            .is_some_and(|info| {
+                                info.guild.base.kick_leader_cd != 0
+                                    && info.guild.base.kick_leader_cd <= now
+                            })
+                    })
+                {
+                    self.store
+                        .write(|doc| {
+                            crate::guild::member_packets::settle_impeachment(doc, now);
+                            Ok::<_, ()>(())
+                        })
+                        .ok()?;
+                }
+                let (created, weekly, logistics, requests, membership, info, commander_id) =
                     self.store.read(|p| {
                         (
                             p.guild.clone(),
@@ -974,20 +1005,26 @@ impl PlayerState {
                             p.guild_requests.clone(),
                             p.guild_membership,
                             p.guild_info.clone(),
+                            p.commander_id,
                         )
                     });
-                let now = crate::network::router::Clock::unix_seconds(
-                    &crate::network::router::SystemClock,
-                );
-                let operations = requests.as_ref().zip(authenticated);
-                if let Some(guild) = created {
-                    return guild::handle_created(
+                let display = crate::guild::packets::profile_display(snapshot);
+                let liveness = logistics.as_ref().map_or(0, |state| state.liveness);
+                let operations = requests.as_ref().map(|state| (state, commander_id));
+                if let Some(guild) = created.filter(|_| info.is_none()) {
+                    let response = guild::handle_created(
                         frame,
                         &guild,
                         weekly.as_ref(),
                         logistics.as_ref(),
                         operations,
                         now,
+                    )?;
+                    return guild::project_member(
+                        response,
+                        commander_id,
+                        display.as_ref(),
+                        liveness,
                     );
                 }
                 let membership = match membership {
@@ -1002,13 +1039,14 @@ impl PlayerState {
                     info.as_deref(),
                 )?;
                 if membership == guild::GuildMembership::Joined {
-                    guild::project_saved_guild(
+                    let response = guild::project_saved_guild(
                         response,
                         logistics.as_ref(),
                         operations,
                         weekly.as_ref(),
                         now,
-                    )
+                    )?;
+                    guild::project_member(response, commander_id, display.as_ref(), liveness)
                 } else {
                     Some(response)
                 }

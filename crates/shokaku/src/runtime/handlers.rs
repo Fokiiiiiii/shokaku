@@ -240,11 +240,11 @@ impl Handlers {
                         })
                 }),
             18_001 | 18_006 | 18_104 | 60_037 => {
-                let response = self
-                    .player_state
-                    .as_ref()
-                    .as_ref()?
-                    .respond(frame, session.authenticated)?;
+                let response = self.player_state.as_ref().as_ref()?.respond_with_snapshot(
+                    frame,
+                    session.authenticated,
+                    snapshot,
+                )?;
                 encode_frame(response.packet_id, response.packet_index, &response.payload)
             }
             12102 | 12104 => self

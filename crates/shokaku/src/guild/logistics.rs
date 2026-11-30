@@ -113,6 +113,12 @@ impl Packet for CapitalLog {
 pub struct GuildLogisticsState {
     #[serde(default)]
     pub donation_rank: crate::guild::reads::DonationRank,
+    #[serde(default)]
+    pub task_rank: crate::guild::reads::DonationRank,
+    #[serde(default)]
+    pub operation_rank: crate::guild::reads::DonationRank,
+    #[serde(default)]
+    pub liveness: u32,
     pub donate_day: u32,
     pub donate_count: u32,
     pub donate_tasks: Vec<u32>,
@@ -211,10 +217,17 @@ impl GuildLogisticsState {
         }
     }
 
-    fn add_log(&mut self, member_id: u32, event_type: u32, target: Option<u32>, now: u32) {
+    fn add_log(
+        &mut self,
+        member_id: u32,
+        name: String,
+        event_type: u32,
+        target: Option<u32>,
+        now: u32,
+    ) {
         self.capital_logs.push(CapitalLogEntry {
             member_id,
-            name: "Commander".to_owned(),
+            name,
             event_type,
             event_target: target.into_iter().collect(),
             time: now,
@@ -274,6 +287,7 @@ pub fn donate(ctx: &Ctx<'_>, commander: Commander, req: Cs62002) -> Option<Reply
     let result = state.write(Some(commander.0), |doc| {
         let membership = doc.guild_membership;
         let region = doc.region.clone();
+        let name = super::packets::commander_name(ctx, doc);
         let guild = doc
             .guild_logistics
             .get_or_insert_with(GuildLogisticsState::default);
@@ -309,15 +323,13 @@ pub fn donate(ctx: &Ctx<'_>, commander: Commander, req: Cs62002) -> Option<Reply
         if matches!(membership, Membership::Joined) {
             guild.donation_rank.record(now, &region);
             guild.capital = guild.capital.saturating_add(1);
-            guild.add_log(commander.0, 1, Some(req.id), now);
+            guild.liveness = guild.liveness.saturating_add(10);
+            guild.add_log(commander.0, name, 1, Some(req.id), now);
         }
         let tasks = guild.donate_tasks.clone();
         let joined = matches!(membership, Membership::Joined);
-        let research = joined
-            && doc
-                .guild_weekly_technology
-                .get_or_insert_with(Default::default)
-                .record_donation(ctx);
+        let research =
+            joined && crate::guild::weekly_technology::saved_research(doc).record_donation(ctx);
         crate::guild::weekly_technology::record_weekly(
             doc,
             now,
@@ -360,6 +372,7 @@ pub fn buy_supply(ctx: &Ctx<'_>, commander: Commander, req: Cs62007) -> Option<R
         if req.r#type != 0 || !matches!(doc.guild_membership, Membership::Joined) {
             return Err(());
         }
+        let name = super::packets::commander_name(ctx, doc);
         let guild = doc
             .guild_logistics
             .get_or_insert_with(GuildLogisticsState::default);
@@ -370,7 +383,7 @@ pub fn buy_supply(ctx: &Ctx<'_>, commander: Commander, req: Cs62007) -> Option<R
         guild.capital -= SUPPLY_COST;
         guild.last_benefit_finish_time = guild.benefit_finish_time;
         guild.benefit_finish_time = now.saturating_add(SUPPLY_DURATION);
-        guild.add_log(commander.0, 2, None, now);
+        guild.add_log(commander.0, name, 2, None, now);
         Ok(guild.benefit_finish_time)
     })?;
     let finish_time = result.ok();
@@ -529,10 +542,11 @@ mod tests {
     fn capital_log_state_keeps_the_latest_bounded_entries() {
         let mut state = GuildLogisticsState::default();
         for id in 1..=70 {
-            state.add_log(id, 1, Some(id), id);
+            state.add_log(id, format!("Admiral {id}"), 1, Some(id), id);
         }
         assert_eq!(state.capital_logs.len(), 64);
         assert_eq!(state.capital_logs.first().unwrap().member_id, 7);
+        assert_eq!(state.capital_logs.first().unwrap().name, "Admiral 7");
         assert!(state.valid());
         let _: CapitalLogEntry = state.capital_logs[0].clone();
     }

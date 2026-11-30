@@ -134,7 +134,7 @@ pub fn handle_created(
         WeeklyTask::default,
         |weekly| WeeklyTask {
             id: weekly.weekly_task_id,
-            progress: weekly.weekly_task_progress,
+            progress: u32::from(weekly.weekly_task_claimed),
             monday_0clock: weekly.weekly_task_monday_0clock,
         },
     );
@@ -183,7 +183,7 @@ pub(crate) fn project_saved_guild(
         let task = if weekly.active_task(now) {
             WeeklyTask {
                 id: weekly.weekly_task_id,
-                progress: weekly.weekly_task_progress,
+                progress: u32::from(weekly.weekly_task_claimed),
                 monday_0clock: weekly.weekly_task_monday_0clock,
             }
         } else {
@@ -234,6 +234,45 @@ pub(crate) fn project_saved_guild(
     wire.set_length_delimited(1, guild.encode());
     response.payload = wire.encode();
     Some(response)
+}
+
+pub(crate) fn project_member(
+    mut frame: crate::protocol::Frame,
+    commander: u32,
+    display: Option<&crate::proto::Displayinfo>,
+    added_liveness: u32,
+) -> Option<crate::protocol::Frame> {
+    use crate::wire::{WireMessage, WireValue};
+    if display.is_none() && added_liveness == 0 {
+        return Some(frame);
+    }
+    let mut wire = WireMessage::parse(&frame.payload)?;
+    let mut guild = wire.length_delimited(1).and_then(WireMessage::parse)?;
+    for field in guild.fields.iter_mut().filter(|field| field.tag == 2) {
+        let WireValue::LengthDelimited(bytes) = &mut field.value else {
+            continue;
+        };
+        let Some(mut member) = WireMessage::parse(bytes) else {
+            continue;
+        };
+        if member.last_varint(3) != Some(u64::from(commander)) {
+            continue;
+        }
+        let previous = member.last_varint(1).unwrap_or_default();
+        member.set_varint(
+            1,
+            previous
+                .saturating_add(u64::from(added_liveness))
+                .min(u64::from(u32::MAX)),
+        );
+        if let Some(display) = display {
+            member.set_length_delimited(9, display.encode_to_vec());
+        }
+        *bytes = member.encode();
+    }
+    wire.set_length_delimited(1, guild.encode());
+    frame.payload = wire.encode();
+    Some(frame)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

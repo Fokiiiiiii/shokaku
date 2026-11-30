@@ -81,11 +81,15 @@ fn guild_donation_supply_purchase_award_and_capital_logs_follow_lua_flow() {
     assert_eq!(logs.inclog[0].event_target, [1]);
     assert_eq!(logs.declog.len(), 1);
     assert_eq!(logs.declog[0].event_type, 2);
+    assert_eq!(logs.inclog[0].name, logs.declog[0].name);
+    let profile = shokaku::proto::Sc11003::decode(snapshot.payload(11003).unwrap()).unwrap();
+    assert_eq!(logs.inclog[0].name, profile.name);
 
     drop((server, auth));
     let stored: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
     assert_eq!(stored["guild_logistics"]["donate_count"], 1);
+    assert_eq!(stored["guild_logistics"]["liveness"], 10);
     assert_eq!(stored["guild_logistics"]["capital"], 17_001);
     assert_eq!(
         stored["guild_weekly_technology"]["research_progress"]["1000"],

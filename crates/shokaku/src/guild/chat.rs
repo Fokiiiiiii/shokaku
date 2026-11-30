@@ -72,25 +72,25 @@ pub fn send(ctx: &Ctx<'_>, commander: Commander, request: Cs60007) -> Option<Sc6
         return None;
     }
     let result = state.write(Some(commander.0), |document| {
-        let guild = document.guild.as_mut().ok_or(())?;
-        if !matches!(
-            document.guild_membership,
-            crate::player::document::Membership::Joined
-        ) {
-            return Err(());
-        }
-        guild.chat.push(GuildChatMessage {
+        let id = super::packets::guild_id(document).ok_or(())?;
+        let sender_name = super::packets::commander_name(ctx, document);
+        let messages = if let Some(guild) = document.guild.as_mut() {
+            &mut guild.chat
+        } else {
+            document.guild_chat_history.entry(id).or_default()
+        };
+        messages.push(GuildChatMessage {
             sender_id: commander.0,
-            sender_name: profile.name.clone(),
+            sender_name,
             sender_level: profile.level,
             content: request.chat,
             time: ctx.clock.unix_seconds(),
         });
-        if guild.chat.len() > MAX_CHAT_MESSAGES {
-            let excess = guild.chat.len() - MAX_CHAT_MESSAGES;
-            guild.chat.drain(..excess);
+        if messages.len() > MAX_CHAT_MESSAGES {
+            let excess = messages.len() - MAX_CHAT_MESSAGES;
+            messages.drain(..excess);
         }
-        Ok(guild.chat.last().map(GuildChatMessage::response))
+        Ok(messages.last().map(GuildChatMessage::response))
     });
     match result {
         Some(Ok(Some(chat))) => Some(Sc60008 { chat }),
@@ -109,17 +109,7 @@ pub fn list(ctx: &Ctx<'_>, commander: Commander, request: Cs60100) -> Option<Sc6
     };
     let messages = state
         .read(Some(commander.0), |document| {
-            if !matches!(
-                document.guild_membership,
-                crate::player::document::Membership::Joined
-            ) {
-                return Vec::new();
-            }
-            let Some(guild) = document
-                .guild
-                .as_ref()
-                .filter(|guild| guild.id == commander.0)
-            else {
+            let Some(id) = super::packets::guild_id(document) else {
                 return Vec::new();
             };
             let count = if request.count == 0 {
@@ -129,8 +119,12 @@ pub fn list(ctx: &Ctx<'_>, commander: Commander, request: Cs60100) -> Option<Sc6
                     .unwrap_or(MAX_CHAT_MESSAGES)
                     .min(MAX_CHAT_MESSAGES)
             };
-            guild
-                .chat
+            document
+                .guild
+                .as_ref()
+                .map(|guild| guild.chat.as_slice())
+                .or_else(|| document.guild_chat_history.get(&id).map(Vec::as_slice))
+                .unwrap_or_default()
                 .iter()
                 .rev()
                 .take(count)

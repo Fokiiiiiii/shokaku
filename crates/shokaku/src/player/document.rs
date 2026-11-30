@@ -205,6 +205,8 @@ pub struct PlayerDocument {
     #[serde(default)]
     pub island_feedback_day: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub island_login_day: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub island_task_refresh: Option<crate::island::packets::TaskRefreshState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub island_themes: Option<crate::island::social_extra::Themes>,
@@ -309,6 +311,14 @@ pub struct PlayerDocument {
     pub guild_wait_until: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guild_info: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub guild_chat_history: BTreeMap<u32, Vec<crate::guild::chat::GuildChatMessage>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub guild_directory: BTreeMap<u32, Vec<u8>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub guild_incoming: BTreeMap<u32, BTreeMap<u32, Vec<u8>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guild_impeacher: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guild_shop: Option<crate::guild::search_shop::GuildShopState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -702,6 +712,7 @@ impl Default for PlayerDocument {
             island_restaurant_day: 0,
             island_order_week: 0,
             island_feedback_day: 0,
+            island_login_day: None,
             island_task_refresh: None,
             island_themes: None,
             island_card_picture: None,
@@ -750,6 +761,10 @@ impl Default for PlayerDocument {
             guild_member_actions: None,
             guild_wait_until: None,
             guild_info: None,
+            guild_chat_history: BTreeMap::new(),
+            guild_directory: BTreeMap::new(),
+            guild_incoming: BTreeMap::new(),
+            guild_impeacher: None,
             guild_shop: None,
             exercise_rivals: None,
             ship_locks: BTreeMap::new(),

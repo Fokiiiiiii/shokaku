@@ -163,7 +163,14 @@ pub fn route(
                     &data.island,
                     ctx.clock.unix_seconds(),
                 );
+                super::order_ops::refresh_firm(
+                    &mut snapshot,
+                    &data.island,
+                    ctx.clock.unix_seconds(),
+                    &doc.region,
+                );
             }
+            super::order_submit::refresh_period(&mut snapshot, doc, ctx.clock.unix_seconds());
             let day = crate::island::trade::day_end(ctx.clock.unix_seconds(), &doc.region);
             if doc.island_restaurant_day != day {
                 snapshot.island.public_data.trade_sys.today_num.clear();
@@ -171,6 +178,12 @@ pub fn route(
             }
             let feedback_day =
                 crate::island::greeting::day_end(ctx.clock.unix_seconds(), &doc.region);
+            let login_day = crate::island::config::next_boundary(
+                ctx.clock.unix_seconds(),
+                super::tasks::anchor(&doc.region),
+                crate::island::config::DAY,
+            );
+            super::extra::record_login(&mut snapshot, &mut doc.island_login_day, login_day);
             crate::island::greeting::refresh(
                 &mut snapshot,
                 &mut doc.island_feedback_day,

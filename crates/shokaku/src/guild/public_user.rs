@@ -28,6 +28,9 @@ pub fn route(
     let mut info = user_info(logistics.as_ref(), ctx.clock.unix_seconds());
     if let Some(technologies) = technologies {
         info.tech_id = technologies.technology_levels.values().copied().collect();
+        info.weekly_task_flag = u32::from(
+            technologies.active_task(ctx.clock.unix_seconds()) && technologies.weekly_task_claimed,
+        );
     }
     Some(proto::Sc60103 { user_info: info })
 }
@@ -89,10 +92,11 @@ mod tests {
             donate_tasks: vec![1, 2, 3],
             ..Default::default()
         };
-        let today = super::user_info(Some(&state), 11 * 86_400 - 9 * 3_600 - 1);
+        let midnight = 11 * 86_400 - 9 * 3_600;
+        let today = super::user_info(Some(&state), midnight - 1);
         assert_eq!(today.donate_count, 2);
         assert_eq!(today.donate_tasks, [1, 2, 3]);
-        let tomorrow = super::user_info(Some(&state), 11 * 86_400 - 9 * 3_600);
+        let tomorrow = super::user_info(Some(&state), midnight);
         assert_eq!(tomorrow.donate_count, 0);
         assert_eq!(
             tomorrow.donate_tasks,

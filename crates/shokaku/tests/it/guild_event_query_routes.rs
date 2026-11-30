@@ -201,10 +201,13 @@ fn guild_event_join_recommendation_and_report_rank_follow_lua_flow() {
     );
 
     drop((server, auth));
-    let stored: serde_json::Value =
+    let mut stored: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
     assert_eq!(stored["guild_requests"]["joined_operation_at"], started_at);
     assert_eq!(stored["guild_requests"]["member_liveness"], 1);
+    assert_eq!(stored["guild_logistics"]["operation_rank"]["total"], 1);
+    stored["guild_logistics"]["liveness"] = serde_json::json!(5);
+    std::fs::write(&state_path, serde_json::to_vec(&stored).unwrap()).unwrap();
     let (server, unauth, mut auth) = common::launch(&path, &state_path, None);
     drop(unauth);
     common::login(&mut auth);
@@ -356,12 +359,15 @@ fn guild_event_join_recommendation_and_report_rank_follow_lua_flow() {
     };
     for (index, expected) in [(72, 0), (73, 1)] {
         common::send(&mut auth, 40003, index, &finish.encode_to_vec());
-        assert_eq!(
-            Sc40004::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice())
-                .unwrap()
-                .result,
-            expected
-        );
+        let battle =
+            Sc40004::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice()).unwrap();
+        assert_eq!(battle.result, expected);
+        if expected == 0 {
+            assert_eq!(battle.drop_info[0].id, 3000);
+            assert!(battle.drop_info[0].number > 0);
+        } else {
+            assert!(battle.drop_info.is_empty());
+        }
     }
     drop((server, auth));
     let (server, unauth, mut auth) = common::launch(&path, &state_path, None);
@@ -395,7 +401,7 @@ fn guild_event_join_recommendation_and_report_rank_follow_lua_flow() {
     let guild =
         shokaku::proto::Sc60000::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice())
             .unwrap();
-    assert_eq!(guild.guild.member[0].liveness, 18);
+    assert_eq!(guild.guild.member[0].liveness, 23);
     drop((server, auth));
     let mut saved: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();

@@ -87,6 +87,8 @@ pub struct GuildWeeklyTechnologyState {
     pub weekly_task_progress: u32,
     #[serde(default)]
     pub weekly_task_count: u32,
+    #[serde(default)]
+    pub weekly_task_claimed: bool,
     pub weekly_task_monday_0clock: u32,
     pub active_technology_id: u32,
     pub technology_levels: BTreeMap<u32, u32>,
@@ -198,9 +200,63 @@ pub(crate) fn record_weekly(doc: &mut PlayerDocument, now: u32, action: WeeklyAc
         _ => return,
     };
     task.weekly_task_count = task.weekly_task_count.saturating_add(amount).min(target);
-    task.weekly_task_progress = task
-        .weekly_task_progress
-        .max(task.weekly_task_count * 100 / target);
+    let id = private_task_id(task.weekly_task_id);
+    let accept_time = task.weekly_task_monday_0clock;
+    if !task.weekly_task_claimed {
+        doc.tasks
+            .get_or_insert_with(Default::default)
+            .manual_insert(id, task.weekly_task_count, accept_time, 0);
+    }
+}
+
+fn private_task_id(id: u32) -> u32 {
+    let index = id - 1;
+    70_001 + (index / 3) * 10 + index % 3
+}
+
+pub(crate) fn record_task_claim(doc: &mut PlayerDocument, ids: &[u32], now: u32) {
+    if !matches!(doc.guild_membership, Membership::Joined) {
+        return;
+    }
+    let Some(task) = doc
+        .guild_weekly_technology
+        .as_mut()
+        .filter(|task| task.active_task(now))
+    else {
+        return;
+    };
+    if !task.weekly_task_claimed && ids.contains(&private_task_id(task.weekly_task_id)) {
+        task.weekly_task_claimed = true;
+        task.weekly_task_progress = 1;
+        let logistics = doc.guild_logistics.get_or_insert_with(Default::default);
+        logistics.task_rank.record(now, &doc.region);
+        logistics.liveness = logistics.liveness.saturating_add(5);
+    }
+}
+
+pub(crate) fn saved_research(doc: &mut PlayerDocument) -> &mut GuildWeeklyTechnologyState {
+    if doc.guild_weekly_technology.is_none() {
+        let mut weekly = GuildWeeklyTechnologyState::default();
+        if let Some(info) = doc
+            .guild_info
+            .as_deref()
+            .and_then(|bytes| crate::proto::Sc60000::decode(bytes).ok())
+        {
+            weekly.research_stopped = !info.guild.guild_ex.technologys.is_empty();
+            for tech in info.guild.guild_ex.technologys {
+                if let Some((group, _, _)) = technology_group(tech.id) {
+                    weekly.research_levels.insert(group, tech.id);
+                    weekly.research_progress.insert(tech.id, tech.progress);
+                    if tech.state == 1 {
+                        weekly.active_technology_id = tech.id;
+                        weekly.research_stopped = false;
+                    }
+                }
+            }
+        }
+        doc.guild_weekly_technology = Some(weekly);
+    }
+    doc.guild_weekly_technology.as_mut().unwrap()
 }
 
 fn technology_value(ctx: &Ctx<'_>, id: u32, name: &str) -> Option<u32> {
@@ -215,6 +271,28 @@ fn monday_0clock(now: u32) -> u32 {
     let day = crate::guild::logistics::server_day(now);
     let monday_offset = (day + 3) % 7;
     crate::guild::logistics::midnight(now).saturating_sub(monday_offset * 86_400)
+}
+
+fn public_max(group: u32) -> u32 {
+    super::public::PUBLIC_TECHNOLOGIES
+        .get(group.saturating_sub(2) as usize)
+        .copied()
+        .unwrap_or_default()
+}
+
+pub(crate) fn claimable_private_task(doc: &PlayerDocument, id: u32, now: u32) -> bool {
+    if !TASK_IDS
+        .into_iter()
+        .any(|mission| private_task_id(mission) == id)
+    {
+        return true;
+    }
+    matches!(doc.guild_membership, Membership::Joined)
+        && doc.guild_weekly_technology.as_ref().is_some_and(|task| {
+            task.active_task(now)
+                && !task.weekly_task_claimed
+                && private_task_id(task.weekly_task_id) == id
+        })
 }
 
 fn technology_group(id: u32) -> Option<(u32, u32, u32)> {
@@ -251,9 +329,7 @@ pub fn select_weekly_task(
         if !matches!(doc.guild_membership, Membership::Joined) || !TASK_IDS.contains(&req.id) {
             return Err(());
         }
-        let task = doc
-            .guild_weekly_technology
-            .get_or_insert_with(GuildWeeklyTechnologyState::default);
+        let task = saved_research(doc);
         if task.active_task(now) {
             return Err(());
         }
@@ -261,6 +337,11 @@ pub fn select_weekly_task(
         task.weekly_task_progress = 0;
         task.weekly_task_count = 0;
         task.weekly_task_monday_0clock = monday_0clock(now);
+        task.weekly_task_claimed = false;
+        let accept_time = task.weekly_task_monday_0clock;
+        doc.tasks
+            .get_or_insert_with(Default::default)
+            .manual_insert(private_task_id(req.id), 0, accept_time, 0);
         Ok(())
     })?;
     let success = result.is_ok();
@@ -304,9 +385,10 @@ pub fn upgrade_technology(ctx: &Ctx<'_>, commander: Commander, req: Cs62015) -> 
         if matches!(doc.guild_membership, Membership::Unknown) {
             return Err(());
         }
-        let guild = doc
-            .guild_weekly_technology
-            .get_or_insert_with(GuildWeeklyTechnologyState::default);
+        let liveness = super::packets::member_liveness(doc);
+        let joined = matches!(doc.guild_membership, Membership::Joined);
+        let previous_ledger = doc.inventory.clone().unwrap_or_default();
+        let guild = saved_research(doc);
         if guild
             .technology_levels
             .get(&group)
@@ -317,11 +399,12 @@ pub fn upgrade_technology(ctx: &Ctx<'_>, commander: Commander, req: Cs62015) -> 
             return Err(());
         }
         let researched = guild.research_levels.get(&group).copied().unwrap_or(first);
-        let needs_liveness =
-            technology_value(ctx, req.id + 1, "need_guild_active").is_some_and(|value| value > 0);
-        let use_public = matches!(doc.guild_membership, Membership::NotJoined)
-            || researched <= req.id
-            || needs_liveness;
+        let needs_liveness = technology_value(ctx, req.id + 1, "need_guild_active")
+            .is_some_and(|value| liveness < value);
+        let use_public = !joined || researched <= req.id || needs_liveness;
+        if use_public && req.id >= public_max(group) {
+            return Err(());
+        }
         let (gold, coins) = if use_public {
             (gold * 3 / 2, coins * 3 / 2)
         } else {
@@ -329,7 +412,7 @@ pub fn upgrade_technology(ctx: &Ctx<'_>, commander: Commander, req: Cs62015) -> 
         };
         let ledger = inventory
             .spend(
-                &doc.inventory.clone().unwrap_or_default(),
+                &previous_ledger,
                 &[
                     Cost {
                         kind: DropKind::Resource,
@@ -370,9 +453,11 @@ pub fn start_technology_group(
         if !matches!(doc.guild_membership, Membership::Joined) {
             return Err(());
         }
-        let guild = doc
-            .guild_weekly_technology
-            .get_or_insert_with(GuildWeeklyTechnologyState::default);
+        let guild = saved_research(doc);
+        let (group, first, _) = technology_group(req.id).ok_or(())?;
+        if guild.research_levels.get(&group).copied().unwrap_or(first) != req.id {
+            return Err(());
+        }
         let today = crate::guild::logistics::server_day(now);
         if guild.technology_change_day != today {
             guild.technology_change_day = today;
@@ -402,9 +487,7 @@ pub fn cancel_technology(
         if !matches!(doc.guild_membership, Membership::Joined) {
             return Err(());
         }
-        let guild = doc
-            .guild_weekly_technology
-            .get_or_insert_with(Default::default);
+        let guild = saved_research(doc);
         if request.id == 0
             || guild.active_research() != request.id
             || guild.technology_change_day == day && guild.technology_changes_today > 0
@@ -431,7 +514,7 @@ pub fn weekly_task_progress(ctx: &Ctx<'_>, commander: Commander, req: Cs62022) -
             .guild_weekly_technology
             .as_ref()
             .filter(|guild| guild.active_task(ctx.clock.unix_seconds()))
-            .map_or(0, |guild| guild.weekly_task_progress);
+            .map_or(0, |guild| u32::from(guild.weekly_task_claimed));
         (matches!(doc.guild_membership, Membership::Joined), progress)
     })?;
     Some(Sc62023 {
@@ -450,6 +533,7 @@ mod tests {
         GuildWeeklyTechnologyState, WeeklyAction, monday_0clock, record_weekly, technology_group,
     };
     use crate::player::document::{Membership, PlayerDocument};
+    use prost::Message;
 
     #[test]
     fn weekly_progress_counts_only_matching_actions_in_the_selected_week() {
@@ -497,7 +581,19 @@ mod tests {
         );
         let state = doc.guild_weekly_technology.as_ref().unwrap();
         assert_eq!(state.weekly_task_count, 1);
-        assert_eq!(state.weekly_task_progress, 2);
+        assert!(!state.weekly_task_claimed);
+        assert!(super::claimable_private_task(&doc, 70012, now));
+        assert!(!super::claimable_private_task(&doc, 70012, now + 604_800));
+        super::record_task_claim(&mut doc, &[70012], now);
+        super::record_task_claim(&mut doc, &[70012], now);
+        assert_eq!(doc.guild_logistics.as_ref().unwrap().liveness, 5);
+        assert!(!super::claimable_private_task(&doc, 70012, now));
+        assert!(
+            doc.guild_weekly_technology
+                .as_ref()
+                .unwrap()
+                .weekly_task_claimed
+        );
     }
 
     #[test]
@@ -512,6 +608,28 @@ mod tests {
         assert_eq!(technology_group(1000).map(|value| value.0), Some(1));
         assert_eq!(technology_group(6020).map(|value| value.0), Some(6));
         assert_eq!(technology_group(7000), None);
+    }
+
+    #[test]
+    fn imported_research_survives_switching_to_another_group() {
+        let mut info = crate::proto::Sc60000::default();
+        info.guild
+            .guild_ex
+            .technologys
+            .push(crate::proto::GuildTechnology {
+                id: 1001,
+                state: 1,
+                progress: 24,
+            });
+        let mut doc = PlayerDocument {
+            guild_info: Some(info.encode_to_vec()),
+            ..Default::default()
+        };
+        let weekly = super::saved_research(&mut doc);
+        weekly.active_technology_id = 2000;
+        let rows = weekly.technologies();
+        assert_eq!((rows[0].id, rows[0].state, rows[0].progress), (1001, 0, 24));
+        assert_eq!((rows[1].id, rows[1].state), (2000, 1));
     }
 
     #[test]

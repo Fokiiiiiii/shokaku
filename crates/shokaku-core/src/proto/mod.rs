@@ -15457,6 +15457,16 @@ impl crate::packet::Required for Sc21341 {
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
+pub struct Sc21342 {
+    #[prost(message, repeated, tag = "1")]
+    pub item_list: Vec<PbIslandItem>,
+}
+
+impl crate::packet::Required for Sc21342 {
+    const REQUIRED: &'static [u32] = &[];
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
 pub struct Sc21344 {
     #[prost(uint32, required, tag = "1")]
     pub result: u32,
@@ -28011,6 +28021,13 @@ pub fn describe(packet_id: u16) -> Option<Descriptor> {
             name: "SC_21341",
             decode: |bytes| {
                 let message = <Sc21341 as prost::Message>::decode(bytes).ok()?;
+                Some(format!("{message:?}"))
+            },
+        }),
+        21342 => Some(Descriptor {
+            name: "SC_21342",
+            decode: |bytes| {
+                let message = <Sc21342 as prost::Message>::decode(bytes).ok()?;
                 Some(format!("{message:?}"))
             },
         }),

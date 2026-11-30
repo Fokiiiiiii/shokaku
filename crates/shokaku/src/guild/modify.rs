@@ -49,10 +49,27 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs60026) -> Option<Re
         } else {
             None
         };
-        let guild = document.guild.as_mut().ok_or(ModifyError::NoGuild)?;
-        if guild.id != commander.0 {
+        let mut saved = document
+            .guild_info
+            .as_deref()
+            .and_then(|bytes| proto::Sc60000::decode(bytes).ok())
+            .or_else(|| {
+                document
+                    .guild
+                    .as_ref()
+                    .map(super::packets::created_guild_info)
+            })
+            .ok_or(ModifyError::NoGuild)?;
+        if saved.guild.base.id == 0
+            || !saved
+                .guild
+                .member
+                .iter()
+                .any(|member| member.id == commander.0 && matches!(member.duty, 1 | 2))
+        {
             return Err(ModifyError::InvalidRequest);
         }
+        let guild = &mut saved.guild.base;
         let faction_change_time = ctx.clock.unix_seconds();
         let text = request.str.as_deref().unwrap_or_default();
         let value = request.int.unwrap_or_default();
@@ -100,19 +117,21 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs60026) -> Option<Re
             }
             _ => return Err(ModifyError::InvalidRequest),
         }
-        update = Some(proto::GuildBaseInfo {
-            id: guild.id,
-            policy: guild.policy,
-            faction: guild.faction,
-            name: guild.name.clone(),
-            level: 1,
-            announce: guild.announce.clone(),
-            manifesto: guild.manifesto.clone(),
-            exp: 0,
-            member_count: 1,
-            change_faction_cd: guild.change_faction_cd,
-            kick_leader_cd: 0,
-        });
+        update = Some(guild.clone());
+        if let Some(created) = &mut document.guild {
+            created.name.clone_from(&guild.name);
+            created.announce.clone_from(&guild.announce);
+            created.manifesto.clone_from(&guild.manifesto);
+            created.policy = guild.policy;
+            created.faction = guild.faction;
+            created.change_faction_cd = guild.change_faction_cd;
+        }
+        if document.guild_info.is_some() {
+            document.guild_info = Some(super::packets::encode_saved(
+                &saved,
+                document.guild_info.as_deref(),
+            ));
+        }
         if let Some(next_inventory) = next_inventory {
             document.inventory = Some(next_inventory);
         }

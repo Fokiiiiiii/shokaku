@@ -78,6 +78,10 @@ fn island_order_submit_replace_and_urgent_routes_persist() {
     });
     document["island"]["snapshot"] = serde_json::to_value(island.encode_to_vec()).unwrap();
     document["island_order_week"] = serde_json::json!(1);
+    document
+        .as_object_mut()
+        .unwrap()
+        .remove("island_order_period");
     std::fs::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
     drop(auth);
     drop(server);
