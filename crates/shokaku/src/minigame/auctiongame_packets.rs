@@ -170,6 +170,17 @@ pub fn bid(ctx: &Ctx<'_>, commander: Commander, request: Cs23405) -> Option<Repl
                 };
                 let change_gold = gold as i32 - economy.currency as i32;
                 economy.currency = gold;
+                economy.game_num = economy.game_num.saturating_add(1);
+                if won {
+                    let profit = COLLECTION_VALUE as i32 - request.price as i32;
+                    economy.buy_num = economy.buy_num.saturating_add(1);
+                    economy.max_profit = economy.max_profit.max(profit.max(0) as u32);
+                    economy.acc_profit = economy.acc_profit.saturating_add(profit);
+                    economy.acc_buy_price = economy.acc_buy_price.saturating_add(request.price);
+                    economy.acc_item_price =
+                        economy.acc_item_price.saturating_add(COLLECTION_VALUE);
+                    economy.collections.insert(COLLECTION_ID);
+                }
                 settlement = Some(Sc23408 {
                     bid_user_id: if won { commander.0 } else { BOT_ID },
                     bid_price: request.price.max(bot_price),

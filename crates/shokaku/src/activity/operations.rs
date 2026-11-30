@@ -17,6 +17,7 @@ pub(crate) use exchange::add_meta_activity;
 
 const BUILD_POOL: u32 = 1;
 const VOTE: u32 = 19;
+const INSTAGRAM: u32 = 60;
 const EXPEDITION: u32 = 73;
 const MANUAL_SIGN: u32 = 109;
 
@@ -180,7 +181,7 @@ impl PermanentState {
         Activityinfo::decode(self.operation_activities.get(&id)?.as_slice()).ok()
     }
 
-    fn active_operation(
+    pub(super) fn active_operation(
         &self,
         id: u32,
         now: u32,
@@ -240,9 +241,12 @@ pub(super) fn route(ctx: &Ctx<'_>, commander: Commander, req: Cs11202) -> Option
     let Some(kind) = template.get("type").and_then(number) else {
         return Some(failed.into());
     };
+    if kind == super::boss_rush::TYPE {
+        return super::boss_rush::trace(ctx, commander, req, template).map(Into::into);
+    }
     if !matches!(
         kind,
-        BUILD_POOL | VOTE | EXPEDITION | MANUAL_SIGN | exchange::COUPON
+        BUILD_POOL | VOTE | INSTAGRAM | EXPEDITION | MANUAL_SIGN | exchange::COUPON
     ) && !exchange::is_meta_shop(template)
     {
         return Some(failed.into());
@@ -261,6 +265,26 @@ pub(super) fn route(ctx: &Ctx<'_>, commander: Commander, req: Cs11202) -> Option
         });
     let default_info =
         || snapshot_info.or_else(|| exchange::default_meta_activity(data, req.activity_id));
+    if kind == INSTAGRAM {
+        if req.cmd != 6 {
+            return Some(failed.into());
+        }
+        let number = ctx.player_state?.read(Some(commander.0), |doc| {
+            doc.activity_permanent
+                .as_ref()
+                .unwrap_or(&PermanentState::default())
+                .active_operation(req.activity_id, now, default_info)
+                .map(|activity| activity.data1_list)
+        })?;
+        return Some(
+            number
+                .map_or(failed, |number| Sc11203 {
+                    number,
+                    ..Default::default()
+                })
+                .into(),
+        );
+    }
     if kind == BUILD_POOL && req.cmd == 1 {
         let Some(id) = template.get("config_id").and_then(number) else {
             return Some(failed.into());

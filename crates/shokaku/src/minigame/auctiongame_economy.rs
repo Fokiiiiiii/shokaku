@@ -8,6 +8,7 @@ use crate::{
     },
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 pub const RESULT_INVALID: u32 = 1;
 pub const PREORDER_PRICE: u32 = 150_000;
@@ -36,6 +37,20 @@ pub struct AuctionGameEconomyState {
     pub relief_count: u32,
     #[serde(default)]
     pub relief_day: u32,
+    #[serde(default)]
+    pub game_num: u32,
+    #[serde(default)]
+    pub buy_num: u32,
+    #[serde(default)]
+    pub max_profit: u32,
+    #[serde(default)]
+    pub acc_profit: i32,
+    #[serde(default)]
+    pub acc_buy_price: u32,
+    #[serde(default)]
+    pub acc_item_price: u32,
+    #[serde(default)]
+    pub collections: BTreeSet<u32>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -50,8 +65,8 @@ pub struct PtgcBidKingItemState {
 }
 
 impl AuctionGameEconomyState {
-    pub fn relief_used(&self, now: u32) -> u32 {
-        if self.relief_day == now / 86_400 {
+    pub fn relief_used(&self, now: u32, region: &str) -> u32 {
+        if self.relief_day == relief_day(now, region) {
             self.relief_count
         } else {
             0
@@ -71,6 +86,11 @@ impl AuctionGameEconomyState {
             })
             && (self.preorder_item.is_some() == (self.preorder_timestamp != 0))
     }
+}
+
+fn relief_day(now: u32, region: &str) -> u32 {
+    let offset = if region == "JP" { 9 * 3600 } else { 0 };
+    ((u64::from(now) + offset) / 86_400) as u32
 }
 
 pub struct PreorderBox;
@@ -201,8 +221,8 @@ pub fn get_relief(ctx: &Ctx<'_>, commander: Commander, request: Cs23426) -> Opti
         let state = document
             .auction_game_economy
             .get_or_insert_with(Default::default);
-        state.relief_count = state.relief_used(now);
-        state.relief_day = now / 86_400;
+        state.relief_count = state.relief_used(now, &document.region);
+        state.relief_day = relief_day(now, &document.region);
         if state.currency >= RELIEF_LIMIT || state.relief_count >= RELIEF_DAILY_COUNT {
             return Err(RESULT_INVALID);
         }

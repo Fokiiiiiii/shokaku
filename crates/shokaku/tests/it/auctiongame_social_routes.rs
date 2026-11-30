@@ -32,7 +32,28 @@ fn auctiongame_social_routes_start_match_manage_emojis_and_forfeit() {
     };
     let commander = Commander(profile.commander_id);
 
-    let matched = auctiongame_social::quick_match(&ctx, commander, Cs23418 { r#type: 2 }).unwrap();
+    assert_eq!(
+        auctiongame_social::switch_emoji(&ctx, commander, Cs23416 { switch: 1 })
+            .unwrap()
+            .result,
+        0
+    );
+    assert_eq!(
+        state.read(Some(commander.0), |doc| doc.auction_game_social.is_none()),
+        Some(true)
+    );
+    state
+        .write(Some(commander.0), |doc| {
+            doc.auction_game_economy
+                .get_or_insert_with(Default::default)
+                .currency = 1_000_000;
+            Ok::<_, ()>(())
+        })
+        .unwrap()
+        .ok()
+        .unwrap();
+    let matched =
+        auctiongame_social::quick_match(&ctx, commander, Cs23418 { r#type: 106 }).unwrap();
     assert_eq!(matched.response.result, 0);
     assert_eq!(matched.pushes.len(), 1);
     assert_eq!(matched.pushes[0].packet_id, 23400);

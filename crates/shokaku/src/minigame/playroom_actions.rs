@@ -5,7 +5,7 @@ use crate::{
     player::store::StoreError,
     proto::{
         Cs23017, Cs23019, Cs23021, Cs23023, PtgcLoad, PtgcRoom, Sc23018, Sc23020, Sc23022, Sc23024,
-        Sc23094, Sc23095, Sc23098,
+        Sc23094, Sc23095, Sc50116,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -207,10 +207,10 @@ pub fn invite(ctx: &Ctx<'_>, commander: Commander, request: Cs23021) -> Option<S
 }
 
 pub fn send_chat(ctx: &Ctx<'_>, commander: Commander, request: Cs23023) -> Option<Reply<Sc23024>> {
-    let profile = ctx.snapshot?.authenticated_profile(commander.0)?;
+    let player = crate::social::chat::self_info(ctx, commander)?;
     let now = ctx.clock.unix_seconds();
     let result = ctx.player_state?.write(Some(commander.0), |document| {
-        if profile.level < MIN_CHAT_LEVEL
+        if player.lv < MIN_CHAT_LEVEL
             || request.content.trim().is_empty()
             || request.content.len() > MAX_CHAT_CONTENT_BYTES
             || document.playroom.is_none()
@@ -244,9 +244,9 @@ pub fn send_chat(ctx: &Ctx<'_>, commander: Commander, request: Cs23023) -> Optio
                 tip: String::new(),
             })
             .with_push(
-                23098,
-                &Sc23098 {
-                    user_id: commander.0,
+                50116,
+                &Sc50116 {
+                    player,
                     r#type: request.r#type,
                     content: request.content,
                 },

@@ -11,7 +11,7 @@ use crate::{
 use prost::Message;
 use serde::{Deserialize, Serialize};
 
-pub const ROOM_TYPES: [u32; 2] = [1, 2];
+pub const ROOM_TYPES: [u32; 3] = [1, 2, 3];
 pub const GAME_TYPES: [u32; 5] = [0, 101, 105, 106, 107];
 pub const RESULT_INVALID: u32 = 1;
 pub const RESULT_FULL: u32 = 6;
@@ -402,7 +402,7 @@ mod tests {
 
     #[test]
     fn accepts_only_client_room_and_game_types() {
-        for room_type in ROOM_TYPES {
+        for room_type in [1, 2, 3] {
             for game_type in GAME_TYPES {
                 assert!(
                     PlayRoomState {
@@ -419,7 +419,7 @@ mod tests {
         }
         assert!(
             !PlayRoomState {
-                room_type: 3,
+                room_type: 0,
                 game_type: 101,
                 team_id: 1,
                 ready: false,

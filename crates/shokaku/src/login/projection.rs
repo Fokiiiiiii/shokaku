@@ -958,6 +958,14 @@ pub fn project_with_data(
                         .and_then(|id| u32::try_from(id).ok())
                 })
                 .collect();
+            let mut transformed = crate::proto::Sc17001::decode(payload.as_slice())
+                .map(|collection| {
+                    collection
+                        .transform_list
+                        .into_iter()
+                        .collect::<std::collections::BTreeSet<_>>()
+                })
+                .unwrap_or_default();
             for &id in roster.owned_ids() {
                 let Some(ship) = roster
                     .ship_bytes(id)
@@ -968,6 +976,15 @@ pub fn project_with_data(
                 let Some(template) = data.ship_template(ship.template_id) else {
                     continue;
                 };
+                if !transformed.contains(&template.group_type)
+                    && crate::ship::skin::remoulded(data, template.group_type, &ship)
+                {
+                    transformed.insert(template.group_type);
+                    message.fields.push(WireField {
+                        tag: 6,
+                        value: WireValue::Varint(u64::from(template.group_type)),
+                    });
+                }
                 if known.insert(template.group_type) {
                     let entry = crate::proto::ShipStatisticsInfo {
                         id: template.group_type,
