@@ -230,7 +230,7 @@ try {
             'SHOKAKU_LOCAL_REGISTER_ID', 'SHOKAKU_GRANT', 'SHOKAKU_LOGIN_SNAPSHOT', 'SHOKAKU_LUA',
             'SHOKAKU_GATEWAY_SNAPSHOT', 'SHOKAKU_GATEWAY_LIVE_CLOCK', 'SHOKAKU_GATEWAY_RELAY',
             'SHOKAKU_GATEWAY_RELAY_ADVERTISE')) {
-        [Environment]::SetEnvironmentVariable($name, $null, 'Process')
+        Remove-Item -LiteralPath "Env:\$name" -ErrorAction SilentlyContinue
     }
     $env:SHOKAKU_GAMEDATA = $config.gameData
     if ($config.luaDir) { $env:SHOKAKU_LUA = $config.luaDir }
