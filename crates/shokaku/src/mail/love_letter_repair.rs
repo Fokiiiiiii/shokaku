@@ -100,10 +100,15 @@ fn remaining_group(mailbox: Option<&Mailbox>, bag: &Sc15001, item: u32, group: u
         .and_then(|mailbox| mailbox.used_letter_groups.get(&item)?.get(&group))
         .copied()
         .unwrap_or_default();
+    let received = mailbox
+        .and_then(|mailbox| mailbox.received_letter_groups.get(&item)?.get(&group))
+        .copied()
+        .unwrap_or_default();
     bag.item_misc_list
         .iter()
         .filter(|row| row.id == item && row.data == group)
         .count()
+        .saturating_add(received)
         .saturating_sub(used)
 }
 
@@ -224,6 +229,16 @@ pub fn repair(ctx: &Ctx<'_>, commander: Commander, req: Cs30018) -> Option<Sc300
 
 pub(crate) fn project_bag(payload: &[u8], mailbox: &Mailbox) -> Option<Vec<u8>> {
     let mut message = WireMessage::parse(payload)?;
+    for (&id, groups) in &mailbox.received_letter_groups {
+        for (&data, &count) in groups {
+            message
+                .fields
+                .extend((0..count).map(|_| crate::wire::WireField {
+                    tag: 3,
+                    value: WireValue::LengthDelimited(Itemmisc { id, data }.encode_to_vec()),
+                }));
+        }
+    }
     let mut used = mailbox.used_letter_groups.clone();
     message.fields.retain(|field| {
         if field.tag == 3

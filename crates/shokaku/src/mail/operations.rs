@@ -64,6 +64,9 @@ fn collect_drops(mails: &[MailInfo]) -> Option<Vec<Drop>> {
     let mut drops = Vec::new();
     for mail in mails {
         for attachment in &mail.attachment_list {
+            if attachment.r#type == 19 {
+                continue;
+            }
             drops.push(Drop {
                 kind: drop_kind(attachment.r#type)?,
                 id: attachment.id,
@@ -141,7 +144,7 @@ fn split_resources(
 fn apply(
     mailbox: &mut Mailbox,
     req: &Cs30006,
-    inventory: Option<(&Inventory, &mut Ledger, ResourceCaps)>,
+    mut inventory: Option<(&Inventory, &mut Ledger, ResourceCaps)>,
 ) -> Option<Sc30007> {
     if !valid_request(req) {
         return None;
@@ -176,9 +179,40 @@ fn apply(
         Vec::new()
     };
     if matches!(req.cmd, 5 | 7) && !drops.is_empty() {
-        let (base, ledger, caps) = inventory?;
-        drops = split_resources(base, ledger, drops, caps);
-        *ledger = base.grant(ledger, &drops).ok()?;
+        let (base, ledger, caps) = inventory.as_mut()?;
+        drops = split_resources(base, ledger, drops, *caps);
+        **ledger = base.grant(ledger, &drops).ok()?;
+    }
+    let letters: Vec<_> = if matches!(req.cmd, 5..=7) {
+        eligible_mails
+            .iter()
+            .flat_map(|mail| &mail.attachment_list)
+            .filter(|drop| drop.r#type == 19)
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if matches!(req.cmd, 5 | 7) && !letters.is_empty() {
+        let (base, ledger, _) = inventory?;
+        let items: Vec<_> = letters
+            .iter()
+            .map(|drop| Drop {
+                kind: DropKind::Item,
+                id: drop.id,
+                count: 1,
+            })
+            .collect();
+        *ledger = base.grant(ledger, &items).ok()?;
+        for drop in &letters {
+            let count = mailbox
+                .received_letter_groups
+                .entry(drop.id)
+                .or_default()
+                .entry(drop.number)
+                .or_default();
+            *count = count.checked_add(1)?;
+        }
     }
     let mut ids = Vec::new();
     if req.cmd != 6 {
@@ -225,7 +259,7 @@ fn apply(
     Some(Sc30007 {
         result: 0,
         mail_id_list: ids,
-        drop_list: drop_infos(&drops)?,
+        drop_list: drop_infos(&drops)?.into_iter().chain(letters).collect(),
         unread_number,
     })
 }
