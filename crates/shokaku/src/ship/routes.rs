@@ -122,7 +122,7 @@ pub(crate) fn register(router: Router) -> Router {
         .authed::<crate::ship::collection::UnlockCryptolalia, _>(
             crate::ship::collection::unlock_cryptolalia,
         )
-        .authed::<crate::ship::collection::CollectionAward, _>(
+        .authed_with_pushes::<crate::ship::collection::CollectionAward, _>(
             crate::ship::collection::collection_award,
         )
         .authed::<crate::ship::collection::FetchDiscussion, _>(

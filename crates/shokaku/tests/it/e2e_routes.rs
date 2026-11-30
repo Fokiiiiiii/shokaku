@@ -865,21 +865,33 @@ fn random_flagship_remove_repairs_stale_entries_and_unowned_add_is_rejected() {
 }
 
 #[test]
-fn claimed_trophy_survives_restart_without_cryptolalia() {
+fn audit_s60_trophy_unlocks_next_rank_and_survives_restart() {
     let Some(path) = common::rewrite_fixture(30, 1, false) else {
         return;
     };
     let bytes = std::fs::read(&path).unwrap();
     let mut input = bytes.as_slice();
     let mut output = Vec::new();
-    let id = 9_876_543;
+    let id = 10031;
+    let next_id = 10032;
+    let data = common::gamedata_dir();
+    std::fs::write(
+        data.join("medal_template.json"),
+        r#"{
+            "10031":{"target_type":141,"target_id":"5","target_num":1,"count_inherit":10032,"next":10032},
+            "10032":{"target_type":141,"target_id":"5","target_num":3,"count_inherit":0,"next":0}
+        }"#,
+    ).unwrap();
     while let Some(mut frame) = read_frame(&mut input).unwrap() {
         if frame.packet_id == 17001 {
             let mut collection = Sc17001::decode(frame.payload.as_slice()).unwrap();
-            collection.finish_list.push(id);
+            collection.finish_list.retain(|entry| *entry != id);
+            collection
+                .progress_list
+                .retain(|entry| ![id, next_id].contains(&entry.id));
             collection.progress_list.push(AchievementInfo {
                 id,
-                progress: 42,
+                progress: 2,
                 timestamp: 0,
             });
             frame.payload = collection.encode_to_vec();
@@ -891,15 +903,23 @@ fn claimed_trophy_survives_restart_without_cryptolalia() {
     }
     std::fs::write(&path, output).unwrap();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
-    let (server, state, _, mut client) = common::start(&path, &snapshot);
+    let (server, state, _, _) = common::start(&path, &snapshot);
+    drop(server);
+    let (server, _, mut client) = common::launch(&path, &state, Some(&data));
     common::login(&mut client);
     let request = Cs17301 { id }.encode_to_vec();
     let claimed = Sc17302::decode(response(&mut client, 17301, &request).as_slice()).unwrap();
     assert_eq!(claimed.result, 0);
     let timestamp = claimed.timestamp.unwrap();
+    let next = AchievementInfo {
+        id: next_id,
+        progress: 2,
+        timestamp: 0,
+    };
+    assert_eq!(claimed.next, vec![next.clone()]);
     drop((client, server));
 
-    let (server, _, mut client) = common::launch(&path, &state, None);
+    let (server, _, mut client) = common::launch(&path, &state, Some(&data));
     common::login(&mut client);
     let frames = sync(&mut client);
     let collection = Sc17001::decode(frame(&frames, 17001)).unwrap();
@@ -907,9 +927,18 @@ fn claimed_trophy_survives_restart_without_cryptolalia() {
         collection.progress_list.iter().find(|medal| medal.id == id),
         Some(&AchievementInfo {
             id,
-            progress: 42,
+            progress: 2,
             timestamp
         })
+    );
+    assert!(collection.progress_list.contains(&next));
+    assert_ne!(
+        Sc17302::decode(
+            response(&mut client, 17301, &Cs17301 { id: next_id }.encode_to_vec()).as_slice()
+        )
+        .unwrap()
+        .result,
+        0
     );
     assert_ne!(
         Sc17302::decode(response(&mut client, 17301, &request).as_slice())

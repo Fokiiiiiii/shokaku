@@ -18,6 +18,7 @@ pub(crate) use exchange::add_meta_activity;
 const BUILD_POOL: u32 = 1;
 const VOTE: u32 = 19;
 const EXPEDITION: u32 = 73;
+const FEAST: u32 = 104;
 const MANUAL_SIGN: u32 = 109;
 
 pub(super) fn number(value: &Value) -> Option<u32> {
@@ -240,6 +241,17 @@ pub(super) fn route(ctx: &Ctx<'_>, commander: Commander, req: Cs11202) -> Option
     let Some(kind) = template.get("type").and_then(number) else {
         return Some(failed.into());
     };
+    if kind == FEAST {
+        let enter = req.cmd == 1
+            && ctx.player_state.is_some_and(|state| {
+                state
+                    .read(Some(commander.0), |doc| {
+                        feast_entry_open(template, &doc.region, ctx.clock.unix_seconds())
+                    })
+                    .unwrap_or(false)
+            });
+        return Some(if enter { Sc11203::default() } else { failed }.into());
+    }
     if !matches!(
         kind,
         BUILD_POOL | VOTE | EXPEDITION | MANUAL_SIGN | exchange::COUPON
@@ -408,6 +420,27 @@ pub(super) fn route(ctx: &Ctx<'_>, commander: Commander, req: Cs11202) -> Option
         Ok::<_, ()>(response)
     })?;
     Some(result.unwrap_or_else(|_| failed.into()))
+}
+
+fn feast_entry_open(template: &Value, region: &str, now: u32) -> bool {
+    let time = &template["time"];
+    if time.as_str() == Some("always") {
+        return true;
+    }
+    let Some(times) = time.as_array() else {
+        return false;
+    };
+    let window = if times.first().and_then(Value::as_str) == Some("timer") {
+        &times[1..]
+    } else {
+        times.as_slice()
+    };
+    let [start, end] = window else {
+        return false;
+    };
+    super::permanent::timer_timestamp(start, region)
+        .zip(super::permanent::timer_timestamp(end, region))
+        .is_some_and(|(start, end)| (start..end).contains(&now))
 }
 
 fn manual_sign(

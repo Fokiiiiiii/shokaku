@@ -1,8 +1,11 @@
 use crate::{
     inventory::ledger::{Cost, Drop, DropKind, Inventory},
-    network::router::{Commander, Ctx},
+    login::roster::Roster,
+    network::router::{Commander, Ctx, Reply},
     packet::Packet,
+    player::gamedata::GameData,
     proto::{self, DiscussInfo, ShipDiscussInfo},
+    wire::{WireField, WireMessage, WireValue},
 };
 use prost::Message;
 use serde::{Deserialize, Serialize};
@@ -101,7 +104,10 @@ pub fn unlock_cryptolalia(
             2 => "cost2",
             _ => return Some(false),
         };
-        let cost = configured_cost(row, field)?;
+        let mut cost = configured_cost(row, field)?;
+        if cost.id == 14 {
+            cost.id = 4;
+        }
         let base = inventory(ctx)?;
         Some(
             state
@@ -190,30 +196,67 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> Option<i64> {
     Some(era * 146_097 + day_of_era - 719_468)
 }
 
-fn award_star_count(ctx: &Ctx<'_>, id: u32) -> Option<u32> {
-    let snapshot = ctx.snapshot?;
-    let bytes = snapshot.payload(17001)?;
-    let data = proto::Sc17001::decode(bytes).ok()?;
-    let row = ctx.gamedata?.world_config("storeup_data_template", id)?;
-    let groups = list(row, "char_list")?;
-    let stars = data
-        .ship_info_list
-        .iter()
-        .filter(|ship| groups.contains(&ship.id))
-        .map(|ship| ship.star)
-        .sum();
-    Some(stars)
+pub(crate) fn project_groups(
+    payload: &[u8],
+    roster: &Roster<'_>,
+    data: &GameData,
+) -> Option<Vec<u8>> {
+    let mut groups = std::collections::BTreeMap::<u32, proto::ShipStatisticsInfo>::new();
+    for &id in roster.owned_ids() {
+        let Some(ship) = roster
+            .ship_bytes(id)
+            .and_then(|bytes| proto::Shipinfo::decode(bytes.as_slice()).ok())
+        else {
+            continue;
+        };
+        let Some(template) = data.ship_template(ship.template_id) else {
+            continue;
+        };
+        let group =
+            groups
+                .entry(template.group_type)
+                .or_insert_with(|| proto::ShipStatisticsInfo {
+                    id: template.group_type,
+                    ..Default::default()
+                });
+        group.star = group.star.max(template.star.unwrap_or_default());
+        group.lv_max = group.lv_max.max(ship.level);
+        group.marry_flag = group.marry_flag.max(ship.propose);
+        group.intimacy_max = group.intimacy_max.max(ship.intimacy);
+    }
+    let mut message = WireMessage::parse(payload)?;
+    for field in message.fields.iter_mut().filter(|field| field.tag == 3) {
+        if let WireValue::LengthDelimited(bytes) = &mut field.value {
+            let mut entry = WireMessage::parse(bytes)?;
+            if let Some(id) = entry.last_varint(1).and_then(|id| u32::try_from(id).ok())
+                && let Some(group) = groups.remove(&id)
+                && u64::from(group.star) > entry.last_varint(2).unwrap_or_default()
+            {
+                entry.set_varint(2, u64::from(group.star));
+                *bytes = entry.encode();
+            }
+        }
+    }
+    message
+        .fields
+        .extend(groups.into_values().map(|group| WireField {
+            tag: 3,
+            value: WireValue::LengthDelimited(group.encode_to_vec()),
+        }));
+    Some(message.encode())
 }
 
 pub fn collection_award(
     ctx: &Ctx<'_>,
     commander: Commander,
     req: proto::Cs17005,
-) -> Option<proto::Sc17006> {
+) -> Option<Reply<proto::Sc17006>> {
     let result = (|| {
-        let row = ctx
-            .gamedata?
-            .world_config("storeup_data_template", req.id)?;
+        let data = ctx.gamedata?;
+        let snapshot = ctx.snapshot?;
+        let collection = snapshot.payload(17001)?;
+        let row = data.world_config("storeup_data_template", req.id)?;
+        let groups = list(row, "char_list")?;
         let levels = list(row, "level")?;
         let awards = row.get("award_display")?.as_array()?;
         let index = usize::try_from(req.award_index.checked_sub(1)?).ok()?;
@@ -224,8 +267,8 @@ pub fn collection_award(
             .iter()
             .map(|v| v.as_u64().and_then(|n| u32::try_from(n).ok()))
             .collect::<Option<_>>()?;
-        if award.len() != 3 || award[2] == 0 || award_star_count(ctx, req.id)? < threshold {
-            return Some(false);
+        if award.len() != 3 || award[2] == 0 || !matches!(award[0], 1..=5) {
+            return None;
         }
         let kind = match award[0] {
             1 => Some(DropKind::Resource),
@@ -244,92 +287,107 @@ pub fn collection_award(
         } else {
             None
         };
-        if !matches!(award[0], 1 | 2 | 3 | 5) {
-            return Some(false);
-        }
-        let base = inventory(ctx)?;
         let state = ctx.player_state?;
-        Some(
-            state
-                .write(Some(commander.0), |doc| {
-                    if doc
-                        .collection_awards
-                        .get(&req.id)
-                        .copied()
-                        .unwrap_or(0)
-                        .saturating_add(1)
-                        != req.award_index
-                    {
-                        return Err(());
-                    }
-                    if let Some(kind) = kind {
-                        let ledger = doc.inventory.get_or_insert_with(Default::default);
-                        *ledger = base
-                            .grant(
-                                ledger,
-                                &[Drop {
-                                    kind,
-                                    id: award[1],
-                                    count: u64::from(award[2]),
-                                }],
-                            )
-                            .map_err(|_| ())?;
-                    } else if let Some(base_count) = equipment_base {
-                        let equipment = doc.equipment.get_or_insert_with(Default::default);
-                        let current = equipment
-                            .counts
-                            .get(&award[1])
-                            .copied()
-                            .unwrap_or(base_count);
-                        equipment
-                            .counts
-                            .insert(award[1], current.checked_add(award[2]).ok_or(())?);
-                    } else if award[0] == 5 {
-                        let mut dorm = doc
-                            .backyard
-                            .as_ref()
-                            .and_then(|backyard| {
-                                proto::Sc19001::decode(backyard.snapshot.as_slice()).ok()
-                            })
-                            .or_else(|| {
-                                ctx.snapshot
-                                    .and_then(|snapshot| snapshot.payload(19001))
-                                    .and_then(|payload| proto::Sc19001::decode(payload).ok())
-                            })
-                            .ok_or(())?;
-                        if let Some(furniture) = dorm
-                            .furniture_id_list
-                            .iter_mut()
-                            .find(|item| item.id == award[1])
-                        {
-                            furniture.count = furniture.count.checked_add(award[2]).ok_or(())?;
-                        } else {
-                            dorm.furniture_id_list.push(proto::Furnitureinfo {
+        state
+            .write(Some(commander.0), |doc| {
+                let roster = Roster::new(snapshot, ctx.grant, doc).with_ship_index();
+                let payload = project_groups(collection, &roster, data).ok_or(())?;
+                let collection = proto::Sc17001::decode(payload.as_slice()).map_err(|_| ())?;
+                let stars: u32 = collection
+                    .ship_info_list
+                    .iter()
+                    .filter(|ship| groups.contains(&ship.id))
+                    .map(|ship| ship.star)
+                    .sum();
+                let claimed = collection
+                    .ship_award_list
+                    .iter()
+                    .filter(|entry| entry.id == req.id)
+                    .flat_map(|entry| entry.award_index.iter().copied())
+                    .chain(
+                        doc.ship_collection
+                            .iter()
+                            .filter_map(|state| state.awards.get(&req.id).copied()),
+                    )
+                    .chain(doc.collection_awards.get(&req.id).copied())
+                    .max()
+                    .unwrap_or_default();
+                if stars < threshold || claimed.checked_add(1) != Some(req.award_index) {
+                    return Err(());
+                }
+                let mut ships = Vec::new();
+                if let Some(kind) = kind {
+                    let ledger = doc.inventory.get_or_insert_with(Default::default);
+                    *ledger = inventory(ctx)
+                        .ok_or(())?
+                        .grant(
+                            ledger,
+                            &[Drop {
+                                kind,
                                 id: award[1],
-                                count: award[2],
-                                get_time: Some(ctx.clock.unix_seconds()),
-                            });
-                        }
-                        let ship_intimacy = doc
-                            .backyard
-                            .as_ref()
-                            .map_or_else(Default::default, |backyard| {
-                                backyard.ship_intimacy.clone()
-                            });
-                        doc.backyard = Some(crate::backyard::ops::BackyardState {
-                            snapshot: dorm.encode_to_vec(),
-                            ship_intimacy,
+                                count: u64::from(award[2]),
+                            }],
+                        )
+                        .map_err(|_| ())?;
+                } else if let Some(base_count) = equipment_base {
+                    let equipment = doc.equipment.get_or_insert_with(Default::default);
+                    let current = equipment
+                        .counts
+                        .get(&award[1])
+                        .copied()
+                        .unwrap_or(base_count);
+                    equipment
+                        .counts
+                        .insert(award[1], current.checked_add(award[2]).ok_or(())?);
+                } else if award[0] == 4 {
+                    ships = crate::activity::operations::grant_reward_ships(
+                        ctx, doc, award[1], award[2],
+                    )?;
+                } else if award[0] == 5 {
+                    let mut dorm = doc
+                        .backyard
+                        .as_ref()
+                        .and_then(|backyard| {
+                            proto::Sc19001::decode(backyard.snapshot.as_slice()).ok()
+                        })
+                        .or_else(|| {
+                            ctx.snapshot
+                                .and_then(|snapshot| snapshot.payload(19001))
+                                .and_then(|payload| proto::Sc19001::decode(payload).ok())
+                        })
+                        .ok_or(())?;
+                    if let Some(furniture) = dorm
+                        .furniture_id_list
+                        .iter_mut()
+                        .find(|item| item.id == award[1])
+                    {
+                        furniture.count = furniture.count.checked_add(award[2]).ok_or(())?;
+                    } else {
+                        dorm.furniture_id_list.push(proto::Furnitureinfo {
+                            id: award[1],
+                            count: award[2],
+                            get_time: Some(ctx.clock.unix_seconds()),
                         });
                     }
-                    doc.collection_awards.insert(req.id, req.award_index);
-                    Ok::<_, ()>(())
-                })
-                .is_some_and(|write| write.is_ok()),
-        )
-    })()
-    .unwrap_or(false);
-    Some(proto::Sc17006 {
-        result: u32::from(!result),
+                    let ship_intimacy = doc
+                        .backyard
+                        .as_ref()
+                        .map_or_else(Default::default, |backyard| backyard.ship_intimacy.clone());
+                    doc.backyard = Some(crate::backyard::ops::BackyardState {
+                        snapshot: dorm.encode_to_vec(),
+                        ship_intimacy,
+                    });
+                }
+                doc.collection_awards.insert(req.id, req.award_index);
+                Ok::<_, ()>(ships)
+            })?
+            .ok()
+    })();
+    Some(match result {
+        Some(ships) => {
+            crate::activity::operations::with_ships(proto::Sc17006 { result: 0 }.into(), ships)
+        }
+        None => proto::Sc17006 { result: 1 }.into(),
     })
 }
 

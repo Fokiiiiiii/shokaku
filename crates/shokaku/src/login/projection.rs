@@ -949,42 +949,7 @@ pub fn project_with_data(
         if original.packet_id == 17001
             && let Some(data) = data
         {
-            let mut message = WireMessage::parse(&payload)?;
-            let mut known: std::collections::BTreeSet<u32> = message
-                .repeated(3)
-                .filter_map(|v| {
-                    WireMessage::parse(v.as_bytes()?)?
-                        .last_varint(1)
-                        .and_then(|id| u32::try_from(id).ok())
-                })
-                .collect();
-            for &id in roster.owned_ids() {
-                let Some(ship) = roster
-                    .ship_bytes(id)
-                    .and_then(|bytes| crate::proto::Shipinfo::decode(bytes.as_slice()).ok())
-                else {
-                    continue;
-                };
-                let Some(template) = data.ship_template(ship.template_id) else {
-                    continue;
-                };
-                if known.insert(template.group_type) {
-                    let entry = crate::proto::ShipStatisticsInfo {
-                        id: template.group_type,
-                        star: template.star.unwrap_or(0),
-                        heart_flag: 0,
-                        heart_count: 0,
-                        marry_flag: ship.propose,
-                        intimacy_max: ship.intimacy,
-                        lv_max: ship.level,
-                    };
-                    message.fields.push(WireField {
-                        tag: 3,
-                        value: WireValue::LengthDelimited(entry.encode_to_vec()),
-                    });
-                }
-            }
-            payload = message.encode();
+            payload = crate::ship::collection::project_groups(&payload, &roster, data)?;
         }
         if original.packet_id == 17001
             && (!doc.ship_likes.is_empty()
@@ -1060,8 +1025,14 @@ pub fn project_with_data(
                 }
             }
             payload = message.encode();
+            if let Some(state) = &doc.ship_collection {
+                payload = collection_awards(&payload, &state.awards)?;
+            }
         }
         if original.packet_id == 17001 {
+            if let Some(state) = &doc.p17_social {
+                payload = crate::ship::p17_social::project_progress(&payload, state)?;
+            }
             let claims = doc
                 .p17_social
                 .iter()
@@ -1099,9 +1070,6 @@ pub fn project_with_data(
                 }
             }
             payload = message.encode();
-            if let Some(state) = &doc.ship_collection {
-                payload = collection_awards(&payload, &state.awards)?;
-            }
         }
         if original.packet_id == 15001
             && let Some(data) = data
