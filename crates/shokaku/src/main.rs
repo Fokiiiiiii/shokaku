@@ -578,13 +578,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         move |frame| {
             let packet = frame.packet_id;
             let mut reply = handlers.dispatch(&mut session, frame, &mut item_use);
-            if matches!(packet, 23409 | 23418) {
-                auction_generation.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            }
-            if packet == 23405
+            if matches!(packet, 23405 | 23409 | 23418)
                 && let Some(bytes) = &mut reply
             {
-                runtime::handlers::delay_auction_round(bytes, &writer, &auction_generation);
+                runtime::handlers::schedule_auction_push(bytes, &writer, &auction_generation);
             }
             if let Some(client) = &client {
                 client.set_account(session.authenticated);

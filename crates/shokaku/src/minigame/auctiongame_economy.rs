@@ -36,6 +36,20 @@ pub struct AuctionGameEconomyState {
     pub relief_count: u32,
     #[serde(default)]
     pub relief_day: u32,
+    #[serde(default)]
+    pub results: AuctionGameResults,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuctionGameResults {
+    pub played: u32,
+    pub won: u32,
+    pub max_profit: u32,
+    pub total_profit: i32,
+    pub total_bid_price: u32,
+    pub total_item_price: u32,
+    pub collection_ids: Vec<u32>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]

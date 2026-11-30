@@ -32,22 +32,24 @@ pub fn init(ctx: &Ctx<'_>, commander: Commander, _request: Cs23430) -> Option<Sc
     let economy = ctx.player_state?.read(Some(commander.0), |document| {
         document.auction_game_economy.clone().unwrap_or_default()
     })?;
+    let relief_used = economy.relief_used(ctx.clock.unix_seconds());
+    let results = economy.results;
     Some(Sc23431 {
         gold: economy.currency,
-        buy_num: 0,
-        max_profit: 0,
-        acc_profit: 0,
-        item_list: Vec::new(),
-        acc_buy_price: 0,
+        buy_num: results.won,
+        max_profit: results.max_profit,
+        acc_profit: results.total_profit,
+        item_list: results.collection_ids,
+        acc_buy_price: results.total_bid_price,
         pre_buy_state: u32::from(economy.preorder_item.is_some()),
         pre_timestamp: economy.preorder_timestamp,
         match_time: 0,
         is_forbidden: 0,
-        game_num: 0,
+        game_num: results.played,
         inactive_num: 0,
         inactive_state: u32::from(economy.match_warning_shown),
         back_forbidden: 0,
-        acc_item_price: 0,
-        get_relief_num: economy.relief_used(ctx.clock.unix_seconds()),
+        acc_item_price: results.total_item_price,
+        get_relief_num: relief_used,
     })
 }

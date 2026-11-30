@@ -3,10 +3,10 @@ use crate::common;
 use prost::Message;
 use shokaku::{
     login::{Region, snapshot::Snapshot},
-    minigame::auctiongame_social,
+    minigame::{auctiongame_economy, auctiongame_social, playroom_extended},
     network::router::{Commander, Ctx, FixedClock},
     player::state::PlayerState,
-    proto::{Cs23409, Cs23413, Cs23416, Cs23418, Sc23400},
+    proto::{Cs23027, Cs23409, Cs23413, Cs23416, Cs23418, Cs23426, Sc23400, Sc23412},
 };
 
 #[test]
@@ -32,12 +32,36 @@ fn auctiongame_social_routes_start_match_manage_emojis_and_forfeit() {
     };
     let commander = Commander(profile.commander_id);
 
+    let rejected = auctiongame_social::quick_match(&ctx, commander, Cs23418 { r#type: 2 }).unwrap();
+    assert_eq!(rejected.response.result, auctiongame_social::RESULT_INVALID);
+    assert!(rejected.pushes.is_empty());
+    assert_eq!(
+        auctiongame_economy::get_relief(&ctx, commander, Cs23426 { arg: 1 })
+            .unwrap()
+            .result,
+        0
+    );
     let matched = auctiongame_social::quick_match(&ctx, commander, Cs23418 { r#type: 2 }).unwrap();
     assert_eq!(matched.response.result, 0);
     assert_eq!(matched.pushes.len(), 1);
     assert_eq!(matched.pushes[0].packet_id, 23400);
     let match_push = Sc23400::decode(matched.pushes[0].payload.as_slice()).unwrap();
     assert_eq!(match_push.player_list[0].user_id, commander.0);
+    assert_eq!(
+        state.read(Some(commander.0), |doc| doc
+            .auction_game_economy
+            .as_ref()
+            .unwrap()
+            .currency),
+        Some(495_000)
+    );
+    assert_eq!(
+        playroom_extended::scene_load(&ctx, commander, Cs23027 { progress: 100 })
+            .unwrap()
+            .response
+            .result,
+        0
+    );
 
     let sent = auctiongame_social::emoji(
         &ctx,
@@ -109,12 +133,17 @@ fn auctiongame_social_routes_start_match_manage_emojis_and_forfeit() {
         .result,
         0
     );
+    let forfeited = auctiongame_social::forfeit(&later_ctx, commander, Cs23409 { arg: 1 }).unwrap();
+    assert_eq!(forfeited.response.result, 0);
+    assert_eq!(forfeited.pushes[0].packet_id, 23412);
+    let notice = Sc23412::decode(forfeited.pushes[0].payload.as_slice()).unwrap();
     assert_eq!(
-        auctiongame_social::forfeit(&later_ctx, commander, Cs23409 { arg: 1 })
-            .unwrap()
-            .result,
-        0
+        (notice.round, notice.opt_type, notice.user_id),
+        (1, 3, commander.0)
     );
+    let repeated = auctiongame_social::forfeit(&later_ctx, commander, Cs23409 { arg: 1 }).unwrap();
+    assert_eq!(repeated.response.result, auctiongame_social::RESULT_INVALID);
+    assert!(repeated.pushes.is_empty());
     assert_eq!(
         state
             .read(Some(commander.0), |document| {
