@@ -14,6 +14,22 @@ const INITIAL_SEASON: u32 = 5;
 const INITIAL_TECHNOLOGY_SLOT: u32 = 70201;
 const MAX_SNAPSHOT_BYTES: usize = 262_144;
 
+fn decode_public(id: u32, bytes: &[u8]) -> Option<PbIslandPublic> {
+    if id == 0 || bytes.len() > MAX_SNAPSHOT_BYTES {
+        return None;
+    }
+    let public = PbIslandPublic::decode(bytes).ok()?;
+    (public.id == id && public.level > 0 && public.storage_level > 0 && public.agora_level > 0)
+        .then_some(public)
+}
+
+pub(crate) fn valid_public_snapshots(snapshots: &std::collections::BTreeMap<u32, Vec<u8>>) -> bool {
+    snapshots.len() <= 100
+        && snapshots
+            .iter()
+            .all(|(&id, bytes)| decode_public(id, bytes).is_some())
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IslandState {
@@ -92,6 +108,18 @@ pub fn route(
 ) -> Option<Sc21201> {
     if request.island_id != commander.0 {
         let mut overview = initial(request.island_id, ctx.gamedata);
+        if let Some(public) = ctx.player_state.and_then(|state| {
+            state
+                .read(Some(commander.0), |doc| {
+                    decode_public(
+                        request.island_id,
+                        doc.island_public_snapshots.get(&request.island_id)?,
+                    )
+                })
+                .flatten()
+        }) {
+            overview.island.public_data = public;
+        }
         overview.island.private_data = None;
         overview.player_position = PbPlayerPosRecord::default();
         return Some(overview);
@@ -172,6 +200,12 @@ pub fn route(
             );
             crate::island::trade::refresh(&mut snapshot, ctx.clock.unix_seconds(), &doc.region);
             crate::island::social::refresh(&mut snapshot, ctx.clock.unix_seconds());
+            super::actions::reset_invite_day(
+                &mut snapshot,
+                ctx.clock.unix_seconds(),
+                &doc.region,
+                &mut doc.island_invite_reset,
+            );
             doc.island = Some(IslandState {
                 snapshot: snapshot.encode_to_vec(),
             });

@@ -29,20 +29,27 @@ fn island_auto_collection_routes_persist() {
     drop(server);
     s.island.public_data.ship_sys.ship_list.push(PbIslandShip {
         id: 9,
-        power: 20,
+        power: 24,
+        skill_lv: 1,
+        break_lv: 2,
         ..Default::default()
     });
     s.island.public_data.build_list.push(PbIslandBuild {
         id: 101,
         ship_appoint_list: vec![PbIslandShipAppoint {
             id: 10,
-            ship_id: 1,
+            ship_id: 9,
             formula_id: 101,
             max_times: 1,
             start_time: u32::MAX - 1000,
             cost_time_list: vec![100],
             ..Default::default()
         }],
+        ..Default::default()
+    });
+    s.island.public_data.build_list.push(PbIslandBuild {
+        id: 401,
+        build_collect: Some(PbIslandBuildCollect::default()),
         ..Default::default()
     });
     let private = s.island.private_data.as_mut().unwrap();
@@ -70,7 +77,25 @@ fn island_auto_collection_routes_persist() {
         ),
         (
             "island_formula",
-            r#"{"101":{"workload":1000,"stamina_cost":2,"production_limit":12,"commission_cost":[[10,2]]}}"#,
+            r#"{"101":{"workload":1000,"stamina_cost":12,"production_limit":12,"commission_cost":[[10,2]]}}"#,
+        ),
+        (
+            "island_chara_template",
+            r#"{"9":{"power":100,"upgrade_level":[10,1],"upgrade_material":[],"upgrade_power":[0,10],"skill_id":1,"skill_unlock":2}}"#,
+        ),
+        ("island_chara_skill", r#"{"1":{"skill_effect":[[10170]]}}"#),
+        (
+            "island_buff_template",
+            r#"{"10170":{"buff_type":103,"type_use":[[101],3]}}"#,
+        ),
+        (
+            "island_set",
+            r#"{"mining_default_slot":{"key_value_int":0,"key_value_varchar":[[401,[2001,2002]]]}}"#,
+        ),
+        ("island_production_place", r#"{"401":{"unlock_type":0}}"#),
+        (
+            "island_production_slot",
+            r#"{"2001":{"place":401,"formula":[101]},"2002":{"place":401,"formula":[101]}}"#,
         ),
     ] {
         std::fs::write(data.join(format!("{name}.json")), value).unwrap();
@@ -96,6 +121,61 @@ fn island_auto_collection_routes_persist() {
         .encode_to_vec(),
     );
     assert_eq!(read::<Sc21538>(&mut auth).cost_time_list, vec![100, 100]);
+    common::send(
+        &mut auth,
+        21200,
+        31,
+        &Cs21200 { island_id: id }.encode_to_vec(),
+    );
+    let snapshot: Sc21201 = read(&mut auth);
+    assert_eq!(
+        snapshot
+            .island
+            .public_data
+            .ship_sys
+            .ship_list
+            .iter()
+            .find(|ship| ship.id == 9)
+            .unwrap()
+            .power,
+        2
+    );
+    let mine = snapshot
+        .island
+        .public_data
+        .build_list
+        .iter()
+        .find(|row| row.id == 401)
+        .unwrap();
+    assert_eq!(
+        mine.build_collect.as_ref().unwrap().collect_list,
+        [2001, 2002]
+    );
+    common::send(
+        &mut auth,
+        21507,
+        32,
+        &Cs21507 {
+            r#type: 1,
+            build_id: 401,
+            area_id: 2001,
+        }
+        .encode_to_vec(),
+    );
+    assert_eq!(read::<Sc21508>(&mut auth).result, 0);
+    common::send(
+        &mut auth,
+        21539,
+        33,
+        &Cs21539 {
+            r#type: 1,
+            ship_list: vec![9],
+        }
+        .encode_to_vec(),
+    );
+    let mining: Sc21540 = read(&mut auth);
+    assert_eq!(mining.result, 0);
+    assert_eq!(mining.build_refresh[0].build_id, 401);
     common::send(&mut auth, 21541, 4, &Cs21541 { r#type: 2 }.encode_to_vec());
     assert_eq!(read::<Sc21542>(&mut auth).gather_list[0].state, 0);
     common::send(

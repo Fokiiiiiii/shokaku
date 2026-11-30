@@ -51,5 +51,7 @@ pub(crate) fn register(router: Router, gm_enabled: bool) -> Router {
         .authed::<crate::world::meta::WorldBossType, _>(crate::world::meta::boss_type)
         .authed::<crate::world::meta::WorldAchieve, _>(crate::world::meta::achieve)
         .authed::<crate::world::meta::MetaPointData, _>(crate::world::meta::meta_point_data)
-        .authed::<crate::world::meta::MetaPointAward, _>(crate::world::meta::meta_point_award)
+        .authed_with_pushes::<crate::world::meta::MetaPointAward, _>(
+            crate::world::meta::meta_point_award,
+        )
 }

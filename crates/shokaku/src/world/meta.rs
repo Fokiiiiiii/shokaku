@@ -70,9 +70,9 @@ fn grant_drops(
     ctx: &crate::network::router::Ctx<'_>,
     document: &mut crate::player::document::PlayerDocument,
     drops: &[proto::Dropinfo],
-) -> Option<()> {
+) -> Option<Vec<proto::Shipinfo>> {
     if drops.is_empty() {
-        return Some(());
+        return Some(Vec::new());
     }
     let snapshot = ctx.snapshot?;
     let inventory = crate::inventory::ledger::Inventory::from_login(
@@ -82,6 +82,7 @@ fn grant_drops(
     let ledger = document.inventory.clone().unwrap_or_default();
     let converted = drops
         .iter()
+        .filter(|drop| drop.r#type != 4)
         .map(|drop| crate::inventory::ledger::Drop {
             kind: crate::inventory::ledger::DropKind::from_lua(drop.r#type),
             id: drop.id,
@@ -89,7 +90,19 @@ fn grant_drops(
         })
         .collect::<Vec<_>>();
     document.inventory = Some(inventory.grant(&ledger, &converted).ok()?);
-    Some(())
+    let mut ships = Vec::new();
+    for reward in drops.iter().filter(|drop| drop.r#type == 4) {
+        ships.extend(
+            crate::activity::operations::grant_reward_ships(
+                ctx,
+                document,
+                reward.id,
+                reward.number,
+            )
+            .ok()?,
+        );
+    }
+    Some(ships)
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -304,34 +317,30 @@ pub fn meta_point_award(
     ctx: &crate::network::router::Ctx<'_>,
     commander: crate::network::router::Commander,
     request: proto::Cs34003,
-) -> Option<proto::Sc34004> {
+) -> Option<crate::network::router::Reply<proto::Sc34004>> {
+    let failure = || {
+        proto::Sc34004 {
+            result: 1,
+            drop_list: Vec::new(),
+        }
+        .into()
+    };
     let config = ctx
         .gamedata
         .and_then(|data| data.world_config("ship_strengthen_meta", request.group_id));
     let Some(config) = config.filter(|row| row.get("type").and_then(number) == Some(1)) else {
-        return Some(proto::Sc34004 {
-            result: 1,
-            drop_list: Vec::new(),
-        });
+        return Some(failure());
     };
     let targets = meta_targets(config)?;
     let Some(target_index) = targets
         .iter()
         .position(|target| *target == request.target_pt)
     else {
-        return Some(proto::Sc34004 {
-            result: 1,
-            drop_list: Vec::new(),
-        });
+        return Some(failure());
     };
     let Some(state) = ctx.player_state else {
-        return Some(proto::Sc34004 {
-            result: 1,
-            drop_list: Vec::new(),
-        });
+        return Some(failure());
     };
-    let mut result = 1;
-    let mut drop_list = Vec::new();
     let updated = state.write(Some(commander.0), |document| {
         let Some(award_count) = config
             .get("award_display")
@@ -368,9 +377,7 @@ pub fn meta_point_award(
         let Some(rewards) = meta_drops(config, level, target_index + 1) else {
             return Err(());
         };
-        if grant_drops(ctx, document, &rewards).is_none() {
-            return Err(());
-        }
+        let ships = grant_drops(ctx, document, &rewards).ok_or(())?;
         let claimed = document
             .world_meta
             .as_mut()
@@ -379,12 +386,17 @@ pub fn meta_point_award(
             .entry(request.group_id)
             .or_default();
         claimed.extend_from_slice(&targets[level..=target_index]);
-        drop_list = rewards;
-        result = 0;
-        Ok::<_, ()>(())
+        Ok::<_, ()>((rewards, ships))
     })?;
-    if updated.is_err() {
-        result = 1;
-    }
-    Some(proto::Sc34004 { result, drop_list })
+    Some(match updated {
+        Ok((drop_list, ships)) => crate::activity::operations::with_ships(
+            proto::Sc34004 {
+                result: 0,
+                drop_list,
+            }
+            .into(),
+            ships,
+        ),
+        Err(_) => failure(),
+    })
 }

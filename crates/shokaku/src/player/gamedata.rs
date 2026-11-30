@@ -306,6 +306,12 @@ pub struct BlueprintStrengthen {
     pub need_lv: Option<u32>,
     #[serde(default)]
     pub effect_attr: Value,
+    #[serde(default)]
+    pub effect_breakout: u32,
+    #[serde(default)]
+    pub effect_skill: Value,
+    #[serde(default)]
+    pub change_skill: Value,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -383,6 +389,8 @@ pub(crate) struct Expedition {
     id: Option<u64>,
     #[serde(default, deserialize_with = "unsigned_value")]
     pub(crate) exp: Option<u64>,
+    #[serde(default, deserialize_with = "unsigned_value")]
+    pub(crate) level: Option<u64>,
     #[serde(rename = "type", default, deserialize_with = "unsigned_value")]
     pub(crate) kind: Option<u64>,
     #[serde(default, deserialize_with = "present_value")]
@@ -663,6 +671,8 @@ impl GameData {
         let mut world_tables = BTreeMap::new();
         for name in [
             "technology_data_template",
+            "fleet_tech_ship_template",
+            "task_meta_data_template",
             "arena_data_rank",
             "skill_need_exp",
             "benefit_buff_template",
@@ -1187,7 +1197,7 @@ impl GameData {
                 .filter(|(threshold, _)| *threshold <= u64::from(ordinal))
                 .max_by_key(|(threshold, _)| *threshold)
                 .and_then(|(_, discount)| u32::try_from(discount).ok())?;
-            let cost = u64::from(price) * u64::from(100u32.saturating_sub(discount)) / 100;
+            let cost = u64::from(price) * u64::from(discount.min(100)) / 100;
             total = total.checked_add(u32::try_from(cost).ok()?)?;
         }
         Some(total)
@@ -1273,6 +1283,14 @@ impl GameData {
     }
 
     pub fn blueprint_level_exp(&self, template_id: u32, level: u32) -> Option<u32> {
+        self.blueprint_level_config(template_id, level)?.need_exp
+    }
+
+    pub(crate) fn blueprint_level_config(
+        &self,
+        template_id: u32,
+        level: u32,
+    ) -> Option<&BlueprintStrengthen> {
         let group = self.ship_template(template_id)?.group_type;
         let blueprint = self.blueprints.as_ref()?.get(&group)?;
         let id = if level < 30 {
@@ -1282,7 +1300,7 @@ impl GameData {
                 .fate_strengthen
                 .get(level.saturating_sub(30) as usize)?
         };
-        self.blueprint_strengthens.as_ref()?.get(&id)?.need_exp
+        self.blueprint_strengthens.as_ref()?.get(&id)
     }
     pub fn blueprint_max_fate_level(&self, template_id: u32) -> Option<u32> {
         let group = self.ship_template(template_id)?.group_type;

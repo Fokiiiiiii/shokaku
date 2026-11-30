@@ -660,6 +660,9 @@ pub fn submit(
                 }
             }
         }
+        crate::ship::meta_character::record_training(ctx, document, |rule| {
+            u32::from(rule["sub_type"].as_u64() == Some(308))
+        });
         Ok::<_, ()>(())
     })?;
     if !matches!(result, Ok(())) {

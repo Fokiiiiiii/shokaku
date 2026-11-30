@@ -156,7 +156,11 @@ pub(crate) fn finish(
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let state = doc.world_boss.as_mut().ok_or(())?;
         apply_manual_damage(state, request.data, damage, ctx.clock.unix_seconds()).ok_or(())?;
-        state.boss.as_ref().map(|boss| boss.hp).ok_or(())
+        let hp = state.boss.as_ref().map(|boss| boss.hp).ok_or(())?;
+        crate::ship::meta_character::record_training(ctx, doc, |rule| {
+            u32::from(rule["sub_type"].as_u64() == Some(306))
+        });
+        Ok::<_, ()>(hp)
     })?;
     let reply = crate::network::router::Reply::from(proto::Sc40004 {
         result: u32::from(result.is_err()),
