@@ -48,7 +48,7 @@ impl Packet for Oss {
     type Response = proto::Sc19104;
 }
 
-fn read_dorm(ctx: &Ctx<'_>, doc: &PlayerDocument) -> Option<proto::Sc19001> {
+pub(crate) fn read_dorm(ctx: &Ctx<'_>, doc: &PlayerDocument) -> Option<proto::Sc19001> {
     if let Some(state) = &doc.backyard {
         if !state.valid() {
             return None;
@@ -59,7 +59,7 @@ fn read_dorm(ctx: &Ctx<'_>, doc: &PlayerDocument) -> Option<proto::Sc19001> {
     }
 }
 
-fn save_dorm(doc: &mut PlayerDocument, dorm: &proto::Sc19001) {
+pub(crate) fn save_dorm(doc: &mut PlayerDocument, dorm: &proto::Sc19001) {
     doc.backyard = Some(crate::backyard::ops::BackyardState {
         snapshot: dorm.encode_to_vec(),
         ship_intimacy: doc

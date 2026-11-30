@@ -201,6 +201,147 @@ fn request<T: Message + Default>(client: &mut TcpStream, packet: u16, body: impl
     T::decode(reply.payload.as_slice()).unwrap()
 }
 
+#[test]
+fn world_port_uses_template_and_refreshes_at_jp_midnight() {
+    use shokaku::network::router::{Commander, Ctx, FixedClock};
+    use shokaku::player::{gamedata::GameData, state::PlayerState};
+    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE").map(std::path::PathBuf::from)
+    else {
+        return;
+    };
+    let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
+    let (server, state_path, _, _) = common::start(&path, &snapshot);
+    drop(server);
+    let tables = common::gamedata_dir();
+    for (table, rows) in [
+        (
+            "world_chapter_template",
+            r#"{"1014001":{"port_id":[100,[50,50]],"grids":[[0,0,true],[0,1,false]]}}"#,
+        ),
+        ("world_chapter_colormask", r#"{"14":{"port_map_icon":0}}"#),
+        ("world_port_data", r#"{"100":{}}"#),
+        (
+            "world_goods_data",
+            r#"{"1000001":{"frequency":1,"price_type":12,"price_id":100,"price_num":1,"item_type":12,"item_id":101,"item_num":1}}"#,
+        ),
+    ] {
+        fs::write(tables.join(format!("{table}.json")), rows).unwrap();
+    }
+    let data = GameData::load(&tables).unwrap();
+    let state = PlayerState::load(
+        &state_path,
+        Region::Jp,
+        snapshot.authenticated_profile(190001).unwrap(),
+        snapshot.owned_ship_ids(),
+    )
+    .unwrap();
+    assert!(
+        state
+            .write(Some(190001), |doc| {
+                let mut world = shokaku::world::state::WorldProgress::default();
+                world.map_id = 14;
+                world.enter_map_id = 14;
+                world.map_template = 1014001;
+                world.world_items.insert(100, 2);
+                doc.world = Some(world);
+                Ok::<_, ()>(())
+            })
+            .unwrap()
+            .is_ok()
+    );
+    let midnight = 1_706_713_200;
+    let ctx = Ctx {
+        player_state: Some(&state),
+        snapshot: Some(&snapshot),
+        grant: None,
+        gamedata: Some(&data),
+        clock: &FixedClock(midnight - 1),
+    };
+    let commander = Commander(190001);
+    let port = |ctx: &Ctx| {
+        shokaku::world::economy::port_request(ctx, commander, Cs33401 { map_id: 14 })
+            .unwrap()
+            .port
+            .unwrap()
+    };
+    let buy = |ctx: &Ctx| {
+        shokaku::world::economy::shopping(
+            ctx,
+            commander,
+            Cs33403 {
+                shop_type: 1,
+                shop_id: 1_000_001,
+                count: 1,
+            },
+        )
+        .unwrap()
+        .result
+    };
+    let before = port(&ctx);
+    assert_eq!(
+        (
+            before.port_id,
+            before.next_refresh_time,
+            before.goods_list[0].count
+        ),
+        (100, midnight, 1)
+    );
+    assert_eq!(buy(&ctx), 0);
+    assert_eq!(port(&ctx).goods_list[0].count, 0);
+    assert_ne!(buy(&ctx), 0);
+    let after = Ctx {
+        clock: &FixedClock(midnight),
+        ..ctx
+    };
+    assert_eq!(buy(&after), 0);
+    let map = shokaku::world::state::map_request(&after, commander, Cs33106 { id: 14 })
+        .unwrap()
+        .map
+        .unwrap();
+    assert_eq!(map.cell_list.len(), 1);
+    assert_eq!(map.cell_list[0].pos.column, 0);
+    let ship_id = *snapshot.owned_ship_ids().iter().next().unwrap();
+    assert!(
+        state
+            .write(Some(190001), |doc| {
+                let world = doc.world.as_mut().unwrap();
+                world.ship_ids = vec![ship_id];
+                world.action_power = 50;
+                world.action_power_extra = 30;
+                world.order_times.insert(23, midnight - 43_200);
+                Ok::<_, ()>(())
+            })
+            .unwrap()
+            .is_ok()
+    );
+    let redeploy = shokaku::world::port_tasks::redeploy(
+        &after,
+        commander,
+        Cs33409 {
+            elite_fleet_list: vec![Elitefleetinfo {
+                ship_id_list: vec![ship_id],
+                ..Default::default()
+            }],
+        },
+    )
+    .unwrap();
+    assert_eq!(redeploy.result, 0);
+    assert_eq!(
+        state.read(Some(190001), |doc| {
+            let world = doc.world.as_ref().unwrap();
+            (
+                world.action_power,
+                world.action_power_extra,
+                world.order_times[&23],
+            )
+        }),
+        Some((30, 0, midnight))
+    );
+    drop(state);
+    fs::remove_file(state_path).unwrap();
+    fs::remove_dir_all(tables).unwrap();
+}
+
 fn map_op(
     client: &mut TcpStream,
     act: u32,
@@ -238,7 +379,7 @@ fn world_sector_and_port_state_survive_relogin() {
         "ship_ids": [ship, 999], "world_fleets": {"1":[999],"2":[ship]},
         "active_fleet": 2, "fleet_positions": {"1":[2,1],"2":[2,2]},
         "ship_hp": {(ship.to_string()): 2000, "999": 3000},
-        "world_items": {"100": 3, "2000009": 1}
+        "world_items": {"100": 3, "2000009": 1, "2101": 4}
     });
     fs::write(&state_path, doc.to_string()).unwrap();
 
@@ -267,6 +408,10 @@ fn world_sector_and_port_state_survive_relogin() {
             r#"{"1":{"effect":[999]},"106":{"effect":[37]}}"#,
         ),
         (
+            "world_event_complete",
+            r#"{"21":{"chapter_num":1,"event_reward_slgbuff":[401,5]}}"#,
+        ),
+        (
             "world_effect_data",
             r#"{"999":{"effect_type":11},"37":{"effect_type":49}}"#,
         ),
@@ -285,8 +430,40 @@ fn world_sector_and_port_state_survive_relogin() {
     ] {
         fs::write(tables.join(format!("{table}.json")), rows).unwrap();
     }
+    fs::write(tables.join("world_item_data_template.json"), r#"{"2000009":{"usage":"usage_world_healing","usage_arg":[1,1000]},"2101":{"usage":"usage_drop","usage_arg":"1030009","icon":"Props/Wsucaixiang3"}}"#).unwrap();
+    fs::write(tables.join("item_virtual_data_statistics.json"), r#"{"150000":{"icon":"Props/Wsucaixiang3","display_icon":[[2,18101,1],[2,18104,1],[2,18107,1],[2,18110,1]]}}"#).unwrap();
     let (server, _, mut auth) = common::launch(&path, &state_path, Some(&tables));
     common::login(&mut auth);
+    let drops: Sc33302 = request(
+        &mut auth,
+        33301,
+        Cs33301 {
+            id: 2101,
+            count: 4,
+            arg: Vec::new(),
+        },
+    );
+    assert_eq!(drops.result, 0);
+    assert_eq!(drops.drop_list.iter().map(|row| row.number).sum::<u32>(), 4);
+    let saved: shokaku::player::document::PlayerDocument =
+        serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
+    assert_eq!(saved.world.unwrap().world_items[&2101], 0);
+    let base = shokaku::inventory::ledger::Inventory::from_login(
+        snapshot.payload(11003).unwrap(),
+        snapshot.payload(15001).unwrap(),
+    )
+    .unwrap();
+    let before = base.effective(&Default::default());
+    let after = base.effective(&saved.inventory.unwrap());
+    for row in drops.drop_list {
+        assert_eq!(row.r#type, 2);
+        assert!([18101, 18104, 18107, 18110].contains(&row.id));
+        let kind = shokaku::inventory::ledger::DropKind::from_lua(2);
+        assert_eq!(
+            after.balance(kind.clone(), row.id),
+            before.balance(kind, row.id) + u64::from(row.number)
+        );
+    }
     let daily: Sc33414 = request(&mut auth, 33413, Cs33413 { r#type: 0 });
     assert!(daily.task_list.contains(&219000));
     let daily: Sc33416 = request(
@@ -431,6 +608,11 @@ fn world_sector_and_port_state_survive_relogin() {
     common::login(&mut auth);
     let a: Sc33001 = request(&mut auth, 33000, Cs33000 { r#type: 0 });
     assert!(a.clean_chapter.contains(&11));
+    assert!(
+        a.chapter_award
+            .iter()
+            .any(|award| award.id == 11 && award.award != 0 && award.flag == 0)
+    );
     let world = a.world.unwrap();
     assert_eq!(world.group_list[0].commander_list[0].id, 7);
     assert_eq!(world.group_list[0].pos, cell);

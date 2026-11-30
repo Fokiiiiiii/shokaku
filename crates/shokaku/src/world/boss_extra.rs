@@ -3,13 +3,40 @@ use prost::Message;
 use serde::{Deserialize, Serialize};
 
 pub(crate) const ARCHIVE_TEMPLATE_IDS: std::ops::RangeInclusive<u32> = 1..=18;
-const CURRENT_TEMPLATE_IDS: std::ops::RangeInclusive<u32> = 19..=23;
 const ARCHIVE_SUMMON_COST: u32 = 100;
 const CURRENT_SUMMON_COST: u32 = 100;
 const BOSS_HP: u32 = 50_000;
 const AUTO_BATTLE_SECONDS: u32 = 900;
-const AUTO_BATTLE_OIL_COSTS: [u32; 18] =
-    [0, 40, 20, 20, 10, 10, 10, 10, 10, 5, 5, 5, 5, 5, 5, 5, 5, 1];
+const AUTO_BATTLE_OIL_COSTS: [u32; 16] = [0, 40, 20, 20, 10, 10, 10, 10, 5, 5, 5, 5, 5, 5, 5, 5];
+
+pub(super) fn gameset_value(
+    data: Option<&crate::player::gamedata::GameData>,
+    key: &str,
+    fallback: u32,
+) -> u32 {
+    data.and_then(|data| data.gameset(key))
+        .and_then(|entry| u32::try_from(entry.key_value).ok())
+        .unwrap_or(fallback)
+}
+
+pub(super) fn meta_group(data: Option<&crate::player::gamedata::GameData>, id: u32) -> Option<u32> {
+    if let Some(row) = data.and_then(|data| data.world_config("world_joint_boss_template", id)) {
+        return u32::try_from(row["meta_id"].as_u64()?).ok();
+    }
+    const GROUPS: [u32; 24] = [
+        970701, 970702, 970201, 970703, 970401, 970402, 970403, 970404, 970503, 970504, 970302,
+        970205, 970206, 970505, 970304, 970506, 970705, 970706, 970108, 970109, 970708, 970211,
+        970112, 970710,
+    ];
+    GROUPS.get(id.checked_sub(1)? as usize).copied()
+}
+
+fn summon_cost(data: Option<&crate::player::gamedata::GameData>, key: &str, fallback: u32) -> u32 {
+    data.and_then(|data| data.gameset(key))
+        .and_then(|entry| entry.description.as_ref())
+        .and_then(|v| u32::try_from(v.get(0)?.as_u64()?).ok())
+        .unwrap_or(fallback)
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -107,30 +134,52 @@ pub fn activate(
     commander: crate::network::router::Commander,
     request: proto::Cs34521,
 ) -> Option<proto::Sc34522> {
-    let archived = ARCHIVE_TEMPLATE_IDS.contains(&request.template_id);
-    let current = CURRENT_TEMPLATE_IDS.contains(&request.template_id);
-    if !archived && !current {
-        return Some(proto::Sc34522 {
-            result: 1,
-            boss: None,
-        });
-    }
     let now = ctx.clock.unix_seconds();
     let updated = ctx.player_state?.write(Some(commander.0), |document| {
-        let state = document
-            .world_boss
-            .get_or_insert_with(crate::world::boss::WorldBossState::default);
-        if !state.valid()
-            || (archived && state.summon_pt_old < ARCHIVE_SUMMON_COST)
-            || (current && state.summon_pt < CURRENT_SUMMON_COST)
-        {
+        let config = ctx
+            .gamedata
+            .and_then(|data| data.world_config("world_joint_boss_template", request.template_id));
+        let archived = config.map_or_else(
+            || ARCHIVE_TEMPLATE_IDS.contains(&request.template_id),
+            |row| row["state"].as_str() == Some("always"),
+        );
+        let current = ctx
+            .gamedata
+            .into_iter()
+            .flat_map(|data| data.world_configs("world_joint_boss_template"))
+            .filter_map(|(id, row)| {
+                let dates = row["state"].as_array()?;
+                let start =
+                    crate::activity::permanent::timer_timestamp(dates.first()?, &document.region)?;
+                let end =
+                    crate::activity::permanent::timer_timestamp(dates.get(1)?, &document.region)?;
+                (start..=end).contains(&now).then_some(id)
+            })
+            .max()
+            == Some(request.template_id);
+        if !archived && !current {
             return Err(());
         }
-        if archived {
-            state.summon_pt_old -= ARCHIVE_SUMMON_COST;
-        } else {
-            state.summon_pt -= CURRENT_SUMMON_COST;
+        let state = document.world_boss.get_or_insert_with(Default::default);
+        if !state.valid() || state.boss.is_some() {
+            return Err(());
         }
+        let (points, key, fallback) = if archived {
+            (
+                &mut state.summon_pt_old,
+                "past_joint_boss_ticket",
+                ARCHIVE_SUMMON_COST,
+            )
+        } else {
+            (
+                &mut state.summon_pt,
+                "curr_boss_ticket",
+                CURRENT_SUMMON_COST,
+            )
+        };
+        *points = points
+            .checked_sub(summon_cost(ctx.gamedata, key, fallback))
+            .ok_or(())?;
         state.boss = Some(crate::world::boss::BossRecord {
             id: commander.0.max(1),
             template_id: request.template_id,
@@ -189,13 +238,53 @@ pub fn auto_battle(
         }
         let count = boss.hp.div_ceil(boss.damage);
         let damage = boss.hp;
-        let oil = (0..count)
+        if now >= boss.last_time {
+            return Err(());
+        }
+        let costs = ctx
+            .gamedata
+            .and_then(|data| data.gameset("joint_boss_oil_consume"))
+            .and_then(|entry| entry.description.as_ref())
+            .and_then(|v| v.as_array());
+        let oil: u32 = (0..count)
             .map(|index| {
-                AUTO_BATTLE_OIL_COSTS[(boss.fight_count as usize + index as usize)
-                    .min(AUTO_BATTLE_OIL_COSTS.len() - 1)]
+                let i = boss.fight_count.saturating_add(index) as usize;
+                match costs {
+                    Some(costs) => costs
+                        .get(i)
+                        .or_else(|| costs.last())
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0) as u32,
+                    None => AUTO_BATTLE_OIL_COSTS.get(i).copied().unwrap_or(1),
+                }
             })
             .sum();
-        state.auto_fight_finish_time = now.saturating_add(AUTO_BATTLE_SECONDS);
+        if oil != 0 {
+            use crate::inventory::ledger::{Cost, DropKind, Inventory};
+            let snapshot = ctx.snapshot.ok_or(())?;
+            let inventory = Inventory::from_login(
+                snapshot.payload(11003).ok_or(())?,
+                snapshot.payload(15001).ok_or(())?,
+            )
+            .ok_or(())?;
+            let ledger = document.inventory.get_or_insert_with(Default::default);
+            *ledger = inventory
+                .spend(
+                    ledger,
+                    &[Cost {
+                        kind: DropKind::Resource,
+                        id: 2,
+                        count: u64::from(oil),
+                    }],
+                )
+                .map_err(|_| ())?;
+        }
+        let seconds = gameset_value(
+            ctx.gamedata,
+            "past_joint_boss_autofight_time",
+            AUTO_BATTLE_SECONDS,
+        );
+        state.auto_fight_finish_time = now.saturating_add(seconds);
         state.auto_battle = Some(AutoBattleRecord {
             boss_id: boss.id,
             count,

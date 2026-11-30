@@ -18,6 +18,10 @@ fn world_meta_routes_respond_and_persist_world_star_claims() {
     drop(server);
     let mut document: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    document["world"] = serde_json::json!({
+        "map_id": 0, "enter_map_id": 0, "camp": 0, "action_power": 0, "action_power_extra": 0,
+        "last_recover_timestamp": 0, "exchange_count": 0, "row": 0, "column": 0
+    });
     document["world_meta"] = serde_json::json!({"meta_points": {"970701": 300}});
     document["commission_runs"] = serde_json::json!({"1": {"finish_time": 1, "ship_ids": []}});
     std::fs::write(&state_path, document.to_string()).unwrap();
@@ -53,7 +57,7 @@ fn world_meta_routes_respond_and_persist_world_star_claims() {
     }
     std::fs::write(
         data.join("world_chapter_colormask.json"),
-        r#"{"4":{"target_drop_show":{"1":{"1":1,"2":{"1":2,"2":61001,"3":3}}}}}"#,
+        r#"{"4":{"target_drop_show":{"1":{"1":1,"2":{"1":2,"2":61001,"3":3}}}},"11":{"target_drop_show":[[4,[12,2016,1]]]}}"#,
     )
     .unwrap();
     std::fs::write(
@@ -91,6 +95,34 @@ fn world_meta_routes_respond_and_persist_world_star_claims() {
     assert_eq!(
         Sc33603::decode(response.payload.as_slice()).unwrap().result,
         1
+    );
+
+    let star = WorldtargetFetch {
+        id: 11,
+        star_list: vec![4],
+    };
+    common::send(
+        &mut auth,
+        33602,
+        59,
+        &Cs33602 {
+            list: vec![star.clone()],
+        }
+        .encode_to_vec(),
+    );
+    let claim =
+        Sc33603::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice()).unwrap();
+    assert_eq!(claim.result, 0);
+    assert_eq!((claim.drops[0].r#type, claim.drops[0].id), (12, 2016));
+    common::send(&mut auth, 33000, 60, &Cs33000 { r#type: 0 }.encode_to_vec());
+    let info = Sc33001::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice()).unwrap();
+    assert!(info.target_fetch_list.contains(&star));
+    assert!(
+        info.world
+            .unwrap()
+            .item_list
+            .iter()
+            .any(|item| item.id == 2016 && item.count == 1)
     );
 
     common::send(

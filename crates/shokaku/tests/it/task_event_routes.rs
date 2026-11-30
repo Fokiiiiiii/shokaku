@@ -7,6 +7,120 @@ use shokaku::{
 };
 
 #[test]
+fn avatar_frame_task_submission_awards_points_only_once() {
+    use shokaku::{
+        network::router::{Commander, Ctx, FixedClock},
+        player::{gamedata::GameData, state::PlayerState},
+        protocol::encode_frame,
+    };
+    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE").map(std::path::PathBuf::from)
+    else {
+        return;
+    };
+    let original = Snapshot::load(&path, Region::Jp, 190001).unwrap();
+    let (server, state_path, _, _) = common::start(&path, &original);
+    drop(server);
+    let tables = common::gamedata_dir();
+    for (name, value) in [
+        (
+            "activity_template",
+            r#"{"50470":{"type":87,"config_id":36,"time":["timer",[[2026,3,12],[0,0,0]],[[2026,3,25],[23,59,59]]]}}"#,
+        ),
+        (
+            "activity_event_avatarframe",
+            r#"{"36":{"task_ship":[[5,70502,1,800],[6,70111,1,600]]}}"#,
+        ),
+    ] {
+        std::fs::write(tables.join(format!("{name}.json")), value).unwrap();
+    }
+    let source = std::fs::read(path).unwrap();
+    let mut frames = source.as_slice();
+    let mut saved = Vec::new();
+    while let Some(frame) = read_frame(&mut frames).unwrap() {
+        let payload = match frame.packet_id {
+            11200 => Sc11200 {
+                activity_list: vec![Activityinfo {
+                    id: 50470,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }
+            .encode_to_vec(),
+            20201 => Sc20201 {
+                info: vec![ActTaskInitList {
+                    act_id: 50470,
+                    tasks: vec![ActTask { id: 5, progress: 1 }],
+                    ..Default::default()
+                }],
+            }
+            .encode_to_vec(),
+            _ => frame.payload,
+        };
+        saved.extend(encode_frame(frame.packet_id, frame.packet_index, &payload).unwrap());
+    }
+    let snapshot_path = tables.join("avatar.frames");
+    std::fs::write(&snapshot_path, saved).unwrap();
+    let snapshot = Snapshot::load(&snapshot_path, Region::Jp, 190001).unwrap();
+    let data = GameData::load(&tables).unwrap();
+    let state = PlayerState::load(
+        &state_path,
+        Region::Jp,
+        snapshot.authenticated_profile(190001).unwrap(),
+        snapshot.owned_ship_ids(),
+    )
+    .unwrap();
+    let now = 1773543600;
+    let ctx = Ctx {
+        player_state: Some(&state),
+        snapshot: Some(&snapshot),
+        grant: None,
+        gamedata: Some(&data),
+        clock: &FixedClock(now),
+    };
+    let submit = |ctx: &Ctx, id| {
+        shokaku::activity::task_progress::submit(
+            ctx,
+            Commander(190001),
+            Cs20205 {
+                act_id: 50470,
+                task_ids: vec![id],
+            },
+        )
+        .unwrap()
+        .response
+        .result
+    };
+    let expired = Ctx {
+        clock: &FixedClock(now + 20 * 86_400),
+        ..ctx
+    };
+    assert_eq!(submit(&expired, 5), 1);
+    assert_eq!(submit(&ctx, 6), 1);
+    assert_eq!(submit(&ctx, 5), 0);
+    assert_eq!(submit(&ctx, 5), 1);
+    assert_eq!(
+        state.read(Some(190001), |doc| doc.shop_activity_points[&50470]),
+        Some(800)
+    );
+    let projected = state
+        .read(Some(190001), |doc| {
+            shokaku::activity::task_progress::project(
+                snapshot.payload(20201).unwrap(),
+                doc.activity_task_progress.as_ref().unwrap(),
+            )
+            .unwrap()
+        })
+        .unwrap();
+    assert_eq!(
+        Sc20201::decode(projected.as_slice()).unwrap().info[0].finish_ids,
+        vec![5]
+    );
+    drop(state);
+    std::fs::remove_file(state_path).unwrap();
+    std::fs::remove_dir_all(tables).unwrap();
+}
+
+#[test]
 fn tcp_minigame_event_saves_task_progress() {
     let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
         return;

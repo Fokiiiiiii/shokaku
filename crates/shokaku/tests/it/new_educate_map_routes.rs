@@ -241,7 +241,7 @@ fn new_educate_audit_plan_upgrade_excludes_personality() {
 #[test]
 fn new_educate_audit_benefits_are_applied_and_archived() {
     use shokaku::{
-        educate::{new_choices, new_final, new_lifecycle},
+        educate::{new_choices, new_final, new_flow, new_lifecycle},
         player::gamedata::GameData,
     };
     let Some(data_path) = std::env::var_os("SHOKAKU_TEST_GAMEDATA") else {
@@ -369,8 +369,22 @@ fn new_educate_audit_benefits_are_applied_and_archived() {
     let assessment =
         new_lifecycle::assess(&ctx, commander, proto::Cs29013 { id, rank: 1 }).unwrap();
     assert_eq!(assessment.result, 0);
-    assert_eq!(assessment.drop.benefit_drop.len(), 1);
-    let reward = &assessment.drop.benefit_drop[0];
+    assert!(assessment.drop.benefit_drop.is_empty());
+    let before = inspect(id);
+    assert!(
+        before
+            .tb
+            .res
+            .attrs
+            .iter()
+            .filter(|a| (301..=304).contains(&a.key))
+            .all(|a| a.value < 150)
+    );
+    let result =
+        new_flow::trigger_node(&ctx, commander, proto::Cs29030 { id, branch: None }).unwrap();
+    assert_eq!(result.result, 0);
+    assert_eq!(result.drop.benefit_drop.len(), 1);
+    let reward = &result.drop.benefit_drop[0];
     assert!((301..=304).contains(&reward.id));
     assert_eq!((reward.r#type, reward.number), (1, 150));
     drop(player);

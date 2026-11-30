@@ -46,7 +46,9 @@ pub(crate) fn register(router: Router, gm_enabled: bool) -> Router {
         )
         .authed::<crate::world::tasks::WorldEvent, _>(crate::world::tasks::event)
         .authed::<crate::world::tasks::WorldKill, _>(crate::world::tasks::kill)
-        .authed::<crate::world::tasks::WorldTriggerTask, _>(crate::world::tasks::trigger)
+        .authed_with_pushes::<crate::world::tasks::WorldTriggerTask, _>(
+            crate::world::tasks::trigger,
+        )
         .authed::<crate::world::tasks::WorldSubmitTask, _>(crate::world::tasks::submit)
         .authed::<crate::world::meta::WorldBossType, _>(crate::world::meta::boss_type)
         .authed::<crate::world::meta::WorldAchieve, _>(crate::world::meta::achieve)

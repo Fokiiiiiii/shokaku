@@ -1,4 +1,5 @@
 use crate::{packet::Packet, player::gamedata::GameData, proto, world::intro as world_intro};
+use prost::Message;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 
@@ -15,6 +16,8 @@ const WORLD_RESOURCE_OIL: u32 = 2;
 const WORLD_RECOVERY_INTERVAL: u32 = 600;
 const WORLD_WEEK_SECONDS: u32 = 604_800;
 const WORLD_MAINTENANCE_COST: u32 = 50;
+pub(crate) const ORDER_REDEPLOY: u32 = 23;
+const MAX_WORLD_SHIPS: usize = 27;
 const WORLD_VISION_COST: [u32; 2] = [10, 1800];
 const MAP_MAX_ROW: u32 = 4;
 const MAP_MAX_COLUMN: u32 = 9;
@@ -43,6 +46,18 @@ pub struct WorldProgress {
     pub world_items: BTreeMap<u32, u32>,
     #[serde(default)]
     pub ship_hp: BTreeMap<u32, u32>,
+    #[serde(default)]
+    pub broken_ships: std::collections::BTreeSet<u32>,
+    #[serde(default)]
+    pub activate_count: u32,
+    #[serde(default)]
+    pub activate_time: u32,
+    #[serde(default)]
+    pub submarine_support: bool,
+    #[serde(default)]
+    pub submarine_ammo: Option<(u32, u32)>,
+    #[serde(default)]
+    pub port_refresh: BTreeMap<u32, u32>,
     #[serde(default)]
     pub port_goods: BTreeMap<u32, u32>,
     #[serde(default)]
@@ -106,16 +121,31 @@ fn zero(value: &u32) -> bool {
 }
 
 impl WorldProgress {
+    pub(crate) fn activation_count(&self) -> u32 {
+        self.activate_count
+            .max(u32::from(self.map_id != 0 || !self.ship_ids.is_empty()))
+    }
+
+    pub(crate) fn spend_action_power(&mut self, cost: u32) -> bool {
+        if self.action_power.saturating_add(self.action_power_extra) < cost {
+            return false;
+        }
+        let extra = self.action_power_extra.min(cost);
+        self.action_power_extra -= extra;
+        self.action_power -= cost - extra;
+        true
+    }
+
     pub fn valid(&self) -> bool {
         self.sairen_chapters.len() <= 64
             && self
                 .intro_event
                 .as_ref()
                 .is_none_or(world_intro::Event::valid)
-            && self.ship_ids.len() <= 24
+            && self.ship_ids.len() <= MAX_WORLD_SHIPS
             && self.tasks.len() <= crate::world::tasks::WORLD_TASK_LIMIT
             && self.world_items.len() <= 512
-            && self.ship_hp.len() <= 24
+            && self.ship_hp.len() <= MAX_WORLD_SHIPS
             && self.port_goods.len() <= 512
             && self.newshop_buys.len() <= 512
             && self.world_fleets.len() <= 8
@@ -211,6 +241,10 @@ impl WorldProgress {
             .into_iter()
             .map(|(id, ships)| {
                 let (row, column) = self.fleet_position(id);
+                let ammo = self
+                    .submarine_ammo
+                    .filter(|&(fleet, _)| self.submarine_support && fleet == id)
+                    .map_or(0, |(_, ammo)| ammo);
                 proto::Groupinchapter {
                     id,
                     ship_list: ships
@@ -218,7 +252,16 @@ impl WorldProgress {
                         .map(|id| proto::Shipinchapter {
                             id: *id,
                             hp_rant: self.ship_hp.get(id).copied().unwrap_or(10000),
-                            buff_list: Vec::new(),
+                            buff_list: self
+                                .broken_ships
+                                .contains(id)
+                                .then_some(proto::BuffInfo {
+                                    id: 1,
+                                    stack: 1,
+                                    ..Default::default()
+                                })
+                                .into_iter()
+                                .collect(),
                         })
                         .collect(),
                     pos: proto::Chaptercellpos { row, column },
@@ -226,7 +269,7 @@ impl WorldProgress {
                     box_strategy_list: Vec::new(),
                     ship_strategy_list: Vec::new(),
                     strategy_ids: Vec::new(),
-                    bullet: 0,
+                    bullet: ammo,
                     start_pos: proto::Chaptercellpos { row: 4, column: 4 },
                     attach_list: Vec::new(),
                     damage_level: 0,
@@ -240,13 +283,17 @@ impl WorldProgress {
                         .collect(),
                     kill_count: 0,
                     cmd_collection: Some(super::sector::salvage_info(self, id).cmd_collection),
-                    bullet_max: 0,
+                    bullet_max: ammo,
                 }
             })
             .collect();
         proto::Worldinfo {
             map_id: self.map_id,
-            time: Some(self.last_recover_timestamp),
+            time: Some(if self.activate_time == 0 {
+                self.last_recover_timestamp
+            } else {
+                self.activate_time
+            }),
             group_list: if self.map_id == 0 { Vec::new() } else { groups },
             round: Some(self.round),
             task_finish_count: Some(self.task_finish_count),
@@ -261,7 +308,7 @@ impl WorldProgress {
                     event_map_id: task.event_map_id,
                 })
                 .collect(),
-            submarine_state: 0,
+            submarine_state: u32::from(self.submarine_support),
             item_list: self
                 .world_items
                 .iter()
@@ -368,8 +415,12 @@ impl WorldProgress {
             return None;
         }
         for stat in stats {
-            self.ship_hp
-                .insert(stat.ship_id, stat.hp_rest.clamp(1, 10000));
+            if stat.hp_rest == 0 {
+                self.broken_ships.insert(stat.ship_id);
+                self.ship_hp.insert(stat.ship_id, 1000);
+            } else {
+                self.ship_hp.insert(stat.ship_id, stat.hp_rest.min(10000));
+            }
         }
         let mut response = proto::Sc40004 {
             mvp: stats
@@ -422,13 +473,10 @@ impl WorldProgress {
         let cell_list = self
             .grid(data)
             .into_iter()
-            .map(|((row, column), discovered)| proto::Chaptercellinfo {
+            .filter(|(pos, discovered)| *discovered || self.discovered_cells.contains(pos))
+            .map(|((row, column), _)| proto::Chaptercellinfo {
                 pos: proto::Chaptercellpos { row, column },
-                discovered: Some(u32::from(
-                    self.map_revealed
-                        || self.discovered_cells.contains(&(row, column))
-                        || discovered,
-                )),
+                discovered: Some(1),
             })
             .collect();
         proto::Mapinfo {
@@ -443,6 +491,7 @@ impl WorldProgress {
                     .is_some_and(|sector| sector.secured)
                     .then_some(1),
                 self.map_vision.then_some(2),
+                self.map_revealed.then_some(3),
             ]
             .into_iter()
             .flatten()
@@ -504,6 +553,31 @@ impl Packet for WorldState {
     const RESPONSE: u16 = 33001;
     type Request = proto::Cs33000;
     type Response = proto::Sc33001;
+}
+
+pub(crate) fn order_cost(
+    data: Option<&GameData>,
+    key: &str,
+    fallback: [u32; 2],
+    now: u32,
+    last: u32,
+) -> u32 {
+    let values = data
+        .and_then(|data| data.gameset(key))
+        .and_then(|e| e.description.as_ref());
+    let value = |i: usize| {
+        values
+            .and_then(|values| values.get(i))
+            .and_then(|v| v.as_u64())
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(fallback[i])
+    };
+    let duration = value(1);
+    if last == 0 || duration == 0 {
+        return 0;
+    }
+    (u64::from(value(0)) * u64::from(duration.saturating_sub(now.saturating_sub(last)))
+        / u64::from(duration)) as u32
 }
 
 pub struct WorldActivate;
@@ -634,7 +708,7 @@ fn response(commander_level: u32, progress: Option<&WorldProgress>) -> proto::Sc
         target_list: Vec::new(),
         target_fetch_list: Vec::new(),
         count_info: {
-            let mut count = count_info(u32::from(progress.is_some()));
+            let mut count = count_info(progress.map_or(0, WorldProgress::activation_count));
             count.task_progress = progress.map_or(0, |world| world.progress);
             count
         },
@@ -646,7 +720,18 @@ fn response(commander_level: u32, progress: Option<&WorldProgress>) -> proto::Sc
                 .filter_map(|(&id, sector)| sector.secured.then_some(id))
                 .collect()
         }),
-        chapter_award: Vec::new(),
+        chapter_award: progress.map_or_else(Vec::new, |world| {
+            world
+                .sectors
+                .iter()
+                .filter(|(_, sector)| sector.secured && sector.award != 0)
+                .map(|(&id, sector)| proto::Chapterawardinfo {
+                    id,
+                    award: sector.award,
+                    flag: u32::from(!sector.award_claimed),
+                })
+                .collect()
+        }),
         fleet_list: progress.map_or_else(Vec::new, |world| {
             world
                 .world_fleets
@@ -708,7 +793,7 @@ pub fn route(
     _request: proto::Cs33000,
 ) -> Option<proto::Sc33001> {
     let base_level = ctx.snapshot?.authenticated_profile(commander.0)?.level;
-    let (level, progress, delegated_maps) = ctx
+    let (level, progress, delegated_maps, claimed_stars) = ctx
         .player_state?
         .write(Some(commander.0), |document| {
             if let Some(world) = document.world.as_mut() {
@@ -738,10 +823,21 @@ pub fn route(
                     .as_ref()
                     .map(|state| state.delegated_maps.iter().copied().collect())
                     .unwrap_or_default(),
+                document.world_meta.as_ref().map_or_else(Vec::new, |state| {
+                    state
+                        .world_claimed_stars
+                        .iter()
+                        .map(|(&id, stars)| proto::WorldtargetFetch {
+                            id,
+                            star_list: stars.clone(),
+                        })
+                        .collect()
+                }),
             ))
         })?
         .ok()?;
     let mut response = response(level, progress.as_ref());
+    response.target_fetch_list = claimed_stars;
     if let Some(world) = response.world.as_mut() {
         world.random_map_id_list_by_auto = delegated_maps;
     }
@@ -771,7 +867,7 @@ pub fn activate(
             || request.id == 0
             || request.enter_map_id == 0
             || ship_ids.is_empty()
-            || ship_ids.len() > 24
+            || ship_ids.len() > MAX_WORLD_SHIPS
             || request
                 .elite_fleet_list
                 .iter()
@@ -790,6 +886,9 @@ pub fn activate(
         if world.map_id != 0 {
             return Err(());
         }
+        world.activate_count = world.activation_count().saturating_add(1);
+        world.activate_time = ctx.clock.unix_seconds();
+        world.submarine_support = false;
         world.map_id = request.id;
         world.enter_map_id = request.enter_map_id;
         world.camp = request.camp;
@@ -830,6 +929,8 @@ pub fn activate(
             .map(|(index, id)| (*id, (4, 4 + index as u32)))
             .collect();
         world.ship_ids = ship_ids;
+        world.ship_hp.retain(|id, _| world.ship_ids.contains(id));
+        world.broken_ships.retain(|id| world.ship_ids.contains(id));
         for id in &world.ship_ids {
             world.ship_hp.entry(*id).or_insert(10000);
         }
@@ -843,7 +944,7 @@ pub fn activate(
             chapter_award: Vec::new(),
             count_info: proto::Countinfo {
                 task_progress: world.progress,
-                ..count_info(1)
+                ..count_info(world.activation_count())
             },
             port_list: Vec::new(),
             new_flag_port_list: Vec::new(),
@@ -910,6 +1011,26 @@ pub fn map_op(
     };
     let mut task_updates = Vec::new();
     let result = ctx.player_state?.write(Some(commander.0), |document| {
+        let submarine_ammo = (request.act == 9)
+            .then(|| {
+                let ships = document
+                    .world
+                    .as_ref()?
+                    .world_fleets
+                    .get(&request.group_id)?;
+                if ships.is_empty() {
+                    return None;
+                }
+                let (snapshot, data) = ctx.snapshot.zip(ctx.gamedata)?;
+                let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, document);
+                ships.iter().try_fold(0u32, |total, id| {
+                    let bytes = roster.ship_bytes(*id)?;
+                    let ship = proto::Shipinfo::decode(bytes.as_slice()).ok()?;
+                    let stats = data.ship(ship.template_id)?;
+                    matches!(stats.kind, Some(8 | 17)).then_some(total.saturating_add(stats.ammo))
+                })
+            })
+            .flatten();
         let Some(world) = document.world.as_mut().filter(|world| world.valid()) else {
             return Ok::<_, ()>(false);
         };
@@ -973,6 +1094,33 @@ pub fn map_op(
                 response.action_power_extra = Some(world.action_power_extra);
                 Ok(true)
             }
+            9 => {
+                let Some(ammo) =
+                    submarine_ammo.filter(|_| world.map_id != 0 && !world.submarine_support)
+                else {
+                    return Ok(false);
+                };
+                let now = ctx.clock.unix_seconds();
+                let cost = order_cost(
+                    ctx.gamedata,
+                    "world_instruction_submarine",
+                    [40, 3600],
+                    now,
+                    world.order_times.get(&9).copied().unwrap_or(0),
+                );
+                if !world.spend_action_power(cost) {
+                    response.result = 130;
+                    return Ok(false);
+                }
+                world.submarine_support = true;
+                world.submarine_ammo = Some((request.group_id, ammo));
+                for id in &world.world_fleets[&request.group_id] {
+                    world.ship_hp.insert(*id, 10_000);
+                    world.broken_ships.remove(id);
+                }
+                world.order_times.insert(9, now);
+                Ok(true)
+            }
             20 | 21 => {
                 let now = ctx.clock.unix_seconds();
                 let (key, fallback) = if request.act == 20 {
@@ -1019,6 +1167,7 @@ pub fn map_op(
                 if request.act == 20 {
                     for id in &world.ship_ids {
                         world.ship_hp.insert(*id, 10000);
+                        world.broken_ships.remove(id);
                         response.ship_update.push(proto::Shipinchapter {
                             id: *id,
                             hp_rant: 10000,
@@ -1287,7 +1436,7 @@ mod tests {
         };
         assert!(world.valid());
         assert_eq!(world.info().group_list[0].ship_list.len(), 2);
-        assert_eq!(world.map().cell_list.len(), 50);
+        assert_eq!(world.map().cell_list.len(), 46);
         assert_eq!(world.map().id.random_id, 5);
         assert_eq!(map_path((4, 4), (4, 7)).unwrap().len(), 3);
         assert!(map_path((4, 4), (3, 2)).is_none());

@@ -2,8 +2,6 @@ use crate::{packet::Packet, proto};
 use prost::Message;
 use serde_json::Value;
 
-const PORT_REFRESH_SECONDS: u32 = 86_400;
-
 pub struct WorldItemUse;
 impl Packet for WorldItemUse {
     const REQUEST: u16 = 33301;
@@ -99,6 +97,43 @@ fn grant_drop(
     Some(())
 }
 
+fn random_box_drops(
+    data: &crate::player::gamedata::GameData,
+    config: &Value,
+    count: u32,
+) -> Option<Vec<proto::Dropinfo>> {
+    config.get("usage_arg")?.as_str()?.parse::<u32>().ok()?;
+    let icon = config.get("icon")?.as_str()?;
+    let pool = data
+        .world_configs("item_virtual_data_statistics")
+        .filter(|(_, row)| row["icon"].as_str() == Some(icon))
+        .filter_map(|(_, row)| row["display_icon"].as_array())
+        .find(|rows| !rows.is_empty())?
+        .iter()
+        .map(|row| {
+            Some((
+                u32::try_from(row[0].as_u64()?).ok()?,
+                u32::try_from(row[1].as_u64()?).ok()?,
+                u32::try_from(row[2].as_u64()?).ok()?,
+            ))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let mut drops = std::collections::BTreeMap::<(u32, u32), u32>::new();
+    for _ in 0..count {
+        let mut random = [0; 4];
+        getrandom::fill(&mut random).ok()?;
+        let (kind, id, count) = pool[u32::from_le_bytes(random) as usize % pool.len()];
+        let total = drops.entry((kind, id)).or_default();
+        *total = total.checked_add(count)?;
+    }
+    Some(
+        drops
+            .into_iter()
+            .map(|((r#type, id), number)| proto::Dropinfo { r#type, id, number })
+            .collect(),
+    )
+}
+
 fn selected_drop(config: &Value, selected: &[u32]) -> Option<proto::Dropinfo> {
     if selected.len() != 3 {
         return None;
@@ -122,10 +157,32 @@ fn port_id(
     data: &crate::player::gamedata::GameData,
     world: &crate::world::state::WorldProgress,
 ) -> Option<u32> {
-    let entrance = data.world_config("world_chapter_colormask", world.enter_map_id)?;
-    let id = number(entrance, "port_map_icon")?;
+    let template = data.world_config("world_chapter_template", world.template());
+    let id = match template {
+        Some(row) if world.map_template != 0 => {
+            let value = row.get("port_id")?;
+            let id = value.as_u64().or_else(|| value.get(0)?.as_u64())?;
+            u32::try_from(id).ok()?
+        }
+        _ => number(
+            data.world_config("world_chapter_colormask", world.enter_map_id)?,
+            "port_map_icon",
+        )?,
+    };
     data.world_config("world_port_data", id)?;
     Some(id)
+}
+
+fn refresh_port(world: &mut super::state::WorldProgress, port: u32, now: u32) -> u32 {
+    if let Some(&end) = world.port_refresh.get(&port) {
+        if now < end {
+            return end;
+        }
+        world.port_goods.retain(|id, _| *id / 10_000 != port);
+    }
+    let end = super::port_tasks::next_server_midnight(now);
+    world.port_refresh.insert(port, end);
+    end
 }
 
 fn port_goods(
@@ -149,27 +206,62 @@ fn port_goods(
         .collect()
 }
 
+fn port_tasks(
+    data: &crate::player::gamedata::GameData,
+    world: &super::state::WorldProgress,
+    port: u32,
+) -> Vec<u32> {
+    if data
+        .world_config("world_port_data", port)
+        .and_then(|row| number(row, "port_camp"))
+        .unwrap_or(0)
+        == 0
+    {
+        return Vec::new();
+    }
+    data.world_configs("world_task_data")
+        .filter(|(id, row)| {
+            number(row, "server_type") == Some(1)
+                && world.task_finish_count >= number(row, "need_task_complete").unwrap_or(0)
+                && !world.tasks.iter().any(|task| task.id == *id)
+                && row["following_map"][0]
+                    .as_u64()
+                    .and_then(|id| data.world_config("world_chapter_colormask", id as u32))
+                    .and_then(|row| number(row, "chapter"))
+                    .and_then(|id| data.world_config("world_chapter_random", id))
+                    .is_some_and(|row| {
+                        row["open_stage"][0].as_u64().unwrap_or(0) <= u64::from(world.progress)
+                    })
+        })
+        .map(|(id, _)| id)
+        .collect()
+}
+
 pub fn port_request(
     ctx: &crate::network::router::Ctx<'_>,
     commander: crate::network::router::Commander,
     request: proto::Cs33401,
 ) -> Option<proto::Sc33402> {
     let now = ctx.clock.unix_seconds();
-    let info = ctx.player_state?.read(Some(commander.0), |document| {
-        document
-            .world
-            .as_ref()
-            .filter(|world| world.valid() && world.map_id == request.map_id)
-            .and_then(|world| {
-                let port_id = port_id(ctx.gamedata?, world)?;
-                Some(proto::PortInfo {
-                    port_id,
-                    task_list: Vec::new(),
-                    goods_list: port_goods(ctx, world, port_id),
-                    next_refresh_time: now.saturating_add(PORT_REFRESH_SECONDS),
-                })
+    let info = ctx
+        .player_state?
+        .write(Some(commander.0), |document| {
+            let data = ctx.gamedata.ok_or(())?;
+            let world = document
+                .world
+                .as_mut()
+                .filter(|world| world.valid() && world.map_id == request.map_id)
+                .ok_or(())?;
+            let port_id = port_id(data, world).ok_or(())?;
+            let next_refresh_time = refresh_port(world, port_id, now);
+            Ok::<_, ()>(proto::PortInfo {
+                port_id,
+                task_list: port_tasks(data, world, port_id),
+                goods_list: port_goods(ctx, world, port_id),
+                next_refresh_time,
             })
-    })?;
+        })?
+        .ok();
     Some(proto::Sc33402 {
         port: Some(info.unwrap_or(proto::PortInfo {
             port_id: 0,
@@ -200,6 +292,7 @@ pub fn shopping(
             let row = data.world_config(table, request.shop_id)?;
             let frequency = number(row, "frequency")?;
             if request.shop_type == 1 {
+                refresh_port(world, request.shop_id / 10_000, ctx.clock.unix_seconds());
                 let stock = world.port_goods.entry(request.shop_id).or_insert(frequency);
                 *stock = stock.checked_sub(request.count)?;
             } else {
@@ -481,19 +574,12 @@ pub fn use_item(
                     world.world_buffs.insert(id, current.checked_add(stack)?);
                 }
                 "usage_drop" => {
-                    if let (Some(r#type), Some(id), Some(number)) = (
-                        number(config, "item_transform_item_type"),
-                        number(config, "item_transform_item_id"),
-                        number(config, "item_transform_item_number"),
-                    ) && number > 0
-                    {
-                        let drop = proto::Dropinfo {
-                            r#type,
-                            id,
-                            number: number.checked_mul(request.count)?,
-                        };
-                        grant_drop(ctx, inventory, world, &drop)?;
-                        drop_list.push(drop);
+                    if request.count > 10_000 {
+                        return None;
+                    }
+                    drop_list = random_box_drops(ctx.gamedata?, config, request.count)?;
+                    for drop in &drop_list {
+                        grant_drop(ctx, inventory, world, drop)?;
                     }
                 }
                 "usage_drop_appointed" => {

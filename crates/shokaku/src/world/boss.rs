@@ -5,8 +5,6 @@ const INITIAL_BOSS_TEMPLATE_ID: u32 = 1;
 const INITIAL_BOSS_LEVEL: u32 = 1;
 const INITIAL_BOSS_HP: u32 = 50_000;
 pub(crate) const SYSTEM_WORLD_BOSS: u32 = 50;
-const INITIAL_BOSS_DURATION_SECONDS: u32 = 86_400;
-const INITIAL_BOSS_META_GROUP_ID: u32 = 970_701;
 const INITIAL_BOSS_KILL_SYNC_POINTS: u32 = 100;
 const VALID_SUPPORT_TYPES: std::ops::RangeInclusive<u32> = 1..=3;
 
@@ -62,18 +60,12 @@ impl WorldBossState {
             })
     }
 
-    fn ensure_boss(&mut self, commander: u32, now: u32) -> &mut BossRecord {
-        self.boss.get_or_insert_with(|| BossRecord {
-            id: commander.max(1),
-            template_id: INITIAL_BOSS_TEMPLATE_ID,
-            level: INITIAL_BOSS_LEVEL,
-            hp: INITIAL_BOSS_HP,
-            owner: commander,
-            last_time: now.saturating_add(INITIAL_BOSS_DURATION_SECONDS),
-            kill_time: 0,
-            fight_count: 0,
-            damage: 0,
-        })
+    fn clear_boss(&mut self) {
+        self.boss = None;
+        self.pending_boss = None;
+        self.support = [0; 3];
+        self.auto_battle = None;
+        self.auto_fight_finish_time = 0;
     }
 
     fn info(&self) -> Option<proto::WorldbossInfo> {
@@ -86,7 +78,7 @@ impl WorldBossState {
             last_time: boss.last_time,
             kill_time: boss.kill_time,
             fight_count: boss.fight_count,
-            rank_count: u32::from(boss.damage > 0),
+            rank_count: u32::from(boss.fight_count > 0),
         })
     }
 }
@@ -274,17 +266,8 @@ pub fn route(
     let now = ctx.clock.unix_seconds();
     let state = ctx
         .player_state?
-        .write(Some(commander.0), |document| {
-            let state = document
-                .world_boss
-                .get_or_insert_with(WorldBossState::default);
-            if !state.valid() {
-                return Err(());
-            }
-            state.ensure_boss(commander.0, now);
-            Ok(state.clone())
-        })?
-        .ok()?;
+        .read(Some(commander.0), |document| document.world_boss.clone())?
+        .unwrap_or_default();
     let _ = request;
     Some(proto::Sc34502 {
         fight_count: state.boss.as_ref().map_or(0, |boss| boss.fight_count),
@@ -328,7 +311,7 @@ pub fn damage_rank(
     let rank_list = ctx.player_state?.read(Some(commander.0), |document| {
         let state = document.world_boss.as_ref()?;
         let boss = state.boss.as_ref()?;
-        (boss.id == request.boss_id).then(|| {
+        (boss.id == request.boss_id && boss.fight_count > 0).then(|| {
             vec![proto::WorldbossRank {
                 id: commander.0,
                 name: document
@@ -361,11 +344,14 @@ pub fn support(
         if !state.valid() {
             return Err(());
         }
-        let boss = state.ensure_boss(commander.0, now);
-        if boss.hp == 0 {
+        let boss = state.boss.as_ref().ok_or(())?;
+        let deadline = &mut state.support[(request.r#type - 1) as usize];
+        if boss.hp == 0 || now >= boss.last_time || now < *deadline {
             return Err(());
         }
-        state.support[(request.r#type - 1) as usize] = 1;
+        let duration =
+            super::boss_extra::gameset_value(ctx.gamedata, "joint_boss_world_time", 1800);
+        *deadline = now.saturating_add(duration);
         Ok(())
     })?;
     Some(proto::Sc34510 {
@@ -391,7 +377,7 @@ pub fn submit_award(
         }
         let reward = proto::Dropinfo {
             r#type: 22,
-            id: INITIAL_BOSS_META_GROUP_ID,
+            id: super::boss_extra::meta_group(ctx.gamedata, boss.template_id).ok_or(())?,
             number: INITIAL_BOSS_KILL_SYNC_POINTS,
         };
         let meta = document
@@ -400,14 +386,9 @@ pub fn submit_award(
         if !meta.valid() {
             return Err(());
         }
-        let points = meta
-            .meta_points
-            .entry(INITIAL_BOSS_META_GROUP_ID)
-            .or_default();
+        let points = meta.meta_points.entry(reward.id).or_default();
         *points = points.saturating_add(INITIAL_BOSS_KILL_SYNC_POINTS);
-        state.boss = None;
-        state.pending_boss = None;
-        state.support = [0; 3];
+        state.clear_boss();
         Ok(reward)
     })?;
     match state {
@@ -436,9 +417,7 @@ pub fn overtime(
         if !state.valid() {
             return Err(());
         }
-        state.boss = None;
-        state.pending_boss = None;
-        state.support = [0; 3];
+        state.clear_boss();
         Ok(())
     })?;
     Some(proto::Sc34514 {
@@ -488,7 +467,7 @@ pub fn cache_hp(
         vec![proto::WorldbossSimple {
             id: boss.id,
             hp: boss.hp,
-            rank_count: 1,
+            rank_count: u32::from(boss.fight_count > 0),
         }]
     })?;
     Some(proto::Sc34518 { list })

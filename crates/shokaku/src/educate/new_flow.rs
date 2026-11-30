@@ -847,7 +847,16 @@ pub fn trigger_node(
             }
             next
         };
-        let drop = super::new_packets::take_map_rewards(&mut tb, character, ctx.gamedata, selected);
+        let drop = if tb.fsm.system_no == SYSTEM_ASSESS && !character.assessment_bonus.is_empty() {
+            super::new_packets::give_rewards(
+                &mut tb,
+                ctx.gamedata,
+                Vec::new(),
+                std::mem::take(&mut character.assessment_bonus),
+            )
+        } else {
+            super::new_packets::take_map_rewards(&mut tb, character, ctx.gamedata, selected)
+        };
         tb.fsm.current_node = selected;
         super::new_packets::repair_closed_map(&mut tb);
         character.tb = tb.encode_to_vec();
