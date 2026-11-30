@@ -1,5 +1,5 @@
 use crate::{
-    network::router::{Commander, Ctx, Router},
+    network::router::{Commander, Ctx, Reply, Router},
     packet::{Packet, Required},
     player::{document::PlayerDocument, store::StoreError},
     proto::*,
@@ -34,6 +34,10 @@ pub struct MiniGameState {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub play_times: BTreeMap<u32, u32>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub play_tracking: BTreeMap<u32, [u32; 2]>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rank_opens: BTreeMap<u32, u32>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub success_data: BTreeMap<u32, [u32; 3]>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub shrines: BTreeMap<u32, ShrineProgress>,
@@ -49,6 +53,10 @@ pub struct ShrineProgress {
 
 pub fn valid_state(state: &MiniGameState) -> bool {
     state.tower_scores.len() <= 512
+        && state.play_tracking.len() <= 512
+        && !state.play_tracking.contains_key(&0)
+        && state.rank_opens.len() <= 512
+        && !state.rank_opens.contains_key(&0)
         && state.shrines.len() <= 512
         && state
             .shrines
@@ -123,8 +131,8 @@ impl Packet for TimeSubmit {
 pub fn router(router: Router) -> Router {
     router
         .authed::<HubData, _>(hub_data)
-        .authed::<Operation, _>(operation)
-        .authed_many::<Batch, _>(batch)
+        .authed_with_pushes::<Operation, _>(operation)
+        .authed_many_with_pushes::<Batch, _>(batch)
         .authed_silent::<TimeSubmit, _>(time_submit)
 }
 
@@ -205,7 +213,7 @@ fn hub_data(ctx: &Ctx<'_>, commander: Commander, req: Cs26101) -> Option<Sc26102
     result.ok().map(|hubs| Sc26102 { hubs })
 }
 
-fn operation(ctx: &Ctx<'_>, commander: Commander, req: Cs26103) -> Option<Sc26104> {
+fn operation(ctx: &Ctx<'_>, commander: Commander, req: Cs26103) -> Option<Reply<Sc26104>> {
     let hub_id = req.hubid;
     if let Some(data) = ctx
         .gamedata
@@ -220,10 +228,11 @@ fn operation(ctx: &Ctx<'_>, commander: Commander, req: Cs26103) -> Option<Sc2610
             )
         })?;
         if refreshed.is_err() {
-            return Some(failure());
+            return Some(failure().into());
         }
     }
-    let mut response = perform_operation(ctx, commander, req)?;
+    let mut ships = Vec::new();
+    let mut response = perform_operation(ctx, commander, req, &mut ships)?;
     if response.result == 0 {
         response.hub = Some(ctx.player_state?.read(Some(commander.0), |doc| {
             let progress = doc
@@ -236,7 +245,10 @@ fn operation(ctx: &Ctx<'_>, commander: Commander, req: Cs26103) -> Option<Sc2610
         })?);
         response.data.get_or_insert_with(Minigamedata::default);
     }
-    Some(response)
+    Some(crate::activity::operations::with_ships(
+        response.into(),
+        ships,
+    ))
 }
 
 fn initial_hub(ctx: &Ctx<'_>, hub_id: u32) -> HubProgress {
@@ -278,9 +290,14 @@ fn hub_info(id: u32, progress: &HubProgress) -> Minigamehub {
     }
 }
 
-fn perform_operation(ctx: &Ctx<'_>, commander: Commander, req: Cs26103) -> Option<Sc26104> {
+fn perform_operation(
+    ctx: &Ctx<'_>,
+    commander: Commander,
+    req: Cs26103,
+    ships: &mut Vec<Shipinfo>,
+) -> Option<Sc26104> {
     if req.cmd == 1 {
-        return complete_stage(ctx, commander, &req);
+        return complete_stage(ctx, commander, &req, ships);
     }
     if req.cmd == 2 {
         return claim_ultimate(ctx, commander, &req);
@@ -302,21 +319,26 @@ fn perform_operation(ctx: &Ctx<'_>, commander: Commander, req: Cs26103) -> Optio
     {
         return shrine_operation(ctx, commander, &req, game?);
     }
-    if valid_play(&req, game.map(|game| game.hub_id)) {
-        return Some(Sc26104 {
-            result: 0,
-            ..Default::default()
-        });
-    }
-    if req.cmd == 100
+    let rank_open = req.cmd == 100
         && req.hubid > 0
         && req.args1.len() == 2
         && req.args1[0] > 0
         && req.args1[1] == 103
-        && game.is_some_and(|game| game.hub_id == req.hubid)
-    {
+        && game.is_some_and(|game| game.hub_id == req.hubid);
+    if rank_open || valid_play(&req, game.map(|game| game.hub_id)) {
+        let saved = ctx.player_state?.write(Some(commander.0), |doc| {
+            let state = doc.mini_games.get_or_insert_with(MiniGameState::default);
+            let game_id = req.args1[0];
+            let count = if rank_open {
+                state.rank_opens.entry(game_id).or_default()
+            } else {
+                &mut state.play_tracking.entry(game_id).or_default()[req.args1[1] as usize]
+            };
+            *count = count.saturating_add(1);
+            Ok::<_, ()>(())
+        })?;
         return Some(Sc26104 {
-            result: 0,
+            result: u32::from(saved.is_err()),
             ..Default::default()
         });
     }
@@ -385,7 +407,12 @@ fn stage_reward(
     })
 }
 
-fn complete_stage(ctx: &Ctx<'_>, commander: Commander, req: &Cs26103) -> Option<Sc26104> {
+fn complete_stage(
+    ctx: &Ctx<'_>,
+    commander: Commander,
+    req: &Cs26103,
+    granted_ships: &mut Vec<Shipinfo>,
+) -> Option<Sc26104> {
     let Some(data) = ctx.gamedata else {
         return Some(failure());
     };
@@ -407,28 +434,21 @@ fn complete_stage(ctx: &Ctx<'_>, commander: Commander, req: &Cs26103) -> Option<
             return Err(());
         }
         let reward = stage_reward(data, req.hubid, &req.args1, hub.used_cnt as usize);
-        let drops: Vec<_> = reward
-            .iter()
-            .map(|item| crate::inventory::ledger::Drop {
-                kind: crate::inventory::ledger::DropKind::from_lua(item.r#type),
-                id: item.id,
-                count: u64::from(item.number),
-            })
-            .collect();
-        let ledger = inventory
-            .grant(&doc.inventory.clone().unwrap_or_default(), &drops)
-            .map_err(|_| ())?;
         hub.available_cnt -= 1;
         hub.used_cnt += 1;
-        doc.inventory = Some(ledger);
-        Ok::<_, ()>(reward.into_iter().collect())
+        let awards: Vec<_> = reward.into_iter().collect();
+        let ships = crate::activity::operations::grant(ctx, doc, Some(&inventory), &awards)?;
+        Ok::<_, ()>((awards, ships))
     })?;
     Some(match result {
-        Ok(award_list) => Sc26104 {
-            result: 0,
-            award_list,
-            ..Default::default()
-        },
+        Ok((award_list, ships)) => {
+            *granted_ships = ships;
+            Sc26104 {
+                result: 0,
+                award_list,
+                ..Default::default()
+            }
+        }
         Err(_) => failure(),
     })
 }
@@ -760,15 +780,15 @@ fn update_score(hub: &mut HubProgress, args: &[u32]) -> Result<(), ()> {
     Ok(())
 }
 
-fn batch(ctx: &Ctx<'_>, commander: Commander, req: Cs26105) -> Option<Vec<Sc26104>> {
+fn batch(ctx: &Ctx<'_>, commander: Commander, req: Cs26105) -> Option<Vec<Reply<Sc26104>>> {
     if req.combine.is_empty() {
-        return Some(vec![failure()]);
+        return Some(vec![failure().into()]);
     }
     Some(
         req.combine
             .into_iter()
             .map(|operation_request| {
-                operation(ctx, commander, operation_request).unwrap_or_else(failure)
+                operation(ctx, commander, operation_request).unwrap_or_else(|| failure().into())
             })
             .collect(),
     )

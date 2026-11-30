@@ -336,7 +336,10 @@ pub fn refresh_tasks(ctx: &Ctx<'_>, commander: Commander, _: Cs21030) -> Option<
             refresh.daily = day_start;
         }
         if weekly_due {
-            let count = config.ids("task_weekly").len();
+            let count = config
+                .setting_value("task_weekly")
+                .and_then(serde_json::Value::as_array)
+                .map_or(0, Vec::len);
             refresh_kind(
                 4,
                 count,

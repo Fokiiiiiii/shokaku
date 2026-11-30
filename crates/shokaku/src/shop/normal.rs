@@ -634,6 +634,10 @@ pub(super) fn grant_rewards(
                 let delta = doc.equipment_skin_deltas.entry(id).or_default();
                 *delta = delta.checked_add(i64::from(count)).ok_or(INVALID)?;
             }
+            25 => {
+                let delta = doc.equipment_skin_deltas.entry(id).or_default();
+                *delta = delta.checked_add(i64::from(count)).ok_or(INVALID)?;
+            }
             8 => {
                 let activity = data
                     .world_config("item_virtual_data_statistics", id)
@@ -683,6 +687,136 @@ pub(super) fn grant_rewards(
         }
     }
     inventory.grant(ledger, &drops).map_err(|_| INVALID)
+}
+
+pub(super) fn owned_equipment_skin(ctx: &Ctx<'_>, doc: &PlayerDocument, id: u32) -> u64 {
+    let base = ctx
+        .snapshot
+        .and_then(|snapshot| snapshot.payload(14101))
+        .and_then(|payload| proto::Sc14101::decode(payload).ok())
+        .and_then(|skins| {
+            skins
+                .equip_skin_list
+                .into_iter()
+                .find(|skin| skin.id == id)
+                .map(|skin| i64::from(skin.count))
+        })
+        .unwrap_or(0);
+    equipment_skin_count(
+        base,
+        doc.equipment_skin_deltas.get(&id).copied().unwrap_or(0),
+    )
+}
+
+pub(super) fn quota_owned_count(
+    ctx: &Ctx<'_>,
+    doc: &PlayerDocument,
+    inventory: &Inventory,
+    kind: u32,
+    id: u32,
+) -> Option<u64> {
+    match kind {
+        3 => {
+            let data = ctx.gamedata?;
+            let equip_ids = data
+                .equipment_templates
+                .iter()
+                .filter_map(|(&equip_id, row)| (amount(&row["group"]) == id).then_some(equip_id))
+                .collect::<std::collections::BTreeSet<_>>();
+            if equip_ids.is_empty() {
+                return None;
+            }
+            let baseline = ctx
+                .snapshot?
+                .payload(14001)
+                .and_then(|payload| proto::Sc14001::decode(payload).ok())?;
+            let mut count = 0u64;
+            for equip_id in equip_ids {
+                let override_count = doc
+                    .equipment
+                    .as_ref()
+                    .and_then(|state| state.counts.get(&equip_id).copied());
+                let base = override_count.unwrap_or_else(|| {
+                    baseline
+                        .equip_list
+                        .iter()
+                        .find(|row| row.id == equip_id)
+                        .map_or(0, |row| row.count)
+                });
+                let delta = doc
+                    .equipment_inventory_deltas
+                    .get(&equip_id)
+                    .copied()
+                    .unwrap_or(0);
+                let owned = if override_count.is_some() {
+                    u64::from(base)
+                } else {
+                    equipment_skin_count(i64::from(base), delta)
+                };
+                count = count.saturating_add(owned);
+                count = count.saturating_add(
+                    doc.ship_equipment
+                        .values()
+                        .flat_map(|slots| slots.values())
+                        .filter(|&&equipped| equipped == equip_id)
+                        .count() as u64,
+                );
+            }
+            Some(count)
+        }
+        4 => {
+            let data = ctx.gamedata?;
+            let group = data
+                .ship_template(id)
+                .map_or(id, |template| template.group_type);
+            let roster = crate::login::roster::Roster::new(ctx.snapshot?, ctx.grant, doc);
+            Some(
+                roster
+                    .ships()
+                    .filter(|ship| {
+                        data.ship_template(ship.template_id)
+                            .is_some_and(|template| template.group_type == group)
+                    })
+                    .count() as u64,
+            )
+        }
+        5 => {
+            let dorm = crate::backyard::ops::read_snapshot(ctx, doc)?;
+            Some(
+                dorm.furniture_id_list
+                    .iter()
+                    .find(|furniture| furniture.id == id)
+                    .map_or(0, |furniture| u64::from(furniture.count)),
+            )
+        }
+        7 => {
+            let baseline = ctx
+                .snapshot?
+                .payload(12201)
+                .and_then(|payload| proto::Sc12201::decode(payload).ok())?;
+            let now = ctx.clock.unix_seconds();
+            Some(u64::from(
+                doc.gm
+                    .as_ref()
+                    .is_some_and(|state| state.skins.contains(&id))
+                    || baseline
+                        .skin_list
+                        .iter()
+                        .any(|skin| skin.id == id && (skin.time == 0 || skin.time > now)),
+            ))
+        }
+        25 => Some(owned_equipment_skin(ctx, doc, id)),
+        1 | 2 => Some(
+            inventory
+                .effective(&doc.inventory.clone().unwrap_or_default())
+                .balance(DropKind::from_lua(kind), id),
+        ),
+        _ => None,
+    }
+}
+
+fn equipment_skin_count(base: i64, delta: i64) -> u64 {
+    base.saturating_add(delta).max(0) as u64
 }
 
 fn grant_apartment(
@@ -859,6 +993,22 @@ mod tests {
         login::{Region, snapshot::Snapshot},
         network::router::FixedClock,
     };
+
+    #[test]
+    fn equipment_skin_quota_includes_persisted_grants_and_spends() {
+        assert_eq!(equipment_skin_count(0, 1), 1);
+        assert_eq!(equipment_skin_count(3, 2), 5);
+        assert_eq!(equipment_skin_count(2, -1), 1);
+        assert_eq!(equipment_skin_count(0, -1), 0);
+        let projected = crate::inventory::ledger::project_equipment_skins(
+            &proto::Sc14101::default().encode_to_vec(),
+            &BTreeMap::from([(960011, 1)]),
+        )
+        .unwrap();
+        let restored = proto::Sc14101::decode(projected.as_slice()).unwrap();
+        assert_eq!(restored.equip_skin_list[0].id, 960011);
+        assert_eq!(restored.equip_skin_list[0].count, 1);
+    }
 
     #[test]
     fn jp_shop_catalog_against_state_copy() {

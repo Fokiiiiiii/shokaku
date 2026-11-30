@@ -62,7 +62,7 @@ fn island_ship_care_routes_persist() {
     .unwrap();
     std::fs::write(
         data.join("island_chara_skill.json"),
-        r#"{"1":{"material":[[[14,2]]],"skill_effect":[[1],[2]]}}"#,
+        r#"{"1":{"material":[[[14,2]],[[14,4]]],"skill_effect":[[1],[2],[3]]}}"#,
     )
     .unwrap();
     let (server, _, mut auth) = common::launch(&path, &state_path, Some(&data));

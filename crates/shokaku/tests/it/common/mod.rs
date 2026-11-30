@@ -155,6 +155,16 @@ pub fn launch_with_grant(
     gamedata: Option<&Path>,
     grant: Option<&Path>,
 ) -> (Server, TcpStream, TcpStream) {
+    launch_with_peer_states(snapshot_path, state_path, gamedata, grant, &[])
+}
+
+pub fn launch_with_peer_states(
+    snapshot_path: &Path,
+    state_path: &Path,
+    gamedata: Option<&Path>,
+    grant: Option<&Path>,
+    peer_states: &[PathBuf],
+) -> (Server, TcpStream, TcpStream) {
     let salt = SaltString::encode_b64(b"ship-packets-test-salt").unwrap();
     let hash = Argon2::default()
         .hash_password(b"test-account-password", &salt)
@@ -166,6 +176,12 @@ pub fn launch_with_grant(
     }
     if let Some(dir) = gamedata {
         command.env("SHOKAKU_GAMEDATA", dir);
+    }
+    if !peer_states.is_empty() {
+        command.env(
+            "SHOKAKU_PEER_PLAYER_STATES",
+            std::env::join_paths(peer_states).unwrap(),
+        );
     }
     let mut server = Server(
         command

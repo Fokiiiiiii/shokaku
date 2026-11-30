@@ -75,7 +75,11 @@ pub fn initialize(path: &Path, document: &impl Serialize) -> io::Result<()> {
     }
 }
 
-fn persist(path: &Path, permissions: Option<&fs::Permissions>, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn persist(
+    path: &Path,
+    permissions: Option<&fs::Permissions>,
+    bytes: &[u8],
+) -> io::Result<()> {
     retry_persist(|| persist_once(path, permissions, bytes))
 }
 

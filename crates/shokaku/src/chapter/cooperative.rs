@@ -3,9 +3,13 @@ use crate::{
     inventory::ledger::{Cost, Drop, DropKind, Inventory},
     login::{roster::Roster, snapshot::normalize_snapshot_ship},
     network::router::{Commander, Ctx},
-    player::{document::PlayerDocument, gamedata::GameData},
+    player::{
+        document::{MeowfficerState, PlayerDocument},
+        gamedata::GameData,
+    },
     proto::{
-        Activityinfo, Cs40001, Cs40003, Dropinfo, Sc11200, Sc40002, Sc40004, ShipExp, Shipinfo,
+        Activityinfo, CommanderExp, Cs40001, Cs40003, Dropinfo, Sc11200, Sc25001, Sc40002, Sc40004,
+        ShipExp, Shipinfo,
     },
 };
 use prost::Message;
@@ -79,6 +83,59 @@ pub(super) struct Battle {
     key: u32,
     end_oil: u64,
     sub_oil_cap: u64,
+}
+
+fn fleet_id(activity: &Activityinfo, ships: &[u32]) -> Option<u32> {
+    let ships: BTreeSet<_> = ships.iter().copied().collect();
+    activity
+        .group_list
+        .iter()
+        .find(|fleet| {
+            ships
+                == fleet
+                    .ship_list
+                    .iter()
+                    .copied()
+                    .filter(|&id| id != 0)
+                    .collect()
+        })
+        .map(|fleet| fleet.id)
+}
+
+fn activity_fleet_id(doc: &PlayerDocument, activity: &Activityinfo, ships: &[u32]) -> Option<u32> {
+    if let Some(bytes) = doc
+        .activity_permanent
+        .as_ref()
+        .and_then(|state| state.fleets.get(&activity.id))
+    {
+        return Activityinfo::decode(bytes.as_slice())
+            .ok()
+            .and_then(|saved| fleet_id(&saved, ships));
+    }
+    fleet_id(activity, ships)
+}
+
+fn add_commander_exp(
+    state: &mut MeowfficerState,
+    ids: &[u32],
+    gained: u32,
+    mut rarity: impl FnMut(u32) -> Option<u32>,
+) -> Vec<CommanderExp> {
+    let mut seen = BTreeSet::new();
+    ids.iter()
+        .filter(|id| seen.insert(**id))
+        .filter_map(|&id| {
+            let cat = state.commanders.get_mut(&id)?;
+            let rarity = rarity(cat.template_id)?;
+            let (level, exp) = crate::meowfficer::upgrade::add_exp(cat, rarity, gained);
+            cat.level = level;
+            cat.exp = exp;
+            Some(CommanderExp {
+                commander_id: id,
+                exp: gained,
+            })
+        })
+        .collect()
 }
 
 fn has_stage(row: &Value, stage: u32) -> bool {
@@ -276,23 +333,20 @@ pub(super) fn begin(ctx: &Ctx<'_>, commander: Commander, request: Cs40001) -> Sc
             });
             let fleet = activity
                 .as_ref()
-                .and_then(|activity| {
-                    activity
-                        .group_list
-                        .iter()
-                        .find(|fleet| {
-                            ships.iter().copied().collect::<BTreeSet<_>>()
-                                == fleet
-                                    .ship_list
-                                    .iter()
-                                    .copied()
-                                    .filter(|&id| id != 0)
-                                    .collect()
-                        })
-                        .map(|fleet| fleet.id)
-                })
-                .unwrap_or(1)
-                .max(1) as usize;
+                .and_then(|activity| activity_fleet_id(doc, activity, &ships))
+                .or_else(|| {
+                    let activity = activity.as_ref()?;
+                    let saved = doc
+                        .activity_permanent
+                        .as_ref()?
+                        .fleets
+                        .contains_key(&activity.id);
+                    (!saved).then_some(1)
+                });
+            if capped && fleet.is_none() {
+                return Err(());
+            }
+            let fleet = fleet.unwrap_or(1).max(1) as usize;
             let cap = if capped {
                 &config["use_oil_limit"][fleet - 1]
             } else {
@@ -436,6 +490,28 @@ pub(super) fn finish(ctx: &Ctx<'_>, commander: Commander, request: Cs40003) -> S
                     .get_or_insert_with(Default::default)
                     .ship_updates
                     .extend(updates);
+                let gained = expedition
+                    .exp_commander
+                    .and_then(|value| u32::try_from(value).ok())
+                    .unwrap_or(0);
+                let commander_exp = if gained > 0 && !request.commander_id_list.is_empty() {
+                    if doc.meowfficer.is_none()
+                        && let Some(message) = snapshot
+                            .payload(25001)
+                            .and_then(|bytes| Sc25001::decode(bytes).ok())
+                    {
+                        doc.meowfficer = Some(crate::meowfficer::build::initial_state(message));
+                    }
+                    doc.meowfficer.as_mut().map_or_else(Vec::new, |state| {
+                        add_commander_exp(state, &request.commander_id_list, gained, |template| {
+                            data.commander_templates()
+                                .find(|row| row.id == template)
+                                .map(|row| row.rarity)
+                        })
+                    })
+                } else {
+                    Vec::new()
+                };
                 let state = doc.battle_packets.as_mut().ok_or(())?;
                 state.cooperative_started = None;
                 let player_exp = if won { VICTORY_PLAYER_EXP } else { 0 };
@@ -458,6 +534,7 @@ pub(super) fn finish(ctx: &Ctx<'_>, commander: Commander, request: Cs40003) -> S
                     drop_info,
                     player_exp,
                     ship_exp_list,
+                    commander_exp,
                     mvp,
                     ..Default::default()
                 })
@@ -468,4 +545,83 @@ pub(super) fn finish(ctx: &Ctx<'_>, commander: Commander, request: Cs40003) -> S
         result: 1,
         ..Default::default()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selected_fleet_prefers_saved_activity_formation() {
+        let snapshot = Activityinfo {
+            id: 2059003,
+            group_list: vec![crate::proto::Groupinfo {
+                id: 1,
+                ship_list: vec![11, 12],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let saved = Activityinfo {
+            id: 2059003,
+            group_list: vec![crate::proto::Groupinfo {
+                id: 3,
+                ship_list: vec![21, 22],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let doc = PlayerDocument {
+            activity_permanent: Some(crate::activity::permanent::PermanentState {
+                fleets: BTreeMap::from([(saved.id, saved.encode_to_vec())]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+
+        assert_eq!(activity_fleet_id(&doc, &snapshot, &[21, 22]), Some(3));
+        assert_eq!(activity_fleet_id(&doc, &snapshot, &[11, 12]), None);
+    }
+
+    #[test]
+    fn commander_experience_updates_only_selected_owned_commanders() {
+        let mut state = MeowfficerState {
+            commanders: BTreeMap::from([
+                (
+                    9,
+                    crate::player::document::Meowfficer {
+                        template_id: 1001,
+                        level: 1,
+                        exp: 98,
+                        ..Default::default()
+                    },
+                ),
+                (
+                    10,
+                    crate::player::document::Meowfficer {
+                        template_id: 1002,
+                        level: 1,
+                        exp: 0,
+                        ..Default::default()
+                    },
+                ),
+            ]),
+            ..Default::default()
+        };
+
+        let awarded = add_commander_exp(&mut state, &[9, 9, 404], 5, |template| {
+            (template == 1001).then_some(3)
+        });
+
+        assert_eq!(
+            awarded,
+            vec![CommanderExp {
+                commander_id: 9,
+                exp: 5
+            }]
+        );
+        assert_eq!(state.commanders[&9].level, 2);
+        assert_eq!(state.commanders[&9].exp, 3);
+        assert_eq!(state.commanders[&10].exp, 0);
+    }
 }

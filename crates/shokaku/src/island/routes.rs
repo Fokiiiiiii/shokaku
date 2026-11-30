@@ -123,13 +123,9 @@ pub(crate) fn register(router: Router) -> Router {
         .authed::<crate::island::trade::Price, _>(crate::island::trade::price)
         .authed::<crate::island::trade::Invite, _>(crate::island::trade::invite)
         .authed::<crate::island::trade::Access, _>(crate::island::trade::access)
-        .authed_many::<crate::island::snapshot::IslandSnapshot, _>(|ctx, commander, request| {
-            Some(
-                crate::island::snapshot::route(ctx, commander, request)
-                    .into_iter()
-                    .collect(),
-            )
-        })
+        .authed_with_pushes::<crate::island::snapshot::IslandSnapshot, _>(
+            crate::island::snapshot::route_with_pushes,
+        )
         .authed::<crate::island::ticket_expiry::RemoveExpiredTickets, _>(
             crate::island::ticket_expiry::route,
         )

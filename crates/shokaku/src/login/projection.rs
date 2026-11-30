@@ -270,6 +270,7 @@ pub fn project_with_data(
                     .project_activities(&mut activities);
             }
             crate::activity::operations::add_meta_activity(&mut activities, data);
+            crate::activity::love_letter::project(&mut activities, data, now, &doc.region);
             crate::fleet::technology_research::project_catchup_activity(
                 &mut activities,
                 data,
@@ -834,6 +835,11 @@ pub fn project_with_data(
             )?;
         }
         if original.packet_id == 11003 {
+            if let Some(id) = doc.educate_character {
+                let mut wire = WireMessage::parse(&payload)?;
+                wire.set_varint(46, u64::from(id));
+                payload = wire.encode();
+            }
             if let Some(count) = doc.commission_completion_count {
                 let mut wire = WireMessage::parse(&payload)?;
                 wire.set_varint(16, u64::from(count));
@@ -1087,7 +1093,8 @@ pub fn project_with_data(
         {
             payload = inventory::project_items(&payload, inv)?;
             if let Some(mailbox) = &doc.mailbox
-                && !mailbox.used_letter_groups.is_empty()
+                && (!mailbox.used_letter_groups.is_empty()
+                    || !mailbox.received_letter_groups.is_empty())
             {
                 payload = crate::mail::love_letter_repair::project_bag(&payload, mailbox)?;
             }

@@ -107,6 +107,13 @@ pub fn route(
     request: Cs21200,
 ) -> Option<Sc21201> {
     if request.island_id != commander.0 {
+        if let Some(mut overview) = ctx
+            .player_state
+            .and_then(|state| state.peer_island(request.island_id))
+        {
+            overview.island.private_data = None;
+            return Some(overview);
+        }
         let (peer, public) = ctx
             .player_state
             .and_then(|state| {
@@ -238,4 +245,33 @@ pub fn route(
             }
             Err(crate::player::store::StoreError::Rejected(())) => None,
         })
+}
+
+pub fn route_with_pushes(
+    ctx: &crate::network::router::Ctx<'_>,
+    commander: crate::network::router::Commander,
+    request: Cs21200,
+) -> Option<crate::network::router::Reply<Sc21201>> {
+    let is_self = request.island_id == commander.0;
+    let snapshot = route(ctx, commander, request)?;
+    let mut reply = crate::network::router::Reply::from(snapshot);
+    if is_self {
+        let state = ctx.player_state?;
+        for inviter_id in state.take_island_invites(commander.0).unwrap_or_default() {
+            let public = state
+                .peer_island(inviter_id)
+                .map(|island| island.island.public_data);
+            let notification = crate::proto::Sc21314 {
+                island_id: inviter_id,
+                gift_count: public.as_ref().map_or(0, |data| data.tree_gift_count),
+                gift_visitor: public
+                    .as_ref()
+                    .map_or_else(Vec::new, |data| data.tree_gift_visitor.clone()),
+                gift_timestamp: public.as_ref().map_or(0, |data| data.tree_gift_timestamp),
+                cmd: 2,
+            };
+            reply = reply.with_push(21314, &notification);
+        }
+    }
+    Some(reply)
 }

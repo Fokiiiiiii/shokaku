@@ -38,7 +38,7 @@ pub(super) fn parse_drop(row: &Value) -> Option<Dropinfo> {
     })
 }
 
-pub(super) fn grant(
+pub(crate) fn grant(
     ctx: &Ctx<'_>,
     doc: &mut PlayerDocument,
     inventory: Option<&Inventory>,
@@ -62,6 +62,10 @@ pub(super) fn grant(
                 crate::ship::dockyard::adjust_equipment(doc, id, i64::from(count)).ok_or(())?;
             }
             4 => ships.extend(grant_reward_ships(ctx, doc, id, count)?),
+            9 => {
+                ctx.gamedata.ok_or(())?.equip_skin_template(id).ok_or(())?;
+                crate::ship::dockyard::adjust_equip_skin(doc, id, i64::from(count)).ok_or(())?;
+            }
             8 => {
                 let data = ctx.gamedata.ok_or(())?;
                 let row = data
@@ -177,7 +181,7 @@ impl PermanentState {
         }
     }
 
-    fn operation_info(&self, id: u32) -> Option<Activityinfo> {
+    pub(crate) fn operation_info(&self, id: u32) -> Option<Activityinfo> {
         Activityinfo::decode(self.operation_activities.get(&id)?.as_slice()).ok()
     }
 
@@ -251,6 +255,9 @@ pub(super) fn route(ctx: &Ctx<'_>, commander: Commander, req: Cs11202) -> Option
                     .unwrap_or(false)
             });
         return Some(if enter { Sc11203::default() } else { failed }.into());
+    }
+    if kind == 134 {
+        return super::love_letter::accept(ctx, commander, req, template);
     }
     if !matches!(
         kind,

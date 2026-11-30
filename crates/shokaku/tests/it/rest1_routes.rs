@@ -201,6 +201,277 @@ fn cooperative_boss_settles_experience_rewards_and_costs_once() {
 }
 
 #[test]
+fn cooperative_boss_persists_selected_commander_experience() {
+    use shokaku::inventory::ledger::{Drop, DropKind, Inventory};
+
+    let (Some(snapshot_path), Some(data_path)) = (
+        std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE"),
+        std::env::var_os("SHOKAKU_TEST_GAMEDATA"),
+    ) else {
+        return;
+    };
+    let snapshot_path = std::path::PathBuf::from(snapshot_path);
+    let snapshot = Snapshot::load(&snapshot_path, Region::Jp, 190001).unwrap();
+    let profile = snapshot.authenticated_profile(190001).unwrap();
+    let (server, path, _, _) = common::start(&snapshot_path, &snapshot);
+    drop(server);
+    let data = GameData::load(data_path).unwrap();
+    let state = PlayerState::load(&path, Region::Jp, profile, snapshot.owned_ship_ids()).unwrap();
+    let ctx = Ctx {
+        player_state: Some(&state),
+        grant: None,
+        snapshot: Some(&snapshot),
+        gamedata: Some(&data),
+        clock: &FixedClock(1_777_000_000),
+    };
+    let router = routes::router();
+    let inventory = Inventory::from_login(
+        snapshot.payload(11003).unwrap(),
+        snapshot.payload(15001).unwrap(),
+    )
+    .unwrap();
+    let commander_id = 1;
+    let commander_template_id = data.commander_templates().next().unwrap().id;
+    let ship = *snapshot.owned_ship_ids().iter().next().unwrap();
+    let stage = 2059003;
+    assert!(
+        state
+            .write(Some(190001), |doc| {
+                doc.meowfficer = Some(shokaku::player::document::MeowfficerState {
+                    commanders: std::collections::BTreeMap::from([(
+                        commander_id,
+                        shokaku::player::document::Meowfficer {
+                            template_id: commander_template_id,
+                            level: 1,
+                            exp: 0,
+                            ..Default::default()
+                        },
+                    )]),
+                    ..Default::default()
+                });
+                doc.inventory = Some(
+                    inventory
+                        .grant(
+                            &doc.inventory.clone().unwrap_or_default(),
+                            &[
+                                Drop {
+                                    kind: DropKind::Resource,
+                                    id: 2,
+                                    count: 1_000,
+                                },
+                                Drop {
+                                    kind: DropKind::Resource,
+                                    id: 2027,
+                                    count: 2,
+                                },
+                            ],
+                        )
+                        .unwrap(),
+                );
+                Ok::<_, ()>(())
+            })
+            .unwrap()
+            .is_ok()
+    );
+
+    let begin: Sc40002 = request(
+        &router,
+        &ctx,
+        40001,
+        Cs40001 {
+            system: 9,
+            data: stage,
+            ship_id_list: vec![ship],
+            ..Default::default()
+        },
+    );
+    assert_eq!(begin.result, 0);
+    let finish: Sc40004 = request(
+        &router,
+        &ctx,
+        40003,
+        Cs40003 {
+            system: 9,
+            data: stage,
+            key: begin.key.unwrap(),
+            score: Some(4),
+            commander_id_list: vec![commander_id],
+            statistics: vec![Statisticsinfo {
+                ship_id: ship,
+                damage_cause: 1_000,
+                ..Default::default()
+            }],
+            enemy_info: vec![Enemyinfo {
+                enemy_id: 1,
+                damage_taken: 40_000,
+                total_hp: 100_000,
+            }],
+            ..Default::default()
+        },
+    );
+    assert_eq!(finish.result, 0);
+    assert_eq!(
+        finish.commander_exp,
+        vec![CommanderExp {
+            commander_id,
+            exp: 2,
+        }]
+    );
+    let persisted = state
+        .read(Some(190001), |doc| {
+            let commander = doc.meowfficer.as_ref()?.commanders.get(&commander_id)?;
+            Some((commander.level, commander.exp))
+        })
+        .unwrap()
+        .unwrap();
+    assert_ne!(persisted, (1, 0));
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn cooperative_boss_rejects_snapshot_fleet_after_saved_formation_changes() {
+    use shokaku::inventory::ledger::{Drop, DropKind, Inventory};
+
+    let (Some(snapshot_path), Some(data_path)) = (
+        std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE"),
+        std::env::var_os("SHOKAKU_TEST_GAMEDATA"),
+    ) else {
+        return;
+    };
+    let original_path = std::path::PathBuf::from(snapshot_path);
+    let original = Snapshot::load(&original_path, Region::Jp, 190001).unwrap();
+    let profile = original.authenticated_profile(190001).unwrap();
+    let data = GameData::load(data_path).unwrap();
+    let activity_id = data
+        .world_configs("activity_template")
+        .find_map(|(id, row)| {
+            (row["type"].as_u64() == Some(52) && row["config_id"].as_u64() == Some(15))
+                .then_some(id)
+        })
+        .unwrap();
+    let ship = *original.owned_ship_ids().iter().next().unwrap();
+    let stage = 2059003;
+    let mut encoded_snapshot = Vec::new();
+    for frame in original.frames() {
+        let payload = if frame.packet_id == 11200 {
+            let mut info = Sc11200::decode(frame.payload.as_slice()).unwrap();
+            info.activity_list
+                .retain(|activity| activity.id != activity_id);
+            info.activity_list.push(Activityinfo {
+                id: activity_id,
+                data1_list: vec![stage],
+                group_list: vec![Groupinfo {
+                    id: 1,
+                    ship_list: vec![ship],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+            info.encode_to_vec()
+        } else {
+            frame.payload.clone()
+        };
+        encoded_snapshot.extend(
+            shokaku::protocol::encode_frame(frame.packet_id, frame.packet_index, &payload).unwrap(),
+        );
+    }
+    let temp_path = std::env::temp_dir().join(format!(
+        "shokaku-cooperative-fleet-{}-{}.frames",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::write(&temp_path, encoded_snapshot).unwrap();
+    let snapshot = Snapshot::load(&temp_path, Region::Jp, 190001).unwrap();
+    let (server, path, _, _) = common::start(&temp_path, &snapshot);
+    drop(server);
+    let state = PlayerState::load(&path, Region::Jp, profile, snapshot.owned_ship_ids()).unwrap();
+    let ctx = Ctx {
+        player_state: Some(&state),
+        grant: None,
+        snapshot: Some(&snapshot),
+        gamedata: Some(&data),
+        clock: &FixedClock(1_777_000_000),
+    };
+    let router = routes::router();
+    let inventory = Inventory::from_login(
+        snapshot.payload(11003).unwrap(),
+        snapshot.payload(15001).unwrap(),
+    )
+    .unwrap();
+    let saved = Activityinfo {
+        id: activity_id,
+        group_list: vec![Groupinfo {
+            id: 3,
+            ship_list: vec![u32::MAX],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    assert!(
+        state
+            .write(Some(190001), |doc| {
+                doc.activity_permanent = Some(shokaku::activity::permanent::PermanentState {
+                    fleets: std::collections::BTreeMap::from([(
+                        activity_id,
+                        saved.encode_to_vec(),
+                    )]),
+                    ..Default::default()
+                });
+                doc.inventory = Some(
+                    inventory
+                        .grant(
+                            &doc.inventory.clone().unwrap_or_default(),
+                            &[
+                                Drop {
+                                    kind: DropKind::Resource,
+                                    id: 2,
+                                    count: 1_000,
+                                },
+                                Drop {
+                                    kind: DropKind::Resource,
+                                    id: 2027,
+                                    count: 2,
+                                },
+                            ],
+                        )
+                        .unwrap(),
+                );
+                Ok::<_, ()>(())
+            })
+            .unwrap()
+            .is_ok()
+    );
+    let before = state
+        .read(Some(190001), |doc| {
+            inventory.effective(&doc.inventory.clone().unwrap_or_default())
+        })
+        .unwrap();
+    let begin: Sc40002 = request(
+        &router,
+        &ctx,
+        40001,
+        Cs40001 {
+            system: 9,
+            data: stage,
+            ship_id_list: vec![ship],
+            ..Default::default()
+        },
+    );
+    assert_eq!(begin.result, 1);
+    let after = state
+        .read(Some(190001), |doc| {
+            inventory.effective(&doc.inventory.clone().unwrap_or_default())
+        })
+        .unwrap();
+    assert_eq!(before, after);
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_file(temp_path).unwrap();
+}
+
+#[test]
 fn fleet_power_matches_the_player_row_and_self_rank() {
     let (Some(snapshot_path), Some(data_path)) = (
         std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE"),

@@ -120,3 +120,44 @@ fn island_tasks_routes_persist_and_reject_repeated_submission() {
     std::fs::remove_file(state_path).unwrap();
     std::fs::remove_dir_all(data).unwrap();
 }
+
+#[test]
+fn island_weekly_task_refresh_uses_pair_count_from_setting() {
+    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
+        return;
+    };
+    let path = std::path::PathBuf::from(path);
+    let base = Snapshot::load(&path, Region::Jp, 190001).unwrap();
+    let (server, state_path, _, auth) = common::start(&path, &base);
+    drop(auth);
+    drop(server);
+
+    let data = common::gamedata_dir();
+    std::fs::write(
+        data.join("island_task.json"),
+        r#"{"10":{"target_id":[],"reward_exp":0,"trigger_type":2,"unlock_condition":[],"type":4,"reward_show":[]},"11":{"target_id":[],"reward_exp":0,"trigger_type":2,"unlock_condition":[],"type":4,"reward_show":[]},"12":{"target_id":[],"reward_exp":0,"trigger_type":2,"unlock_condition":[],"type":4,"reward_show":[]}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        data.join("island_set.json"),
+        r#"{"task_weekly":{"key_value_int":0,"key_value_varchar":[[1,10],[2,11],[3,12]]}}"#,
+    )
+    .unwrap();
+    let (server, _, mut auth) = common::launch(&path, &state_path, Some(&data));
+    common::login(&mut auth);
+    common::send(&mut auth, 21030, 1, &Cs21030 { r#type: 0 }.encode_to_vec());
+    let response =
+        Sc21031::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice()).unwrap();
+    let mut offers = response
+        .task_list_random
+        .iter()
+        .map(|offer| offer.task_id)
+        .collect::<Vec<_>>();
+    offers.sort_unstable();
+    assert_eq!(offers, vec![10, 11, 12]);
+
+    drop(auth);
+    drop(server);
+    std::fs::remove_dir_all(data).unwrap();
+    std::fs::remove_file(state_path).unwrap();
+}

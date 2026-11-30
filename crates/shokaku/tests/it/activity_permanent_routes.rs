@@ -1,6 +1,8 @@
 use prost::Message;
 use shokaku::{
-    activity::{coloring_packets, event_packet_data, feast_data, permanent, queries, vote_packets},
+    activity::{
+        coloring_packets, event_packet_data, feast_data, packets, permanent, queries, vote_packets,
+    },
     inventory::ledger::{DropKind, Inventory},
     login::{Region, projection, snapshot::Snapshot},
     network::router::{Commander, Ctx, FixedClock},
@@ -118,6 +120,172 @@ fn enroll(state: &PlayerState, info: Activityinfo) {
         })
         .unwrap();
     assert!(result.is_ok());
+}
+
+#[test]
+fn summary_projects_persisted_guild_world_furniture_and_collection_data() {
+    let Some(fixture) = Fixture::new(1_795_900_000) else {
+        return;
+    };
+    let state = fixture.load();
+    let activity_id = fixture
+        .data
+        .world_configs("activity_template")
+        .find(|(_, template)| template.get("type").and_then(serde_json::Value::as_u64) == Some(38))
+        .map(|(id, _)| id)
+        .expect("JP game data should contain a summary activity");
+    let mut stored_dorm = Sc19001::decode(fixture.snapshot.payload(19001).unwrap()).unwrap();
+    stored_dorm.furniture_id_list = vec![Furnitureinfo {
+        id: 1,
+        count: 9_000,
+        get_time: Some(123),
+    }];
+    let base = Sc11003::decode(fixture.snapshot.payload(11003).unwrap()).unwrap();
+    let profile_secretary = base.character.first().map(|secretary| secretary.key);
+    let secretary_ship_id = fixture
+        .snapshot
+        .owned_ship_ids()
+        .iter()
+        .copied()
+        .find(|id| Some(*id) != profile_secretary)
+        .or_else(|| fixture.snapshot.owned_ship_ids().iter().next().copied())
+        .expect("fixture should contain an owned ship");
+    let chapters = Sc13001::decode(fixture.snapshot.payload(13001).unwrap()).unwrap();
+    let latest_snapshot_clear = chapters
+        .chapter_list
+        .iter()
+        .filter(|chapter| chapter.pass_count > 0)
+        .map(|chapter| chapter.id)
+        .max()
+        .unwrap_or_default();
+    let saved_chapter_id = fixture
+        .data
+        .world_configs("chapter_template")
+        .map(|(id, _)| id)
+        .filter(|id| *id > latest_snapshot_clear)
+        .max()
+        .or_else(|| {
+            fixture
+                .data
+                .world_configs("chapter_template")
+                .map(|(id, _)| id)
+                .max()
+        })
+        .expect("JP game data should contain campaign chapters");
+    let ship_statistics = Sc17001::decode(fixture.snapshot.payload(17001).unwrap()).unwrap();
+    let mut collected_groups: std::collections::BTreeSet<u32> = ship_statistics
+        .ship_info_list
+        .iter()
+        .map(|ship| ship.id)
+        .collect();
+    let expected_collect_num = collected_groups.len() as u32 + 1;
+    let roster_groups = state
+        .read(Some(ACCOUNT.0), |doc| {
+            let roster = shokaku::login::roster::Roster::new(&fixture.snapshot, None, doc);
+            roster
+                .owned_ids()
+                .iter()
+                .filter_map(|id| {
+                    let template_id = roster.ship(*id)?.template_id;
+                    fixture
+                        .data
+                        .ship_template(template_id)
+                        .map(|template| template.group_type)
+                })
+                .collect::<std::collections::BTreeSet<_>>()
+        })
+        .unwrap();
+    collected_groups.extend(roster_groups);
+    let history_only_group = fixture
+        .data
+        .ship_templates()
+        .map(|template| template.group_type)
+        .find(|group| !collected_groups.contains(group))
+        .expect("JP data should contain a group absent from the current roster");
+    let changed = state
+        .write(Some(ACCOUNT.0), |doc| {
+            doc.guild = Some(shokaku::player::document::GuildState {
+                id: 42,
+                faction: 1,
+                policy: 1,
+                name: "Summary Guild".to_owned(),
+                manifesto: "manifesto".to_owned(),
+                announce: String::new(),
+                change_faction_cd: 0,
+                created_at: 1,
+                commander_name: "Commander".to_owned(),
+                commander_level: 1,
+                commander_adv: String::new(),
+                chat: Vec::new(),
+            });
+            doc.guild_membership = shokaku::player::document::Membership::Joined;
+            let mut world = shokaku::world::state::WorldProgress::default();
+            world.tasks = vec![shokaku::world::tasks::WorldTask {
+                id: 70123,
+                submit_time: 1,
+                ..Default::default()
+            }];
+            doc.world = Some(world);
+            doc.backyard = Some(shokaku::backyard::ops::BackyardState {
+                snapshot: stored_dorm.encode_to_vec(),
+                ship_intimacy: Default::default(),
+            });
+            doc.chapter_progress.insert(
+                saved_chapter_id,
+                Chapterinfo {
+                    id: saved_chapter_id,
+                    pass_count: 1,
+                    ..Default::default()
+                }
+                .encode_to_vec(),
+            );
+            doc.main_tutorial
+                .get_or_insert_with(Default::default)
+                .secretaries = vec![shokaku::player::profile_routes::Secretary {
+                ship_id: secretary_ship_id,
+                phantom_id: 0,
+            }];
+            let mut ship_collection = shokaku::ship::collection::ShipCollectionState::default();
+            ship_collection.awards.insert(history_only_group, 1);
+            doc.ship_collection = Some(ship_collection);
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+    assert!(changed.is_ok());
+    enroll(
+        &state,
+        Activityinfo {
+            id: activity_id,
+            stop_time: fixture.clock.0.saturating_add(3600),
+            ..Default::default()
+        },
+    );
+    let ctx = fixture.context(&state);
+    let response = packets::summary(
+        &ctx,
+        ACCOUNT,
+        Cs26021 {
+            act_id: activity_id,
+        },
+    )
+    .unwrap();
+
+    let selected_template_id = state
+        .read(Some(ACCOUNT.0), |doc| {
+            shokaku::login::roster::Roster::new(&fixture.snapshot, None, doc)
+                .ship(secretary_ship_id)
+                .map(|ship| ship.template_id)
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.guild_name, "Summary Guild");
+    assert_eq!(response.world_max_task, 70123);
+    assert_eq!(response.medal_number, base.medal_id.len() as u32);
+    assert_eq!(response.character_id, selected_template_id);
+    assert!(response.furniture_number >= 9_000);
+    assert!(response.furniture_worth >= 27_000);
+    assert_eq!(response.chapter_id, saved_chapter_id);
+    assert!(response.collect_num >= expected_collect_num);
 }
 
 #[test]
