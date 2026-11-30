@@ -205,6 +205,8 @@ pub struct PlayerDocument {
     #[serde(default)]
     pub island_feedback_day: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub island_login_day: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub island_task_refresh: Option<crate::island::packets::TaskRefreshState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub island_themes: Option<crate::island::social_extra::Themes>,
@@ -705,6 +707,7 @@ impl Default for PlayerDocument {
             island_restaurant_day: 0,
             island_order_week: 0,
             island_feedback_day: 0,
+            island_login_day: None,
             island_task_refresh: None,
             island_themes: None,
             island_card_picture: None,
