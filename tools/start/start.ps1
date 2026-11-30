@@ -214,11 +214,11 @@ try {
         $null = New-Item -ItemType Directory -Path $dir -Force
     }
     $env:CARGO_TARGET_DIR = Join-Path $work 'target'
-    $serverExe = Join-Path $env:CARGO_TARGET_DIR 'debug/shokaku.exe'
+    $serverExe = Join-Path $env:CARGO_TARGET_DIR 'release/shokaku.exe'
     if (-not $NoBuild) {
         Push-Location -LiteralPath $root
         try {
-            & $cargo build -p shokaku --bin shokaku
+            & $cargo build --release -p shokaku --bin shokaku
             if ($LASTEXITCODE -ne 0) { throw "ビルドに失敗しました (終了コード $LASTEXITCODE)。" }
         } finally {
             Pop-Location

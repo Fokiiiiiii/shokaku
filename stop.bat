@@ -7,4 +7,6 @@ if errorlevel 1 (
     exit /b 1
 )
 pwsh.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\start\start.ps1" -Stop %*
-exit /b %errorlevel%
+set "CODE=%errorlevel%"
+if not "%CODE%"=="0" pause
+exit /b %CODE%
