@@ -21,9 +21,9 @@ impl Packet for HarvestResource {
 }
 
 pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs11013) -> Option<Reply<Sc11014>> {
-    let (resource_id, field_id) = match request.r#type {
-        1 => (1, 7),
-        2 => (2, 5),
+    let (resource_id, field_id, technology_group) = match request.r#type {
+        1 => (1, 7, 2),
+        2 => (2, 5, 3),
         _ => {
             return Some(
                 Sc11014 {
@@ -81,7 +81,7 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs11013) -> Option<Re
             .into(),
         );
     };
-    let Some(limit) = gamedata.resource_limit(player.level, resource_id) else {
+    let Some(base_limit) = gamedata.resource_limit(player.level, resource_id) else {
         return Some(
             Sc11014 {
                 result: SYSTEM_ERROR,
@@ -90,17 +90,26 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs11013) -> Option<Re
         );
     };
     let result = state.write(Some(commander.0), |doc| {
+        let bonus = doc
+            .guild_weekly_technology
+            .as_ref()
+            .and_then(|technology| technology.technology_levels.get(&technology_group))
+            .and_then(|&id| gamedata.world_config("guild_technology_template", id))
+            .and_then(|row| row.get("num")?.as_u64())
+            .and_then(|num| u32::try_from(num).ok())
+            .unwrap_or_default();
+        let limit = u64::from(base_limit.saturating_add(bonus));
         let base = Inventory::from_login(&player_frame.payload, &items_frame.payload)
             .ok_or(DATABASE_ERROR)?;
         let ledger = doc.inventory.clone().unwrap_or_default();
         let current = base.effective(&ledger);
         let balance = current.balance(DropKind::Resource, resource_id);
-        if balance >= u64::from(limit) {
+        if balance >= limit {
             return Err(FULL_RESOURCE_BAG);
         }
         let amount = current
             .balance(DropKind::Resource, field_id)
-            .min(u64::from(limit) - balance);
+            .min(limit - balance);
         if amount == 0 {
             doc.inventory = Some(ledger);
             return Ok::<_, u32>(());

@@ -9,6 +9,101 @@ use shokaku::{
 use std::fs;
 
 #[test]
+fn harvest_resource_uses_saved_guild_technology_capacity() {
+    let Some(snapshot_path) = common::rewrite_fixture_custom(100, 0, false, |player| {
+        player.resource_list = vec![
+            Resource {
+                r#type: 1,
+                num: 100,
+            },
+            Resource {
+                r#type: 2,
+                num: 120,
+            },
+            Resource { r#type: 5, num: 60 },
+            Resource {
+                r#type: 7,
+                num: 310,
+            },
+        ];
+    }) else {
+        return;
+    };
+    let snapshot = Snapshot::load(&snapshot_path, Region::Jp, 190001).unwrap();
+    let profile = snapshot.authenticated_profile(190001).unwrap();
+    let state_path = crate::support::temp_dir().join("harvest-guild-technology.json");
+    fs::write(
+        &state_path,
+        serde_json::json!({
+            "region": "JP",
+            "account_id": 190001,
+            "commander_id": profile.commander_id,
+            "exercise": {
+                "score": 0, "rank": 0, "fight_count": 5, "fight_count_reset_time": 0,
+                "flash_target_count": 3, "vanguard_ship_id_list": [], "main_ship_id_list": [], "target_list": []
+            },
+            "guild_membership": "not_joined",
+            "guild_weekly_technology": {
+                "weekly_task_id": 0, "weekly_task_progress": 0, "weekly_task_monday_0clock": 0,
+                "active_technology_id": 0, "technology_change_day": 0, "technology_changes_today": 0,
+                "technology_levels": {"2": 2001, "3": 3001}
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let gamedata = common::gamedata_dir();
+    fs::write(
+        gamedata.join("user_level.json"),
+        r#"{"100":{"max_gold":100,"max_oil":120}}"#,
+    )
+    .unwrap();
+    fs::write(
+        gamedata.join("guild_technology_template.json"),
+        r#"{"2001":{"num":300},"3001":{"num":50}}"#,
+    )
+    .unwrap();
+    let (server, unauth, mut auth) = common::launch(&snapshot_path, &state_path, Some(&gamedata));
+    drop(unauth);
+    common::login(&mut auth);
+
+    for (kind, field, capacity) in [(1, 7, 400), (2, 5, 170)] {
+        let request = Cs11013 {
+            r#type: kind,
+            number: 0,
+        }
+        .encode_to_vec();
+        common::send(&mut auth, 11013, 1, &request);
+        let response = read_frame(&mut auth).unwrap().unwrap();
+        assert_eq!(response.packet_id, 11014);
+        assert_eq!(
+            Sc11014::decode(response.payload.as_slice()).unwrap().result,
+            0
+        );
+        let push = read_frame(&mut auth).unwrap().unwrap();
+        assert_eq!(push.packet_id, 11004);
+        let resources = Sc11004::decode(push.payload.as_slice())
+            .unwrap()
+            .resource_list;
+        let balance = |id| resources.iter().find(|row| row.r#type == id).unwrap().num;
+        assert_eq!((balance(kind), balance(field)), (capacity, 10));
+
+        common::send(&mut auth, 11013, 2, &request);
+        let response = read_frame(&mut auth).unwrap().unwrap();
+        assert_eq!(response.packet_id, 11014);
+        assert_eq!(
+            Sc11014::decode(response.payload.as_slice()).unwrap().result,
+            111
+        );
+    }
+
+    drop((auth, server));
+    fs::remove_file(state_path).unwrap();
+    fs::remove_file(snapshot_path).unwrap();
+    fs::remove_dir_all(gamedata).unwrap();
+}
+
+#[test]
 fn harvest_resource_transfers_to_level_capacity_and_persists() {
     let Some(source) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
         eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
