@@ -4,8 +4,9 @@ use prost::Message;
 use shokaku::{
     login::{Region, snapshot::Snapshot},
     proto::{
-        Cs21200, Cs23005, Cs23025, Cs23027, Cs23029, Cs23103, PbGameTypeShip, Sc21201, Sc23026,
-        Sc23028, Sc23030, Sc23104,
+        Cs21200, Cs23003, Cs23005, Cs23025, Cs23027, Cs23029, Cs23103, Cs23106, Cs23109, Cs23111,
+        PbGameTypeShip, Sc21201, Sc23004, Sc23026, Sc23028, Sc23030, Sc23101, Sc23104, Sc23105,
+        Sc23107, Sc23112,
     },
     protocol::read_frame,
 };
@@ -31,8 +32,11 @@ fn playroom_rank_load_view_dress_and_cheater_operations_routes() {
         }
         .encode_to_vec(),
     );
-    let _ = read_frame(&mut auth).unwrap().unwrap();
+    let created =
+        shokaku::proto::Sc23006::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice())
+            .unwrap();
 
+    assert!(created.room.is_some());
     common::send(
         &mut auth,
         23025,
@@ -96,13 +100,27 @@ fn playroom_rank_load_view_dress_and_cheater_operations_routes() {
         }]
     );
 
+    common::send(&mut auth, 23003, 6, &Cs23003 { arg: 1 }.encode_to_vec());
+    let room = Sc23004::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice()).unwrap();
+    assert!(
+        room.room.unwrap().player_list[0]
+            .user_view
+            .iter()
+            .any(|view| view.game_type == 101 && view.ship_id == 0)
+    );
+
+    common::send(&mut auth, 23109, 6, &Cs23109 { bot_num: 1 }.encode_to_vec());
+    assert_eq!(read_frame(&mut auth).unwrap().unwrap().packet_id, 23110);
+    let start =
+        Sc23101::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice()).unwrap();
+    assert_eq!(start.player_list.len(), 2);
     common::send(
         &mut auth,
         23103,
         6,
         &Cs23103 {
             r#type: 1,
-            arg_list: vec![4, 9],
+            arg_list: vec![4, 5],
         }
         .encode_to_vec(),
     );
@@ -111,6 +129,20 @@ fn playroom_rank_load_view_dress_and_cheater_operations_routes() {
             .unwrap()
             .result,
         0
+    );
+    for (id, cards) in [(commander, 2), (u32::MAX - 1, 1)] {
+        let frame = read_frame(&mut auth).unwrap().unwrap();
+        assert_eq!(frame.packet_id, 23105);
+        let update = Sc23105::decode(frame.payload.as_slice()).unwrap();
+        assert_eq!((update.user_id, update.return_list), (id, vec![0, cards]));
+    }
+    common::send(&mut auth, 23106, 7, &Cs23106 { r#type: 1 }.encode_to_vec());
+    let reconnect =
+        Sc23107::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice()).unwrap();
+    assert_eq!(reconnect.card_list, start.card_list[..3]);
+    assert_eq!(
+        reconnect.player_list[0].player_info,
+        start.player_list[0].player_info
     );
     common::send(
         &mut auth,
@@ -137,6 +169,41 @@ fn playroom_rank_load_view_dress_and_cheater_operations_routes() {
             .len(),
         1
     );
+    for (op, next_type, args) in [(2, 5, vec![0, 1]), (3, 1, vec![2, 0])] {
+        common::send(
+            &mut auth,
+            23103,
+            8,
+            &Cs23103 {
+                r#type: op,
+                arg_list: vec![],
+            }
+            .encode_to_vec(),
+        );
+        let response = read_frame(&mut auth).unwrap().unwrap();
+        assert_eq!(
+            Sc23104::decode(response.payload.as_slice()).unwrap().result,
+            0
+        );
+        let push = read_frame(&mut auth).unwrap().unwrap();
+        assert_eq!(push.packet_id, 23105);
+        let update = Sc23105::decode(push.payload.as_slice()).unwrap();
+        assert_eq!(
+            (update.r#type, update.next_type, update.return_list),
+            (op, next_type, args)
+        );
+    }
+    let round = read_frame(&mut auth).unwrap().unwrap();
+    assert_eq!(round.packet_id, 23102);
+    let round = shokaku::proto::Sc23102::decode(round.payload.as_slice()).unwrap();
+    assert_eq!((round.turn_num, round.card_list.len()), (1, 5));
+    common::send(&mut auth, 23111, 9, &Cs23111 { r#type: 1 }.encode_to_vec());
+    let frame = read_frame(&mut auth).unwrap().unwrap();
+    assert_eq!(frame.packet_id, 23112);
+    assert_eq!(Sc23112::decode(frame.payload.as_slice()).unwrap().result, 0);
+    let document: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    assert!(document.get("cheater_tavern").is_none());
     drop(auth);
     drop(server);
 }

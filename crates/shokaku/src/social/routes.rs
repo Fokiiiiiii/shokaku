@@ -42,13 +42,15 @@ pub(crate) fn register(router: Router, gm_enabled: bool) -> Router {
         .authed::<crate::social::friend_social::RejectRequest, _>(
             crate::social::friend_social::reject_request,
         )
-        .authed::<crate::social::friend_social_extra::Delete, _>(move |ctx, commander, request| {
-            if gm_enabled && request.id == crate::gm::friend::ID {
-                Some(Sc50012 { result: 0 })
-            } else {
-                crate::social::friend_social_extra::delete(ctx, commander, request)
-            }
-        })
+        .authed_with_pushes::<crate::social::friend_social_extra::Delete, _>(
+            move |ctx, commander, request| {
+                if gm_enabled && request.id == crate::gm::friend::ID {
+                    Some(Sc50012 { result: 9 }.into())
+                } else {
+                    crate::social::friend_social_extra::delete(ctx, commander, request)
+                }
+            },
+        )
         .authed::<crate::social::friend_social_extra::Candidates, _>(
             crate::social::friend_social_extra::candidates,
         )

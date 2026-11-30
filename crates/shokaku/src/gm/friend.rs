@@ -117,7 +117,7 @@ mod tests {
     };
 
     #[test]
-    fn gm_friend_is_projected_on_login_and_answers_friend_messages() {
+    fn gm_friend_appears_on_login_answers_messages_and_cannot_be_deleted() {
         let clock = FixedClock(1_700_000_000);
         let mut snapshot = new_account::generate_created_without_data(
             new_account::NewAccount {
@@ -215,11 +215,13 @@ mod tests {
             ..help
         };
         let frames = router.dispatch_all(&ctx, &session, &delete).unwrap();
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].packet_id, 50012);
         assert_eq!(
             Sc50012::decode(frames[0].payload.as_slice())
                 .unwrap()
                 .result,
-            0
+            9
         );
     }
 }

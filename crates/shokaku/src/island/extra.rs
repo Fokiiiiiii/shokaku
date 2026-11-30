@@ -41,6 +41,29 @@ const RUNTIME_TYPES: &[u32] = &[
     1, 3, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 25, 26, 27, 28, 30, 33, 36,
 ];
 
+pub(crate) fn record_login(snapshot: &mut Sc21201, last_day: &mut Option<u32>, day: u32) {
+    if last_day.is_some_and(|last| last >= day) {
+        return;
+    }
+    let Some(private) = snapshot.island.private_data.as_mut() else {
+        return;
+    };
+    let list = &mut private.achievement_sys.achieve_list;
+    if let Some(event) = list
+        .iter_mut()
+        .find(|e| e.event_type == 13 && e.event_arg == 0)
+    {
+        event.value = event.value.saturating_add(1);
+    } else {
+        list.push(PbIslandAchievent {
+            event_type: 13,
+            event_arg: 0,
+            value: 1,
+        });
+    }
+    *last_day = Some(day);
+}
+
 pub fn update(ctx: &Ctx<'_>, commander: Commander, req: Option<Cs21052>) {
     let Some(req) = req else { return };
     let _ = crate::island::tasks::transaction(ctx, commander, |s, c, _, _| {
@@ -215,6 +238,29 @@ pub fn fishing(ctx: &Ctx<'_>, commander: Commander, req: Cs21060) -> Option<Sc21
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn island_login_counts_only_the_days_visited() {
+        let mut snapshot = super::super::snapshot::initial(1, None);
+        let mut last_day = None;
+        for day in [100, 100, 500, 500, 400, 600] {
+            record_login(&mut snapshot, &mut last_day, day);
+        }
+        assert_eq!(last_day, Some(600));
+        assert_eq!(
+            snapshot
+                .island
+                .private_data
+                .unwrap()
+                .achievement_sys
+                .achieve_list,
+            [PbIslandAchievent {
+                event_type: 13,
+                event_arg: 0,
+                value: 3
+            }]
+        );
+    }
 
     #[test]
     fn island_fishing_selects_configured_fish() {

@@ -36,13 +36,16 @@ pub(crate) fn register(router: Router) -> Router {
         .authed_with_pushes::<crate::minigame::playroom_extended::CheaterSolo, _>(
             crate::minigame::playroom_extended::cheater_solo,
         )
-        .authed::<crate::minigame::playroom_extended::CheaterOperate, _>(
+        .authed::<crate::minigame::playroom_extended::CheaterEndSolo, _>(
+            crate::minigame::playroom_extended::cheater_end_solo,
+        )
+        .authed_with_pushes::<crate::minigame::playroom_extended::CheaterOperate, _>(
             crate::minigame::playroom_extended::cheater_operate,
         )
         .authed::<crate::minigame::playroom_extended::CheaterReconnect, _>(
             crate::minigame::playroom_extended::cheater_reconnect,
         )
-        .authed::<crate::minigame::playroom_extended::CheaterCancelDelegate, _>(
+        .authed_with_pushes::<crate::minigame::playroom_extended::CheaterCancelDelegate, _>(
             crate::minigame::playroom_extended::cheater_cancel_delegate,
         )
         .authed_with_pushes::<crate::minigame::auctiongame_packets::SelectEvent, _>(

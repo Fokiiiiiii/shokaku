@@ -38,7 +38,7 @@ pub fn themes(ctx: &Ctx<'_>, commander: Commander, req: Cs21321) -> Option<Sc213
 
 pub fn chat(ctx: &Ctx<'_>, commander: Commander, req: Cs21323) -> Option<Reply<Sc21324>> {
     let valid = ctx.player_state?.read(Some(commander.0), |doc| {
-        req.island_id == doc.commander_id
+        super::presence::matches_island(doc, req.island_id)
             && !req.content.is_empty()
             && req.content.chars().count() <= MAX_CHAT_CHARS
     })?;
@@ -74,8 +74,14 @@ pub fn card(ctx: &Ctx<'_>, commander: Commander, req: Cs21326) -> Option<Sc21327
             u32::from(!own && access.is_some_and(|p| p.white_list.contains(&req.user_id)));
         let black_flag =
             u32::from(!own && access.is_some_and(|p| p.black_list.contains(&req.user_id)));
-        let snapshot = if own { own_snapshot } else { None }
-            .unwrap_or_else(|| crate::island::snapshot::initial(req.user_id, ctx.gamedata));
+        let snapshot = if own {
+            own_snapshot
+        } else {
+            doc.local_peers
+                .get(&req.user_id)
+                .and_then(|peer| peer.island())
+        }
+        .unwrap_or_else(|| crate::island::snapshot::initial(req.user_id, ctx.gamedata));
         let public = snapshot.island.public_data;
         let private = snapshot.island.private_data.unwrap_or_default();
         let flag = |kind| {

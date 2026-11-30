@@ -107,21 +107,31 @@ pub fn route(
     request: Cs21200,
 ) -> Option<Sc21201> {
     if request.island_id != commander.0 {
-        let mut overview = initial(request.island_id, ctx.gamedata);
-        if let Some(public) = ctx.player_state.and_then(|state| {
-            state
-                .read(Some(commander.0), |doc| {
-                    decode_public(
-                        request.island_id,
-                        doc.island_public_snapshots.get(&request.island_id)?,
-                    )
+        let (peer, public) = ctx
+            .player_state
+            .and_then(|state| {
+                state.read(Some(commander.0), |doc| {
+                    let peer = doc
+                        .local_peers
+                        .get(&request.island_id)
+                        .and_then(|peer| peer.island());
+                    let public = doc
+                        .island_public_snapshots
+                        .get(&request.island_id)
+                        .and_then(|bytes| decode_public(request.island_id, bytes));
+                    (peer, public)
                 })
-                .flatten()
-        }) {
+            })
+            .unwrap_or_default();
+        let mut overview = peer.unwrap_or_else(|| {
+            let mut overview = initial(request.island_id, ctx.gamedata);
+            overview.player_position = PbPlayerPosRecord::default();
+            overview
+        });
+        if let Some(public) = public {
             overview.island.public_data = public;
         }
         overview.island.private_data = None;
-        overview.player_position = PbPlayerPosRecord::default();
         return Some(overview);
     }
     let state = ctx.player_state?;
@@ -193,6 +203,12 @@ pub fn route(
             }
             let feedback_day =
                 crate::island::greeting::day_end(ctx.clock.unix_seconds(), &doc.region);
+            let login_day = crate::island::config::next_boundary(
+                ctx.clock.unix_seconds(),
+                super::tasks::anchor(&doc.region),
+                crate::island::config::DAY,
+            );
+            super::extra::record_login(&mut snapshot, &mut doc.island_login_day, login_day);
             crate::island::greeting::refresh(
                 &mut snapshot,
                 &mut doc.island_feedback_day,

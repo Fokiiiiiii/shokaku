@@ -496,7 +496,12 @@ impl PlayerState {
         {
             return Err(invalid());
         }
-        if document.friend_social.as_ref().is_some_and(|s| !s.valid()) {
+        if document
+            .local_peers
+            .iter()
+            .any(|(&id, peer)| id == document.commander_id || !peer.valid(id))
+            || document.friend_social.as_ref().is_some_and(|s| !s.valid())
+        {
             return Err(invalid());
         }
         if document

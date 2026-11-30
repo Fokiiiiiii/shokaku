@@ -133,7 +133,7 @@ pub fn room_list(ctx: &Ctx<'_>, commander: Commander, _request: Cs23001) -> Opti
 
 pub fn room_info(ctx: &Ctx<'_>, commander: Commander, request: Cs23003) -> Option<Sc23004> {
     let profile = ctx.snapshot?.authenticated_profile(commander.0)?;
-    let player = player_data(ctx.snapshot?, commander.0, profile.level)?;
+    let player = player_data(ctx, commander, profile.level)?;
     let room = if request.arg == 1 {
         ctx.player_state?
             .read(Some(commander.0), |document| document.playroom)?
@@ -177,7 +177,7 @@ pub fn create_room(ctx: &Ctx<'_>, commander: Commander, request: Cs23005) -> Opt
         Some(room_data(
             commander.0,
             state,
-            player_data(ctx.snapshot?, commander.0, profile.level)?,
+            player_data(ctx, commander, profile.level)?,
         ))
     } else {
         None
@@ -209,7 +209,7 @@ pub fn join_room(ctx: &Ctx<'_>, commander: Commander, request: Cs23007) -> Optio
             Some(room_data(
                 commander.0,
                 room?,
-                player_data(ctx.snapshot?, commander.0, profile.level)?,
+                player_data(ctx, commander, profile.level)?,
             ))
         } else {
             None
@@ -304,18 +304,42 @@ fn player_name(snapshot: &crate::login::snapshot::Snapshot, commander: u32) -> O
         .or_else(|| Some(format!("{commander}")))
 }
 
-pub(super) fn player_data(
-    snapshot: &crate::login::snapshot::Snapshot,
-    commander: u32,
-    level: u32,
-) -> Option<PtgcPlayer> {
+pub(super) fn player_data(ctx: &Ctx<'_>, commander: Commander, level: u32) -> Option<PtgcPlayer> {
+    let snapshot = ctx.snapshot?;
+    let profile = Sc11003::decode(snapshot.payload(11003)?).ok()?;
+    let island = ctx
+        .player_state
+        .and_then(|state| {
+            state.read(Some(commander.0), |doc| {
+                crate::proto::Sc21201::decode(doc.island.as_ref()?.snapshot.as_slice()).ok()
+            })
+        })
+        .flatten();
+    let ships = island.as_ref().map(|s| &s.island.public_data.ship_sys);
+    let user_view = GAME_TYPES
+        .iter()
+        .map(|&game_type| {
+            let ship_id = ships
+                .and_then(|s| s.game_ship_list.iter().find(|v| v.game_type == game_type))
+                .map_or(0, |v| v.ship_id);
+            let skin_id = ships
+                .and_then(|s| s.ship_list.iter().find(|v| v.id == ship_id))
+                .map_or(0, |v| v.cur_skin_id);
+            crate::proto::PtgcGameUserView {
+                game_type,
+                ship_id,
+                skin_id,
+                ..Default::default()
+            }
+        })
+        .collect();
     Some(PtgcPlayer {
-        id: commander,
+        id: commander.0,
         level,
-        name: player_name(snapshot, commander)?,
+        name: player_name(snapshot, commander.0)?,
         guild_name: String::new(),
-        display: None,
-        user_view: Vec::new(),
+        display: profile.display,
+        user_view,
     })
 }
 

@@ -3,7 +3,7 @@ use crate::common;
 use prost::Message;
 use shokaku::{
     login::{Region, snapshot::Snapshot},
-    proto::{Cs21200, Kvdata, PbIslandPublic, Sc21201},
+    proto::{Cs21200, FriendInfo, Kvdata, PbIslandPublic, PbPlayerPosRecord, Sc21201},
     protocol::read_frame,
 };
 
@@ -74,24 +74,52 @@ fn island_snapshot_loads_saved_peer_and_resets_old_invite_flag() {
         agora_level: 2,
         ..Default::default()
     };
+    let public_only = PbIslandPublic {
+        id: peer_id + 1,
+        ..peer.clone()
+    };
+    let profile = FriendInfo {
+        id: peer_id,
+        name: "Neighbor".into(),
+        ..Default::default()
+    };
+    let mut local_island = own.clone();
+    local_island.island.public_data.id = peer_id;
+    local_island.player_position.map_id = 1005;
     let mut doc: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
     doc["island"]["snapshot"] = serde_json::json!(own.encode_to_vec());
     doc["island_invite_reset"] = serde_json::json!(1);
-    doc["island_public_snapshots"] = serde_json::json!({peer_id.to_string(): peer.encode_to_vec()});
+    doc["island_public_snapshots"] = serde_json::json!({
+        peer_id.to_string(): peer.encode_to_vec(),
+        public_only.id.to_string(): public_only.encode_to_vec()
+    });
+    doc["local_peers"] = serde_json::json!({peer_id.to_string(): {
+        "profile": profile.encode_to_vec(),
+        "island": { "snapshot": local_island.encode_to_vec() }
+    }});
     std::fs::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
     let (server, _, mut auth) = common::launch(&path, &state_path, None);
     common::login(&mut auth);
-    common::send(
-        &mut auth,
-        21200,
-        2,
-        &Cs21200 { island_id: peer_id }.encode_to_vec(),
-    );
-    let reply =
-        Sc21201::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice()).unwrap();
-    assert_eq!(reply.island.public_data, peer);
-    assert!(reply.island.private_data.is_none());
+    for (expected, position) in [
+        (peer, local_island.player_position),
+        (public_only, PbPlayerPosRecord::default()),
+    ] {
+        common::send(
+            &mut auth,
+            21200,
+            2,
+            &Cs21200 {
+                island_id: expected.id,
+            }
+            .encode_to_vec(),
+        );
+        let reply =
+            Sc21201::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice()).unwrap();
+        assert_eq!(reply.island.public_data, expected);
+        assert_eq!(reply.player_position, position);
+        assert!(reply.island.private_data.is_none());
+    }
     common::send(
         &mut auth,
         21200,

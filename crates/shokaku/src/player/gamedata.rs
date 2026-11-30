@@ -481,6 +481,7 @@ pub struct CommanderAbilityGroup {
 
 #[derive(Clone, Debug)]
 pub struct GameData {
+    pub(crate) emoji_templates: BTreeMap<u32, Value>,
     pub(crate) charge_products: BTreeMap<u32, Value>,
     pub(crate) equipment_compositions: BTreeMap<u32, Value>,
     pub(crate) equipment_templates: BTreeMap<u32, Value>,
@@ -862,6 +863,7 @@ impl GameData {
             meta_breakout,
             meta_breakout_rows,
             meta_skill_tasks,
+            emoji_templates: source.values("emoji_template")?,
             gamesets,
             user_levels: source.values("user_level")?,
             player_resources: source.values("player_resource")?,

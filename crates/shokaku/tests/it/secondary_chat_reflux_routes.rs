@@ -18,6 +18,7 @@ fn secondary_password_chat_reply_and_reflux_round_trip() {
     drop(server);
     let mut document: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    document["unlocked_emojis"] = serde_json::json!([1041, 1041]);
     document["secondary_password"] = serde_json::json!({
         "password": "123456",
         "system_list": [1],
@@ -40,6 +41,21 @@ fn secondary_password_chat_reply_and_reflux_round_trip() {
     std::fs::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
     let (server, _, mut client) = common::launch(&path, &state_path, None);
     common::login(&mut client);
+
+    common::send(
+        &mut client,
+        11601,
+        1,
+        &shokaku::proto::Cs11601 { r#type: 0 }.encode_to_vec(),
+    );
+    let frame = read_frame(&mut client).unwrap().unwrap();
+    assert_eq!(frame.packet_id, 11602);
+    assert_eq!(
+        shokaku::proto::Sc11602::decode(frame.payload.as_slice())
+            .unwrap()
+            .emoji_list,
+        [1041]
+    );
 
     let previous_timeout = client.read_timeout().unwrap();
     client.set_read_timeout(Some(LOGIN_TIMEOUT)).unwrap();

@@ -72,6 +72,14 @@ fn island_order_manage_routes_complete() {
             }],
             ..Default::default()
         });
+    private
+        .order_system
+        .ship_slot_list
+        .push(PbIslandOrderShipSlot {
+            id: 302,
+            state: 1,
+            ..Default::default()
+        });
     private.speed_tickets.push(PbSpeedupTicket {
         key: PbSpeedupKey {
             speed_id: 1,
@@ -108,6 +116,18 @@ fn island_order_manage_routes_complete() {
     common::login(&mut auth);
     common::send(
         &mut auth,
+        21429,
+        2,
+        &Cs21429 { slot_id: 302 }.encode_to_vec(),
+    );
+    let refreshed =
+        Sc21430::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice()).unwrap();
+    assert_eq!(refreshed.result, 0);
+    let refreshed = refreshed.slot.unwrap();
+    assert_eq!(refreshed.id, 302);
+    assert!(!refreshed.cost.is_empty());
+    common::send(
+        &mut auth,
         21416,
         2,
         &Cs21416 {
@@ -116,12 +136,26 @@ fn island_order_manage_routes_complete() {
         }
         .encode_to_vec(),
     );
-    assert_eq!(
-        Sc21417::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice())
-            .unwrap()
-            .result,
-        0
+    let loaded =
+        Sc21417::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice()).unwrap();
+    assert_eq!(loaded.result, 0);
+    common::send(
+        &mut auth,
+        21200,
+        2,
+        &Cs21200 { island_id: id }.encode_to_vec(),
     );
+    let persisted =
+        Sc21201::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice()).unwrap();
+    let orders = persisted.island.private_data.unwrap().order_system;
+    assert!(orders.ship_slot_list.contains(&refreshed));
+    let slot = orders
+        .ship_slot_list
+        .iter()
+        .find(|slot| slot.id == 301)
+        .unwrap();
+    assert_eq!(slot.finish_num, 1);
+    assert!(slot.auto_time > loaded.get_time - 30);
     common::send(
         &mut auth,
         21418,

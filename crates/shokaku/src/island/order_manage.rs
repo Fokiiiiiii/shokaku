@@ -119,7 +119,11 @@ fn load(
         .ship_slot_list
         .iter_mut()
         .find(|x| x.id == req.ship_slot_id && x.state == 1)?;
-    if req.item_id.is_empty() {
+    let limit = c.number("island_shiporder_limit").unwrap_or(1);
+    if req.item_id.is_empty()
+        || slot.get_time > now
+        || (slot.finish_num >= limit && slot.auto_time > now)
+    {
         return None;
     }
     let mut funds = 0;
@@ -132,7 +136,10 @@ fn load(
     if slot.cost.iter().all(|x| x.state == 1) {
         slot.state = 2;
         slot.get_time = now.saturating_add(slot.load_time);
-        slot.finish_num += 1;
+        if slot.auto_time <= now {
+            slot.finish_num = slot.finish_num.saturating_sub(1);
+        }
+        slot.finish_num = slot.finish_num.saturating_add(1).min(limit);
         private
             .order_system
             .speed_list
@@ -143,7 +150,38 @@ fn load(
     Some((slot.get_time, drops))
 }
 pub fn load_route(ctx: &Ctx<'_>, commander: Commander, req: Cs21416) -> Option<Sc21417> {
-    let result = transaction(ctx, commander, |s, c, n| load(s, c, n, &req))?;
+    let result = transaction(ctx, commander, |s, c, n| {
+        let (get_time, drops) = load(s, c, n, &req)?;
+        let slot = s
+            .island
+            .private_data
+            .as_mut()?
+            .order_system
+            .ship_slot_list
+            .iter_mut()
+            .find(|slot| slot.id == req.ship_slot_id)?;
+        if slot.state == 2 {
+            let end =
+                crate::island::trade::day_end(n, ctx.snapshot.map_or("JP", |s| s.region().code()));
+            let offsets: Vec<u32> = c
+                .ids("island_shiporder_refresh")
+                .into_iter()
+                .filter(|v| *v < 86400)
+                .collect();
+            let offsets = if offsets.is_empty() {
+                &[10800, 64800][..]
+            } else {
+                &offsets
+            };
+            slot.auto_time = offsets
+                .iter()
+                .map(|offset| end.saturating_sub(86400).saturating_add(*offset))
+                .filter(|time| *time > n)
+                .min()
+                .unwrap_or_else(|| end.saturating_add(*offsets.iter().min().unwrap_or(&10800)));
+        }
+        Some((get_time, drops))
+    })?;
     Some(match result {
         Ok((get_time, drop_list)) => Sc21417 {
             result: 0,

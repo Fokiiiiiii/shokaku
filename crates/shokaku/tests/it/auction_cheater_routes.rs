@@ -6,7 +6,7 @@ use shokaku::{
     minigame::playroom_extended,
     network::router::{Commander, Ctx, FixedClock},
     player::state::PlayerState,
-    proto::{Cs23106, Cs23113, Cs23402, Cs23405},
+    proto::{Cs23106, Cs23109, Cs23113, Cs23402, Cs23405},
 };
 
 #[test]
@@ -32,6 +32,13 @@ fn cheater_reconnect_and_delegate_cancel_return_ui_state_and_persist() {
     };
     let commander = Commander(profile.commander_id);
 
+    assert_eq!(
+        playroom_extended::cheater_solo(&ctx, commander, Cs23109 { bot_num: 1 })
+            .unwrap()
+            .response
+            .result,
+        0
+    );
     let reconnect =
         playroom_extended::cheater_reconnect(&ctx, commander, Cs23106 { r#type: 1 }).unwrap();
     assert_eq!(reconnect.result, 0);
@@ -39,7 +46,8 @@ fn cheater_reconnect_and_delegate_cancel_return_ui_state_and_persist() {
 
     let cancelled =
         playroom_extended::cheater_cancel_delegate(&ctx, commander, Cs23113 { r#type: 1 }).unwrap();
-    assert_eq!(cancelled.result, 0);
+    assert_eq!(cancelled.response.result, 0);
+    assert_eq!(cancelled.pushes[0].packet_id, 23115);
     let delegate_active = state
         .read(Some(commander.0), |document| {
             document.cheater_tavern.as_ref().unwrap().delegate_active
