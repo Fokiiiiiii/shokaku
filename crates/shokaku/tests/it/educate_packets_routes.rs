@@ -8,6 +8,7 @@ use shokaku::{
     login::{Region, snapshot::Snapshot},
     network::router::{Commander, Ctx, FixedClock},
     operations::challenge_requests,
+    player::gamedata::GameData,
     player::state::PlayerState,
     proto::{
         ChildAttr, ChildInfo, ChildProgress, ChildShopGoods, ChildTask, ChildTime, Cs27000,
@@ -33,11 +34,12 @@ fn educate_profile_shop_target_award_and_task_progress_persist() {
     )
     .unwrap();
     let clock = FixedClock(3_000_000);
+    let data = std::env::var_os("SHOKAKU_TEST_GAMEDATA").map(|path| GameData::load(path).unwrap());
     let ctx = Ctx {
         grant: None,
         player_state: Some(&state),
         snapshot: Some(&snapshot),
-        gamedata: None,
+        gamedata: data.as_ref(),
         clock: &clock,
     };
     let commander = Commander(190001);
@@ -125,8 +127,21 @@ fn educate_profile_shop_target_award_and_task_progress_persist() {
         })
         .unwrap();
     assert_eq!(child.user_name, "指揮官");
-    assert_eq!(child.money, 5);
+    assert_eq!(child.money, if data.is_some() { 65 } else { 5 });
+    if data.is_some() {
+        assert_eq!(child.mood, 60);
+        assert_eq!(
+            child.attrs.iter().find(|attr| attr.id == 101).unwrap().val,
+            20
+        );
+    }
     assert_eq!(child.had_target_stage_award, 1);
+    assert_eq!(
+        educate_packets::get_target_award(&ctx, commander, Cs27035 { r#type: 0 })
+            .unwrap()
+            .result,
+        1
+    );
     assert_eq!(child.tasks[0].progress, 1);
     std::fs::remove_file(state_path).unwrap();
 }
@@ -149,11 +164,12 @@ fn educate_extra_attr_character_shop_data_and_options_work() {
     )
     .unwrap();
     let clock = FixedClock(3_000_000);
+    let data = std::env::var_os("SHOKAKU_TEST_GAMEDATA").map(|path| GameData::load(path).unwrap());
     let ctx = Ctx {
         grant: None,
         player_state: Some(&state),
         snapshot: Some(&snapshot),
-        gamedata: None,
+        gamedata: data.as_ref(),
         clock: &clock,
     };
     let commander = Commander(190001);
@@ -177,12 +193,14 @@ fn educate_extra_attr_character_shop_data_and_options_work() {
             })
             .is_some_and(|result| result.is_ok())
     );
-    assert_eq!(
-        educate_packets::add_extra_attr(&ctx, commander, Cs27039 { attr_id: 101 })
-            .unwrap()
-            .result,
-        0
-    );
+    for (attr_id, expected) in [(101, 1), (201, 0), (202, 1)] {
+        assert_eq!(
+            educate_packets::add_extra_attr(&ctx, commander, Cs27039 { attr_id })
+                .unwrap()
+                .result,
+            expected
+        );
+    }
     assert_eq!(
         educate_packets::change_character(&ctx, commander, Cs27041 { ending_id: 9001 })
             .unwrap()
@@ -209,7 +227,11 @@ fn educate_extra_attr_character_shop_data_and_options_work() {
     assert_eq!(child.had_adjustment, 1);
     assert_eq!(
         child.attrs.iter().find(|attr| attr.id == 101).unwrap().val,
-        15
+        10
+    );
+    assert_eq!(
+        child.attrs.iter().find(|attr| attr.id == 201).unwrap().val,
+        5
     );
     std::fs::remove_file(state_path).unwrap();
 }

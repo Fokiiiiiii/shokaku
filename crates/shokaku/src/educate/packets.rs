@@ -280,9 +280,15 @@ impl Packet for BuyCollect {
     type Response = Sc27050;
 }
 
-pub fn refresh(_ctx: &Ctx<'_>, _commander: Commander, request: Cs27047) -> Option<Sc27048> {
+pub fn refresh(ctx: &Ctx<'_>, commander: Commander, request: Cs27047) -> Option<Sc27048> {
+    if request.r#type != 1 {
+        return Some(Sc27048 { result: INVALID });
+    }
+    let result = ctx.player_state?.write(Some(commander.0), |document| {
+        super::lifecycle::restart_run(document, false)
+    })?;
     Some(Sc27048 {
-        result: u32::from(request.r#type != 1),
+        result: store_result(result),
     })
 }
 
@@ -534,6 +540,14 @@ pub fn get_target_award(ctx: &Ctx<'_>, commander: Commander, request: Cs27035) -
             id: *item_id,
             number: 1,
         };
+        if let Some(item) = ctx
+            .gamedata
+            .and_then(|data| data.world_config("child_item", *item_id))
+        {
+            for effect in super::actions::configured_drops(&item["display"]).ok_or(INVALID)? {
+                super::actions::apply_drop(&mut child, &effect);
+            }
+        }
         add_item(&mut child, *item_id, 1);
         response.drops.push(drop);
         document.educate = Some(child.encode_to_vec());
@@ -575,10 +589,25 @@ pub fn add_task_progress(ctx: &Ctx<'_>, commander: Commander, request: Cs27037) 
 
 pub fn add_extra_attr(ctx: &Ctx<'_>, commander: Commander, request: Cs27039) -> Option<Sc27040> {
     let result = ctx.player_state?.write(Some(commander.0), |document| {
-        if !(101..=104).contains(&request.attr_id) {
+        let mut child = decode_child(document.educate.as_deref())?;
+        let config = ctx
+            .gamedata
+            .and_then(|data| data.world_config("child_data", child.tid));
+        let allowed = config
+            .and_then(|row| row["attr_2_list"].as_array())
+            .map_or_else(
+                || (201..=203).contains(&request.attr_id),
+                |ids| {
+                    ids.iter()
+                        .any(|id| id.as_u64() == Some(u64::from(request.attr_id)))
+                },
+            );
+        if !allowed {
             return Err(INVALID);
         }
-        let mut child = decode_child(document.educate.as_deref())?;
+        let amount = config
+            .and_then(|row| super::new_rules::field(row, "attr_2_add"))
+            .unwrap_or(EXTRA_ATTR_AMOUNT);
         if child.had_adjustment != 0 {
             return Err(INVALID);
         }
@@ -589,7 +618,7 @@ pub fn add_extra_attr(ctx: &Ctx<'_>, commander: Commander, request: Cs27039) -> 
         else {
             return Err(INVALID);
         };
-        attr.val = attr.val.saturating_add(EXTRA_ATTR_AMOUNT);
+        attr.val = attr.val.saturating_add(amount);
         child.had_adjustment = 1;
         document.educate = Some(child.encode_to_vec());
         Ok(())

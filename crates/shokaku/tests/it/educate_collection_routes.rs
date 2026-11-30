@@ -101,6 +101,49 @@ fn educate_refresh_and_collect_purchases_persist() {
         .result,
         1
     );
+    let before_restart =
+        challenge_requests::educate_request(&ctx, commander, Cs27000 { r#type: 1 })
+            .unwrap()
+            .child;
+    state
+        .write(Some(commander.0), |document| {
+            let mut child = ChildInfo::decode(document.educate.as_deref().unwrap()).unwrap();
+            child.cur_time = ChildTime {
+                month: 5,
+                week: 2,
+                day: 7,
+            };
+            child.money = 123;
+            child.attrs[0].val = 45;
+            document.educate = Some(child.encode_to_vec());
+            Ok::<_, ()>(())
+        })
+        .and_then(Result::ok)
+        .unwrap();
+    assert_eq!(
+        educate_packets::refresh(&ctx, commander, Cs27047 { r#type: 1 })
+            .unwrap()
+            .result,
+        0
+    );
+    let restarted = challenge_requests::educate_request(&ctx, commander, Cs27000 { r#type: 1 })
+        .unwrap()
+        .child;
+    assert_eq!(
+        (
+            restarted.cur_time.month,
+            restarted.cur_time.week,
+            restarted.money
+        ),
+        (2, 4, 20)
+    );
+    assert_eq!(restarted.attrs[0].val, 0);
+    assert_eq!(
+        restarted.new_game_plus_count,
+        before_restart.new_game_plus_count
+    );
+    assert_eq!(restarted.memorys, before_restart.memorys);
+    assert_eq!(restarted.polaroids, before_restart.polaroids);
     let endings = || educate_queries::get_endings(&ctx, commander, Cs27010 { r#type: 0 }).unwrap();
     assert!(endings().endings.is_empty());
     assert_eq!(endings().qualifieds, vec![1]);

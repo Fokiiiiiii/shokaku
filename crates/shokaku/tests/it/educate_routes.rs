@@ -79,6 +79,14 @@ fn educate_actions_progress_and_persist_a_playthrough() {
         })
         .unwrap();
     assert_eq!(after_plan.plans.len(), 0);
+    assert_eq!(after_plan.plan_history.len(), 1);
+    assert_eq!(
+        (
+            after_plan.plan_history[0].plan_id,
+            after_plan.plan_history[0].count
+        ),
+        (1101, 1)
+    );
     assert_eq!(
         after_plan
             .attrs
@@ -139,21 +147,45 @@ fn educate_actions_progress_and_persist_a_playthrough() {
         );
     }
 
-    for _ in 0..2 {
-        assert_eq!(
-            educate_actions::map_site(
-                &ctx,
-                commander,
-                Cs27004 {
-                    siteid: 110,
-                    optionid: 1103,
-                },
-            )
+    let inspect = || {
+        challenge_requests::educate_request(&ctx, commander, Cs27000 { r#type: 1 })
             .unwrap()
-            .result,
-            0
-        );
-    }
+            .child
+    };
+    let before_visit = inspect();
+    let assisted = educate_actions::map_site(
+        &ctx,
+        commander,
+        Cs27004 {
+            siteid: 111,
+            optionid: 1112,
+        },
+    )
+    .unwrap();
+    assert_eq!((assisted.result, assisted.branch_id), (0, 11120));
+    assert_eq!(
+        assisted.drops,
+        [shokaku::proto::ChildDrop {
+            r#type: 2,
+            id: 1,
+            number: 40
+        }]
+    );
+    let after_visit = inspect();
+    assert_eq!(after_visit.mood, before_visit.mood - 1);
+    assert_eq!(after_visit.money, before_visit.money + 40);
+    assert_eq!(after_visit.site_number, before_visit.site_number - 1);
+
+    let stroll = educate_actions::map_site(
+        &ctx,
+        commander,
+        Cs27004 {
+            siteid: 110,
+            optionid: 1103,
+        },
+    )
+    .unwrap();
+    assert_eq!(stroll.result, 0);
     let before_invalid_map = state
         .read(Some(commander.0), |document| {
             ChildInfo::decode(document.educate.as_deref().unwrap()).unwrap()
@@ -236,6 +268,13 @@ fn educate_actions_progress_and_persist_a_playthrough() {
         challenge_requests::educate_request(&reloaded_ctx, commander, Cs27000 { r#type: 1 })
             .unwrap();
     assert_eq!(resumed.result, 0);
+    assert_eq!(
+        (
+            resumed.child.plan_history[0].plan_id,
+            resumed.child.plan_history[0].count
+        ),
+        (1101, 1)
+    );
     assert_eq!(
         (
             resumed.child.is_ending,

@@ -304,7 +304,7 @@ pub fn execute_plans(ctx: &Ctx<'_>, commander: Commander, request: Cs27002) -> O
             let Some(drops) = plan_drops(row) else {
                 return Err(INVALID);
             };
-            plan_rows.push((cell.day, cell.index, drops));
+            plan_rows.push((cell.day, cell.index, plan_id, drops));
         }
         if child.money < money_cost || child.mood < mood_cost {
             return Err(INVALID);
@@ -322,7 +322,7 @@ pub fn execute_plans(ctx: &Ctx<'_>, commander: Commander, request: Cs27002) -> O
                 })
             })
             .collect();
-        for (day, index, drops) in plan_rows {
+        for (day, index, plan_id, drops) in plan_rows {
             let Some(result) = response
                 .plan_results
                 .iter_mut()
@@ -334,6 +334,17 @@ pub fn execute_plans(ctx: &Ctx<'_>, commander: Commander, request: Cs27002) -> O
                 apply_drop(&mut child, drop);
             }
             result.plan_drops = drops;
+            if let Some(entry) = child
+                .plan_history
+                .iter_mut()
+                .find(|entry| entry.plan_id == plan_id)
+            {
+                entry.count = entry.count.saturating_add(1);
+            } else {
+                child
+                    .plan_history
+                    .push(crate::proto::ChildPlanHistory { plan_id, count: 1 });
+            }
         }
         child.spec_events.extend(planned_specials);
         super::packets::refresh_shop_stock(&mut child, &next);
@@ -371,10 +382,35 @@ pub fn map_site(ctx: &Ctx<'_>, commander: Commander, request: Cs27004) -> Option
             return Err(INVALID);
         };
         let mut child = child_mut(document)?;
-        if child.is_ending != 0 || child.site_number == 0 {
+        if child.is_ending != 0 {
             return Err(INVALID);
         }
-        child.site_number -= 1;
+        let row = ctx
+            .gamedata
+            .and_then(|data| data.world_config("child_site_option", request.optionid))
+            .ok_or(INVALID)?;
+        let costs = configured_drops(&row["cost"]).ok_or(INVALID)?;
+        let drops = configured_drops(&row["result_display"]).ok_or(INVALID)?;
+        for mut cost in costs {
+            if cost.r#type != DROP_RESOURCE || cost.number < 0 {
+                return Err(INVALID);
+            }
+            let balance = match cost.id {
+                RES_MONEY => child.money,
+                RES_MOOD => child.mood,
+                RES_SITE => child.site_number,
+                RES_FAVOR => child.favor.exp,
+                _ => return Err(INVALID),
+            };
+            if balance < cost.number as u32 {
+                return Err(INVALID);
+            }
+            cost.number = -cost.number;
+            apply_drop(&mut child, &cost);
+        }
+        for drop in &drops {
+            apply_drop(&mut child, drop);
+        }
         if let Some(record) = child
             .option_records
             .iter_mut()
@@ -387,8 +423,8 @@ pub fn map_site(ctx: &Ctx<'_>, commander: Commander, request: Cs27004) -> Option
                 count: 1,
             });
         }
-        child.mood = child.mood.saturating_add(2).min(100);
         document.educate = Some(child.encode_to_vec());
+        response.drops = drops;
         response.branch_id = *branch_id;
         Ok(())
     })?;
@@ -477,7 +513,7 @@ fn child_mut(
     Ok(child)
 }
 
-fn apply_drop(child: &mut crate::proto::ChildInfo, drop: &ChildDrop) {
+pub(super) fn apply_drop(child: &mut crate::proto::ChildInfo, drop: &ChildDrop) {
     match drop.r#type {
         DROP_ATTR => {
             if let Some(attr) = child.attrs.iter_mut().find(|attr| attr.id == drop.id) {
@@ -511,9 +547,14 @@ fn apply_drop(child: &mut crate::proto::ChildInfo, drop: &ChildDrop) {
 }
 
 fn plan_drops(row: &serde_json::Value) -> Option<Vec<ChildDrop>> {
-    row.get("result_display")?
+    configured_drops(row.get("result_display")?)
+}
+
+pub(super) fn configured_drops(value: &serde_json::Value) -> Option<Vec<ChildDrop>> {
+    value
         .as_array()?
         .iter()
+        .filter(|entry| entry[1].as_i64() != Some(-1))
         .map(|entry| {
             let values = entry.as_array()?;
             Some(ChildDrop {
