@@ -166,6 +166,17 @@ pub fn battle_begin(
     if request.system == crate::world::boss::SYSTEM_WORLD_BOSS {
         return crate::world::boss::begin(ctx, commander, request);
     }
+    if request.system == crate::operations::challenge2_packets::SYSTEM_CHALLENGE {
+        return crate::operations::challenge2_packets::begin(ctx, commander, request);
+    }
+    if request.system == crate::operations::challenge_requests::SYSTEM_LIMIT_CHALLENGE {
+        return crate::operations::challenge_requests::limit_challenge_begin(
+            ctx, commander, request,
+        );
+    }
+    if crate::activity::boss_rush::is_system(request.system) {
+        return crate::activity::boss_rush::begin(ctx, commander, request);
+    }
     if request.system == crate::world::state::SYSTEM_WORLD {
         let tutorial = ctx.player_state?.write(Some(commander.0), |doc| {
             let Some(world) = doc.world.as_ref().filter(|world| world.map_id != 0) else {
@@ -508,8 +519,10 @@ pub(crate) fn battle_finish_with_tasks(
         );
     }
     if request.system == crate::operations::challenge2_packets::SYSTEM_CHALLENGE {
-        return crate::operations::challenge2_packets::finish(ctx, commander, request)
-            .map(Into::into);
+        return crate::operations::challenge2_packets::finish(ctx, commander, request);
+    }
+    if crate::activity::boss_rush::is_system(request.system) {
+        return crate::activity::boss_rush::finish(ctx, commander, request).map(Into::into);
     }
     if request.system == crate::operations::challenge_requests::SYSTEM_LIMIT_CHALLENGE {
         return crate::operations::challenge_requests::limit_challenge_finish(

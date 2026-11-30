@@ -190,6 +190,29 @@ fn new_educate_lifecycle_routes_reach_endings_for_both_characters() {
                 .unwrap();
         assert_eq!(assessment.result, 0);
         assert_ne!(assessment.first_node, 0);
+        let rank = shokaku::player::power_rank::self_rank(
+            &ctx,
+            commander,
+            shokaku::proto::Cs18203 {
+                r#type: 13,
+                act_id: Some(id),
+            },
+        )
+        .unwrap();
+        assert_eq!((rank.rank, rank.point), (1, 4000));
+        let page = shokaku::player::power_rank::page(
+            &ctx,
+            commander,
+            shokaku::proto::Cs18201 {
+                r#type: 13,
+                page: 1,
+                act_id: Some(id),
+            },
+        )
+        .unwrap();
+        assert_eq!(page.list.len(), 1);
+        assert_eq!(page.list[0].point, rank.point);
+        assert!(page.list[0].name.ends_with(&format!("|NewEducate{id}")));
 
         let endings =
             new_educate_lifecycle::get_endings(&ctx, commander, shokaku::proto::Cs29003 { id })

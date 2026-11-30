@@ -19351,6 +19351,20 @@ impl crate::packet::Required for Sc50110 {
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
+pub struct Sc50116 {
+    #[prost(message, required, tag = "1")]
+    pub player: PlayerInfo,
+    #[prost(uint32, required, tag = "2")]
+    pub r#type: u32,
+    #[prost(string, required, tag = "3")]
+    pub content: String,
+}
+
+impl crate::packet::Required for Sc50116 {
+    const REQUIRED: &'static [u32] = &[1, 2, 3];
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
 pub struct Sc50112 {
     #[prost(uint32, required, tag = "1")]
     pub result: u32,

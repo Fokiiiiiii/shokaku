@@ -63,6 +63,10 @@ const COMMANDER: Commander = Commander(190001);
 const CLOCK: FixedClock = FixedClock(1_700_000_000);
 
 fn fixture(dir: &Path, spweapon_capacity: u32) -> Snapshot {
+    fixture_with(dir, spweapon_capacity, |_, _| {})
+}
+
+fn fixture_with(dir: &Path, spweapon_capacity: u32, patch: impl Fn(u16, &mut Vec<u8>)) -> Snapshot {
     let snapshot = generate_created_without_data(
         NewAccount {
             name: "Fresh".into(),
@@ -86,11 +90,210 @@ fn fixture(dir: &Path, spweapon_capacity: u32) -> Snapshot {
             }];
             payload = bag.encode_to_vec();
         }
+        patch(frame.packet_id, &mut payload);
         frames.extend(encode_frame(frame.packet_id, frame.packet_index, &payload).unwrap());
     }
     let path = dir.join("login.frames");
     fs::write(&path, frames).unwrap();
     Snapshot::load(path, Region::Jp, COMMANDER.0).unwrap()
+}
+
+#[test]
+fn audit_s60_cryptolalia_spends_free_then_paid_gems() {
+    let dir = common::gamedata_dir();
+    fs::write(
+        dir.join("soundstory_template.json"),
+        r#"{"1":{"time":"always","cost1":[1,14,120]}}"#,
+    )
+    .unwrap();
+    let snapshot = fixture_with(&dir, 20, |id, payload| {
+        if id == 11003 {
+            let mut player = Sc11003::decode(payload.as_slice()).unwrap();
+            player.resource_list = vec![
+                Resource {
+                    r#type: 4,
+                    num: 100,
+                },
+                Resource {
+                    r#type: 14,
+                    num: 30,
+                },
+            ];
+            *payload = player.encode_to_vec();
+        }
+    });
+    let state = load_state(&dir, &snapshot);
+    let data = GameData::load(&dir).unwrap();
+    let context = ctx(&snapshot, &state, &data);
+    for expected in [0, 1] {
+        assert_eq!(
+            shokaku::ship::collection::unlock_cryptolalia(
+                &context,
+                COMMANDER,
+                Cs16205 {
+                    id: 1,
+                    cost_type: 1
+                },
+            )
+            .unwrap()
+            .ret,
+            expected
+        );
+    }
+    drop(state);
+    let state = load_state(&dir, &snapshot);
+    let payload = projected_login(&snapshot, &state, 11003);
+    let player = Sc11003::decode(payload.as_slice()).unwrap();
+    assert_eq!(
+        player
+            .resource_list
+            .iter()
+            .find(|resource| resource.r#type == 4)
+            .unwrap()
+            .num,
+        10
+    );
+    assert!(
+        !player
+            .resource_list
+            .iter()
+            .any(|resource| resource.r#type == 14 && resource.num != 0)
+    );
+    assert_eq!(player.soundstory, [1]);
+}
+
+#[test]
+fn audit_s60_collection_award_uses_current_stars_and_sends_ship_push() {
+    let dir = common::gamedata_dir();
+    for (name, json) in [
+        (
+            "storeup_data_template",
+            r#"{"2":{"char_list":[20121,10117,30105],"level":[6,12,15],"award_display":[[1,4,50],[3,5240,1],[4,401231,1]]}}"#,
+        ),
+        (
+            "ship_data_template",
+            r#"{"101171":{"group_type":10117,"star":5},"401231":{"group_type":40123,"star":5,"energy":150}}"#,
+        ),
+        (
+            "ship_data_statistics",
+            r#"{"401231":{"name":"Z23","nationality":4,"rarity":4,"type":1}}"#,
+        ),
+        ("ship_data_group", r#"{"40123":{"group_type":40123}}"#),
+        ("ship_level", r#"{"125":{"level":125}}"#),
+        ("intimacy_template", r#"{"7":{"upper_bound":20000}}"#),
+    ] {
+        fs::write(dir.join(format!("{name}.json")), json).unwrap();
+    }
+    let snapshot = fixture_with(&dir, 20, |id, payload| {
+        if id == 17001 {
+            let mut collection = Sc17001::decode(payload.as_slice()).unwrap();
+            collection.ship_info_list = [(20121, 5), (10117, 4), (30105, 5)]
+                .into_iter()
+                .map(|(id, star)| ShipStatisticsInfo {
+                    id,
+                    star,
+                    ..Default::default()
+                })
+                .collect();
+            collection.ship_award_list = vec![ShipStatisticsAward {
+                id: 2,
+                award_index: vec![1],
+            }];
+            *payload = collection.encode_to_vec();
+        }
+    });
+    let state = load_state(&dir, &snapshot);
+    state
+        .write(Some(COMMANDER.0), |doc| {
+            doc.ship_collection
+                .get_or_insert_with(Default::default)
+                .awards
+                .insert(2, 2);
+            Ok::<_, ()>(())
+        })
+        .unwrap()
+        .ok()
+        .unwrap();
+    let collection = projected_login(&snapshot, &state, 17001);
+    let awards = Sc17001::decode(collection.as_slice())
+        .unwrap()
+        .ship_award_list;
+    assert_eq!(awards[0].award_index, [1, 2]);
+    let data = GameData::load(&dir).unwrap();
+    let request = |award_index| {
+        shokaku::ship::collection::collection_award(
+            &ctx(&snapshot, &state, &data),
+            COMMANDER,
+            Cs17005 { id: 2, award_index },
+        )
+        .unwrap()
+    };
+    assert_ne!(request(1).response.result, 0);
+    let reply = request(3);
+    assert_eq!(reply.response.result, 0);
+    assert_eq!(reply.pushes.len(), 1);
+    assert_eq!(reply.pushes[0].packet_id, 12042);
+    let push = Sc12042::decode(reply.pushes[0].payload.as_slice()).unwrap();
+    assert_eq!(push.ship_list.len(), 1);
+    assert_eq!(push.ship_list[0].template_id, 401231);
+    assert_ne!(request(3).response.result, 0);
+    drop(state);
+    let state = load_state(&dir, &snapshot);
+    let ships = projected_login(&snapshot, &state, 12001);
+    assert!(
+        Sc12001::decode(ships.as_slice())
+            .unwrap()
+            .shiplist
+            .contains(&push.ship_list[0])
+    );
+    let collection = projected_login(&snapshot, &state, 17001);
+    let awards = Sc17001::decode(collection.as_slice())
+        .unwrap()
+        .ship_award_list;
+    assert_eq!(
+        awards
+            .iter()
+            .find(|entry| entry.id == 2)
+            .unwrap()
+            .award_index,
+        [1, 2, 3]
+    );
+}
+
+#[test]
+fn audit_s60_feast_enter_acknowledges_only_open_events() {
+    let dir = common::gamedata_dir();
+    fs::write(
+        dir.join("activity_template.json"),
+        r#"{
+        "4963":{"type":104,"time":"stop"},
+        "4964":{"type":104,"time":[[[2023,11,13],[0,0,0]],[[2023,11,16],[0,0,0]]]},
+        "4965":{"type":104,"time":["timer",[[2023,11,15],[8,0,0]],[[2023,11,16],[0,0,0]]]}
+    }"#,
+    )
+    .unwrap();
+    let snapshot = fixture(&dir, 20);
+    let state = load_state(&dir, &snapshot);
+    let data = GameData::load(&dir).unwrap();
+    let context = ctx(&snapshot, &state, &data);
+    for (activity_id, cmd, expected) in [(4964, 1, 0), (4963, 1, 1), (4965, 1, 1), (4964, 2, 1)] {
+        let reply = shokaku::activity::permanent::operation(
+            &context,
+            COMMANDER,
+            Cs11202 {
+                activity_id,
+                cmd,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            reply.response.result, expected,
+            "activity {activity_id}, cmd {cmd}"
+        );
+        assert!(reply.response.award_list.is_empty());
+        assert!(reply.pushes.is_empty());
+    }
 }
 
 fn load_state(dir: &Path, snapshot: &Snapshot) -> PlayerState {

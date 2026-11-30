@@ -791,6 +791,7 @@ fn world_intro_retreat_persists_events_and_training_victory_opens_port() {
             let world = doc.world.as_mut().unwrap();
             world.map_id = 2;
             world.enter_map_id = 2;
+            world.map_template = 1002001;
             world.world_items.insert(101, 2);
             Ok::<_, ()>(())
         }),

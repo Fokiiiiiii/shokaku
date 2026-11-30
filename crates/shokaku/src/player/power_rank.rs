@@ -17,6 +17,8 @@ const COLLECTION_RANK_TYPE: u32 = 2;
 const POWER_RANK_TYPE: u32 = 1;
 const BOSS_RUSH_RANK_TYPE: u32 = 10;
 const ISLAND_SEASON_RANK_TYPE: u32 = 11;
+const EDUCATE_ENDLESS_RANK_TYPE: u32 = 12;
+const EDUCATE_ATTR_RANK_TYPE: u32 = 13;
 const PAGE_SIZE: usize = 20;
 
 pub struct Page;
@@ -47,7 +49,18 @@ fn rank_row(
     state.read(Some(commander.0), |doc| {
         let roster = Roster::new(snapshot, ctx.grant, doc).with_ship_index();
         let mut arena_rank = doc.exercise.rank.max(1);
-        let point = if kind == ISLAND_SEASON_RANK_TYPE {
+        let mut character_name = None;
+        let point = if matches!(kind, EDUCATE_ENDLESS_RANK_TYPE | EDUCATE_ATTR_RANK_TYPE) {
+            let character = doc.new_educate.as_ref()?.characters.get(&act_id?)?;
+            let tb = crate::proto::Tbinfo::decode(character.tb.as_slice()).ok()?;
+            character_name = Some(tb.name.clone());
+            let point = if kind == EDUCATE_ENDLESS_RANK_TYPE {
+                crate::educate::new_lifecycle::rank_endless_wave(character, &tb, ctx.gamedata)?
+            } else {
+                character.best_attr_sum
+            };
+            (point > 0).then_some(point)?
+        } else if kind == ISLAND_SEASON_RANK_TYPE {
             let island = Sc21201::decode(doc.island.as_ref()?.snapshot.as_slice())
                 .ok()?
                 .island;
@@ -126,11 +139,15 @@ fn rank_row(
         Some(RankInfoP18 {
             user_id: commander.0,
             point,
-            name: doc
-                .commander
-                .as_ref()
-                .and_then(|commander| commander.name.clone())
-                .unwrap_or(player.name),
+            name: {
+                let name = doc
+                    .commander
+                    .as_ref()
+                    .and_then(|commander| commander.name.clone())
+                    .unwrap_or(player.name);
+                character_name
+                    .map_or_else(|| name.clone(), |character| format!("{name}|{character}"))
+            },
             lv: player.level,
             arena_rank,
             display,
@@ -223,7 +240,12 @@ fn season_points(private: &crate::proto::PbIslandPrivate, id: u32) -> Option<u32
 pub fn page(ctx: &Ctx<'_>, commander: Commander, req: Cs18201) -> Option<Sc18202> {
     if !matches!(
         req.r#type,
-        POWER_RANK_TYPE | COLLECTION_RANK_TYPE | BOSS_RUSH_RANK_TYPE | ISLAND_SEASON_RANK_TYPE
+        POWER_RANK_TYPE
+            | COLLECTION_RANK_TYPE
+            | BOSS_RUSH_RANK_TYPE
+            | ISLAND_SEASON_RANK_TYPE
+            | EDUCATE_ENDLESS_RANK_TYPE
+            | EDUCATE_ATTR_RANK_TYPE
     ) {
         return Some(Sc18202 { list: Vec::new() });
     }
@@ -242,7 +264,12 @@ pub fn page(ctx: &Ctx<'_>, commander: Commander, req: Cs18201) -> Option<Sc18202
 pub fn self_rank(ctx: &Ctx<'_>, commander: Commander, req: Cs18203) -> Option<Sc18204> {
     if !matches!(
         req.r#type,
-        POWER_RANK_TYPE | COLLECTION_RANK_TYPE | BOSS_RUSH_RANK_TYPE | ISLAND_SEASON_RANK_TYPE
+        POWER_RANK_TYPE
+            | COLLECTION_RANK_TYPE
+            | BOSS_RUSH_RANK_TYPE
+            | ISLAND_SEASON_RANK_TYPE
+            | EDUCATE_ENDLESS_RANK_TYPE
+            | EDUCATE_ATTR_RANK_TYPE
     ) {
         return Some(Sc18204 { point: 0, rank: 0 });
     }

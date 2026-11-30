@@ -19,6 +19,10 @@ pub struct Sector {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub box_claimed: bool,
     pub secured: bool,
+    #[serde(default)]
+    pub award: u32,
+    #[serde(default)]
+    pub award_claimed: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -308,9 +312,12 @@ pub(crate) fn finish(
     let ships: Vec<_> = request.statistics.iter().map(|stat| stat.ship_id).collect();
     battle(world, request.data, &ships, submarines)?;
     for stat in &request.statistics {
-        world
-            .ship_hp
-            .insert(stat.ship_id, stat.hp_rest.clamp(1, 10_000));
+        if stat.hp_rest == 0 {
+            world.broken_ships.insert(stat.ship_id);
+            world.ship_hp.insert(stat.ship_id, 1000);
+        } else {
+            world.ship_hp.insert(stat.ship_id, stat.hp_rest.min(10_000));
+        }
     }
     let mut reply = proto::Sc40004 {
         mvp: request
@@ -486,6 +493,7 @@ pub(crate) fn operation(
                 return None;
             }
             let row = data.world_config("world_chapter_random", world.map_id)?;
+            let template_id = world.template();
             let sector = world.sectors.get_mut(&world.map_id)?;
             if sector.secured
                 || !sector.enemies.is_empty()
@@ -494,17 +502,21 @@ pub(crate) fn operation(
                 return None;
             }
             sector.secured = true;
-            let template = data.world_config("world_chapter_template", world.template())?;
+            let template = data.world_config("world_chapter_template", template_id)?;
             let difficulty = template["difficulty"].as_u64().unwrap_or(0);
-            if let Some((_, reward)) = data
+            if let Some((award, reward)) = data
                 .world_configs("world_event_complete")
                 .find(|(_, row)| row["chapter_num"].as_u64() == Some(difficulty))
-                && let Some([id, count, ..]) =
-                    reward["event_reward_slgbuff"].as_array().map(Vec::as_slice)
-                && let (Some(id), Some(count)) = (id.as_u64(), count.as_u64())
             {
-                let stack = world.world_buffs.entry(id as u32).or_default();
-                *stack = stack.saturating_add(count as u32);
+                sector.award = award;
+                if let Some([id, count, ..]) =
+                    reward["event_reward_slgbuff"].as_array().map(Vec::as_slice)
+                    && let (Some(id), Some(count)) = (id.as_u64(), count.as_u64())
+                {
+                    let stack = world.world_buffs.entry(id as u32).or_default();
+                    *stack = stack.saturating_add(count as u32);
+                    sector.award_claimed = true;
+                }
             }
         }
         26 => {

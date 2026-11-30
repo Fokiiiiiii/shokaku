@@ -2,6 +2,7 @@ use crate::{
     network::router::{Commander, Ctx},
     packet::Packet,
     proto::*,
+    wire::{WireField, WireMessage, WireValue},
 };
 use prost::Message;
 use serde::{Deserialize, Serialize};
@@ -16,6 +17,8 @@ pub struct P17SocialState {
     pub reports: Vec<ShipDiscussionReport>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub trophy_claims: BTreeMap<u32, u32>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub trophy_progress: BTreeMap<u32, u32>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -41,6 +44,8 @@ impl P17SocialState {
                 .trophy_claims
                 .iter()
                 .all(|(id, timestamp)| *id > 0 && *timestamp > 0)
+            && self.trophy_progress.len() <= 10_000
+            && self.trophy_progress.keys().all(|id| *id > 0)
     }
 }
 
@@ -158,34 +163,123 @@ pub fn vote_rank(_: &Ctx<'_>, _: Commander, _: Cs17203) -> Option<Sc17204> {
 }
 
 pub fn claim_trophy(ctx: &Ctx<'_>, commander: Commander, request: Cs17301) -> Option<Sc17302> {
-    let timestamp = ctx.clock.unix_seconds();
-    let completed = ctx
-        .snapshot?
-        .payload(17001)
-        .and_then(|payload| Sc17001::decode(payload).ok())
-        .is_some_and(|collection| collection.finish_list.contains(&request.id));
-    let mut response = Sc17302 {
+    let failed = Sc17302 {
         result: 1,
         timestamp: None,
         next: Vec::new(),
     };
-    if request.id != 0 && completed {
-        let result = ctx.player_state?.write(Some(commander.0), |document| {
-            let state = document
-                .p17_social
-                .get_or_insert_with(P17SocialState::default);
-            record_trophy_claim(state, request.id, timestamp)
-        })?;
-        if result.is_ok() {
-            response.result = 0;
-            response.timestamp = Some(timestamp.max(1));
+    let result = (|| {
+        let data = ctx.gamedata?;
+        let medal = data.medal_template(request.id)?;
+        let target = medal.get("target_num")?.as_u64()?;
+        let payload = ctx.snapshot?.payload(17001)?;
+        let timestamp = ctx.clock.unix_seconds().max(1);
+        ctx.player_state?
+            .write(Some(commander.0), |document| {
+                let legacy_claims = document
+                    .social_extra_packets
+                    .as_ref()
+                    .map(|state| &state.trophy_claims);
+                let state = document
+                    .p17_social
+                    .get_or_insert_with(P17SocialState::default);
+                let payload = project(payload, state).ok_or(())?;
+                let collection = Sc17001::decode(payload.as_slice()).map_err(|_| ())?;
+                let entry = |id| collection.progress_list.iter().find(|entry| entry.id == id);
+                let claimed_at = |id| {
+                    legacy_claims
+                        .and_then(|claims| claims.get(&id).copied())
+                        .unwrap_or_else(|| entry(id).map_or(0, |info| info.timestamp))
+                };
+                let current = entry(request.id).ok_or(())?;
+                let progress = if medal["target_type"].as_u64() == Some(160) {
+                    medal_subs(medal).filter(|&id| claimed_at(id) != 0).count() as u64
+                } else {
+                    u64::from(current.progress)
+                };
+                if claimed_at(request.id) != 0 || progress < target {
+                    return Err(());
+                }
+                let mut next = Vec::new();
+                if let Some(id) = medal["next"].as_u64().and_then(|id| u32::try_from(id).ok())
+                    && let Some(next_medal) = data.medal_template(id)
+                {
+                    for next_id in std::iter::once(id).chain(medal_subs(next_medal)) {
+                        let inherited =
+                            if medal["count_inherit"].as_u64() == Some(u64::from(next_id)) {
+                                current.progress
+                            } else {
+                                0
+                            };
+                        let progress =
+                            inherited.max(entry(next_id).map_or(0, |info| info.progress));
+                        state.trophy_progress.insert(next_id, progress);
+                        next.push(AchievementInfo {
+                            id: next_id,
+                            progress,
+                            timestamp: claimed_at(next_id),
+                        });
+                    }
+                }
+                record_trophy_claim(state, request.id, timestamp).map_err(|_| ())?;
+                Ok(Sc17302 {
+                    result: 0,
+                    timestamp: Some(timestamp),
+                    next,
+                })
+            })?
+            .ok()
+    })();
+    Some(result.unwrap_or(failed))
+}
+
+fn medal_subs(medal: &serde_json::Value) -> impl Iterator<Item = u32> + '_ {
+    medal["target_id"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(move |_| medal["target_type"].as_u64() == Some(160))
+        .filter_map(|value| u32::try_from(value.as_u64()?).ok())
+}
+
+pub(crate) fn project_progress(payload: &[u8], state: &P17SocialState) -> Option<Vec<u8>> {
+    if state.trophy_progress.is_empty() {
+        return Some(payload.to_vec());
+    }
+    let mut collection = WireMessage::parse(payload)?;
+    let mut progress = state.trophy_progress.clone();
+    for field in collection.fields.iter_mut().filter(|field| field.tag == 2) {
+        if let WireValue::LengthDelimited(bytes) = &mut field.value {
+            let mut entry = WireMessage::parse(bytes)?;
+            if let Some(id) = entry.last_varint(1).and_then(|id| u32::try_from(id).ok())
+                && let Some(value) = progress.remove(&id)
+                && u64::from(value) > entry.last_varint(2).unwrap_or_default()
+            {
+                entry.set_varint(2, u64::from(value));
+                *bytes = entry.encode();
+            }
         }
     }
-    Some(response)
+    collection
+        .fields
+        .extend(progress.into_iter().map(|(id, progress)| {
+            WireField {
+                tag: 2,
+                value: WireValue::LengthDelimited(
+                    AchievementInfo {
+                        id,
+                        progress,
+                        timestamp: 0,
+                    }
+                    .encode_to_vec(),
+                ),
+            }
+        }));
+    Some(collection.encode())
 }
 
 pub fn project(payload: &[u8], state: &P17SocialState) -> Option<Vec<u8>> {
-    let mut collection = Sc17001::decode(payload).ok()?;
+    let mut collection = Sc17001::decode(project_progress(payload, state)?.as_slice()).ok()?;
     for (&id, &timestamp) in &state.trophy_claims {
         if let Some(info) = collection
             .progress_list

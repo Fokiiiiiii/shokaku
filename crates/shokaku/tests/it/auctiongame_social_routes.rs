@@ -10,6 +10,37 @@ use shokaku::{
 };
 
 #[test]
+fn auctiongame_legacy_stats_survive_save_round_trip() {
+    let old = serde_json::json!({
+        "currency": 694_826,
+        "game_num": 2,
+        "buy_num": 1,
+        "max_profit": 194_926,
+        "acc_profit": 194_926,
+        "acc_buy_price": 500,
+        "acc_item_price": 195_426,
+        "collections": [8]
+    });
+    let state: auctiongame_economy::AuctionGameEconomyState = serde_json::from_value(old).unwrap();
+    let saved = serde_json::to_value(state).unwrap();
+    assert_eq!(saved["currency"], 694_826);
+    assert!(saved.get("game_num").is_none());
+    let restored: auctiongame_economy::AuctionGameEconomyState =
+        serde_json::from_value(saved).unwrap();
+    let results = restored.results;
+    assert_eq!((results.played, results.won), (2, 1));
+    assert_eq!(
+        (results.max_profit, results.total_profit),
+        (194_926, 194_926)
+    );
+    assert_eq!(
+        (results.total_bid_price, results.total_item_price),
+        (500, 195_426)
+    );
+    assert_eq!(results.collection_ids, [8]);
+}
+
+#[test]
 fn auctiongame_social_routes_start_match_manage_emojis_and_forfeit() {
     let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
         eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
@@ -32,29 +63,50 @@ fn auctiongame_social_routes_start_match_manage_emojis_and_forfeit() {
     };
     let commander = Commander(profile.commander_id);
 
-    let rejected = auctiongame_social::quick_match(&ctx, commander, Cs23418 { r#type: 2 }).unwrap();
-    assert_eq!(rejected.response.result, auctiongame_social::RESULT_INVALID);
-    assert!(rejected.pushes.is_empty());
+    assert_eq!(
+        auctiongame_social::switch_emoji(&ctx, commander, Cs23416 { switch: 1 })
+            .unwrap()
+            .result,
+        0
+    );
+    assert_eq!(
+        state.read(Some(commander.0), |doc| doc.auction_game_social.is_none()),
+        Some(true)
+    );
     assert_eq!(
         auctiongame_economy::get_relief(&ctx, commander, Cs23426 { arg: 1 })
             .unwrap()
             .result,
         0
     );
-    let matched = auctiongame_social::quick_match(&ctx, commander, Cs23418 { r#type: 2 }).unwrap();
+    let rejected =
+        auctiongame_social::quick_match(&ctx, commander, Cs23418 { r#type: 106 }).unwrap();
+    assert_eq!(rejected.response.result, auctiongame_social::RESULT_INVALID);
+    assert!(rejected.pushes.is_empty());
+    let balance = || {
+        state.read(Some(commander.0), |doc| {
+            doc.auction_game_economy.as_ref().unwrap().currency
+        })
+    };
+    assert_eq!(balance(), Some(500_000));
+    state
+        .write(Some(commander.0), |doc| {
+            doc.auction_game_economy
+                .get_or_insert_with(Default::default)
+                .currency = 1_000_000;
+            Ok::<_, ()>(())
+        })
+        .unwrap()
+        .ok()
+        .unwrap();
+    let matched =
+        auctiongame_social::quick_match(&ctx, commander, Cs23418 { r#type: 106 }).unwrap();
     assert_eq!(matched.response.result, 0);
     assert_eq!(matched.pushes.len(), 1);
     assert_eq!(matched.pushes[0].packet_id, 23400);
     let match_push = Sc23400::decode(matched.pushes[0].payload.as_slice()).unwrap();
     assert_eq!(match_push.player_list[0].user_id, commander.0);
-    assert_eq!(
-        state.read(Some(commander.0), |doc| doc
-            .auction_game_economy
-            .as_ref()
-            .unwrap()
-            .currency),
-        Some(495_000)
-    );
+    assert_eq!(balance(), Some(995_000));
     assert_eq!(
         playroom_extended::scene_load(&ctx, commander, Cs23027 { progress: 100 })
             .unwrap()

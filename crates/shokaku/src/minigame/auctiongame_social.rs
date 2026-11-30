@@ -12,10 +12,18 @@ use serde::{Deserialize, Serialize};
 
 pub const RESULT_INVALID: u32 = 1;
 pub const AUCTION_SESSION_IDS: [u32; 4] = [1, 2, 3, 4];
-const SESSION_TICKETS: [u32; 4] = [100, 5_000, 20_000, 0];
 pub const AUCTION_EMOJI_IDS: [u32; 9] = [2001, 2002, 2003, 2004, 2005, 2006, 2007, 2008, 2009];
 pub const AUCTION_EMOJI_COOLDOWN_SECONDS: u32 = 5;
 pub const AUCTION_GAME_LINE: u32 = 10;
+
+fn session_for_game_type(game_type: u32) -> Option<(u32, u32, u32)> {
+    match game_type {
+        105 => Some((1, 100, 5_000)),
+        106 => Some((2, 5_000, 1_000_000)),
+        107 => Some((3, 20_000, 3_000_000)),
+        _ => None,
+    }
+}
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -90,6 +98,7 @@ pub fn forfeit(ctx: &Ctx<'_>, commander: Commander, request: Cs23409) -> Option<
             return Err(RESULT_INVALID);
         }
         state.forfeited = true;
+        state.awaiting_load = false;
         Ok(round)
     })?;
     Some(match result {
@@ -152,13 +161,13 @@ pub fn switch_emoji(ctx: &Ctx<'_>, commander: Commander, request: Cs23416) -> Op
         if request.switch > 1 {
             return Err(RESULT_INVALID);
         }
-        let state = document
+        if let Some(state) = document
             .auction_game_social
-            .get_or_insert_with(AuctionGameSocialState::default);
-        if state.session_id.is_none() || state.forfeited {
-            return Err(RESULT_INVALID);
+            .as_mut()
+            .filter(|state| state.session_id.is_some() && !state.forfeited)
+        {
+            state.emoji_switch = request.switch;
         }
-        state.emoji_switch = request.switch;
         Ok(())
     })?;
     Some(Sc23417 {
@@ -173,32 +182,35 @@ pub fn quick_match(
 ) -> Option<Reply<Sc23419>> {
     let profile = ctx.snapshot?.authenticated_profile(commander.0)?;
     let name = Sc11003::decode(ctx.snapshot?.payload(11003)?).ok()?.name;
-    if !AUCTION_SESSION_IDS.contains(&request.r#type) {
+    let Some((session_id, ticket, threshold)) = session_for_game_type(request.r#type) else {
         return Some(
             Sc23419 {
                 result: RESULT_INVALID,
             }
             .into(),
         );
-    }
+    };
     let result = ctx.player_state?.write(Some(commander.0), |document| {
         let state = document
             .auction_game_social
             .get_or_insert_with(AuctionGameSocialState::default);
-        if !state.forfeited
-            && document
-                .auction_game
-                .as_ref()
-                .is_some_and(|game| ctx.clock.unix_seconds() < game.next_round_at)
+        if state.awaiting_load
+            || (!state.forfeited
+                && document.auction_game.as_ref().is_some_and(|game| {
+                    (state.session_id.is_some() && !game.settled)
+                        || ctx.clock.unix_seconds() < game.next_round_at
+                }))
         {
             return Err(RESULT_INVALID);
         }
         let economy = document
             .auction_game_economy
             .get_or_insert_with(Default::default);
-        let ticket = SESSION_TICKETS[(request.r#type - 1) as usize];
-        economy.currency = economy.currency.checked_sub(ticket).ok_or(RESULT_INVALID)?;
-        state.session_id = Some(request.r#type);
+        if economy.currency < threshold {
+            return Err(RESULT_INVALID);
+        }
+        economy.currency -= ticket;
+        state.session_id = Some(session_id);
         state.forfeited = false;
         state.emoji_switch = 0;
         state.last_emoji_time = None;

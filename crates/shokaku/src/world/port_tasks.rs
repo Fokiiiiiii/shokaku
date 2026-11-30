@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
-const DAILY_RESET_OFFSET_SECONDS: u32 = 8 * 60 * 60;
+const DAILY_RESET_OFFSET_SECONDS: u32 = 9 * 60 * 60;
 const DAILY_TASK_REFRESH_SECONDS: u32 = 24 * 60 * 60;
 const DAILY_TASK_LIMIT: usize = 12;
 const ACTIVE_TASK_LIMIT: usize = 7;
@@ -14,7 +14,6 @@ const DAILY_TASK_POOL: [u32; 37] = [
     216300, 216500, 216700, 216900, 211100, 213100, 213300, 213700, 213900, 216400, 216600, 216800,
     217000,
 ];
-const REDEPLOY_STAMINA_COST: u32 = 100;
 const REPAIR_MONEY_ID: u32 = 100;
 const REPAIR_RATES: [(f64, f64); 4] = [(50.0, 0.5), (100.0, 1.0), (120.0, 1.2), (999.0, 1.5)];
 const REPAIR_PRICES: [(f64, f64); 5] = [
@@ -57,7 +56,7 @@ impl Packet for WorldTriggerDailyTasks {
     type Response = proto::Sc33416;
 }
 
-fn next_server_midnight(now: u32) -> u32 {
+pub(crate) fn next_server_midnight(now: u32) -> u32 {
     (now.saturating_add(DAILY_RESET_OFFSET_SECONDS) / DAILY_RESET_SECONDS)
         .saturating_add(1)
         .saturating_mul(DAILY_RESET_SECONDS)
@@ -113,6 +112,7 @@ fn repair_cost(
     levels: &BTreeMap<u32, u32>,
     rates: &[(f64, f64)],
     prices: &[(f64, f64)],
+    broken: (&[(f64, f64)], f64),
 ) -> u32 {
     let world_level = world
         .world_fleets
@@ -148,11 +148,14 @@ fn repair_cost(
     ids.iter()
         .map(|id| {
             let hp = world.ship_hp.get(id).copied().unwrap_or(10000);
-            if hp >= 10000 {
-                return 0.0;
-            }
             let diff = f64::from(levels.get(id).copied().unwrap_or(1)) - f64::from(world_level);
-            lookup(rates, diff) * lookup(prices, f64::from(hp))
+            if world.broken_ships.contains(id) {
+                lookup(broken.0, diff) * broken.1
+            } else if hp < 10000 {
+                lookup(rates, diff) * lookup(prices, f64::from(hp))
+            } else {
+                0.0
+            }
         })
         .sum::<f64>()
         .floor() as u32
@@ -166,6 +169,15 @@ pub fn repair(
     let snapshot = ctx.snapshot?;
     let rates = repair_table(ctx.gamedata, "world_port_service_1_interval", &REPAIR_RATES);
     let prices = repair_table(ctx.gamedata, "world_port_service_1_price", &REPAIR_PRICES);
+    let broken_rates = repair_table(
+        ctx.gamedata,
+        "world_port_service_2_interval",
+        &[(100.0, 0.5), (999.0, 1.0)],
+    );
+    let broken_price = ctx
+        .gamedata
+        .and_then(|data| data.gameset("world_port_service_2_price"))
+        .map_or(600.0, |entry| entry.key_value as f64);
     let result = ctx.player_state?.write(Some(commander.0), |document| {
         let Some(world) = document.world.as_ref().filter(|world| world.valid()) else {
             return Ok::<_, ()>(false);
@@ -190,7 +202,14 @@ pub fn repair(
                 Some((*id, ship.level))
             })
             .collect::<BTreeMap<_, _>>();
-        let cost = repair_cost(world, &request.ship_list, &levels, &rates, &prices);
+        let cost = repair_cost(
+            world,
+            &request.ship_list,
+            &levels,
+            &rates,
+            &prices,
+            (&broken_rates, broken_price),
+        );
         let world = document.world.as_mut().unwrap();
         let money = world
             .world_items
@@ -205,6 +224,7 @@ pub fn repair(
         }
         for id in &request.ship_list {
             world.ship_hp.insert(*id, 10000);
+            world.broken_ships.remove(id);
         }
         Ok(true)
     })?;
@@ -242,13 +262,20 @@ pub fn redeploy(
                 return Ok(false);
             }
         }
-        let stamina = world.action_power.saturating_add(world.action_power_extra);
-        if stamina < REDEPLOY_STAMINA_COST {
+        let now = ctx.clock.unix_seconds();
+        let order = super::state::ORDER_REDEPLOY;
+        let cost = super::state::order_cost(
+            ctx.gamedata,
+            "world_fleet_redeploy_cost",
+            [100, 86_400],
+            now,
+            world.order_times.get(&order).copied().unwrap_or(0),
+        );
+        if !world.spend_action_power(cost) {
             return Ok(false);
         }
-        let spend = REDEPLOY_STAMINA_COST.min(world.action_power);
-        world.action_power -= spend;
-        world.action_power_extra -= REDEPLOY_STAMINA_COST - spend;
+        world.order_times.insert(order, now);
+        world.submarine_support = false;
         world.world_fleets.clear();
         world.fleet_positions.clear();
         world.fleet_commanders.clear();
@@ -460,12 +487,26 @@ mod tests {
         world.ship_hp.insert(2, 8000);
         let levels = BTreeMap::from([(1, 100), (2, 120)]);
         assert_eq!(
-            repair_cost(&world, &[1, 2], &levels, &REPAIR_RATES, &REPAIR_PRICES),
+            repair_cost(
+                &world,
+                &[1, 2],
+                &levels,
+                &REPAIR_RATES,
+                &REPAIR_PRICES,
+                (&REPAIR_RATES, 600.0)
+            ),
             300
         );
         world.ship_hp.insert(1, 10000);
         assert_eq!(
-            repair_cost(&world, &[1], &levels, &REPAIR_RATES, &REPAIR_PRICES),
+            repair_cost(
+                &world,
+                &[1],
+                &levels,
+                &REPAIR_RATES,
+                &REPAIR_PRICES,
+                (&REPAIR_RATES, 600.0)
+            ),
             0
         );
     }

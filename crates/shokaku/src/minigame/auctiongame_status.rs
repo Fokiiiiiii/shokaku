@@ -21,18 +21,30 @@ impl Packet for Init {
 }
 
 pub fn matching_reconnect(
-    _ctx: &Ctx<'_>,
-    _commander: Commander,
-    _request: Cs23428,
+    ctx: &Ctx<'_>,
+    commander: Commander,
+    request: Cs23428,
 ) -> Option<Sc23429> {
-    Some(Sc23429 { state: 0 })
+    let active = ctx.player_state?.read(Some(commander.0), |doc| {
+        request.arg == 1
+            && doc
+                .auction_game_social
+                .as_ref()
+                .is_some_and(|social| social.session_id.is_some() && !social.forfeited)
+            && doc.auction_game.as_ref().is_some_and(|game| !game.settled)
+    })?;
+    Some(Sc23429 {
+        state: if active { 2 } else { 3 },
+    })
 }
 
 pub fn init(ctx: &Ctx<'_>, commander: Commander, _request: Cs23430) -> Option<Sc23431> {
-    let economy = ctx.player_state?.read(Some(commander.0), |document| {
-        document.auction_game_economy.clone().unwrap_or_default()
+    let now = ctx.clock.unix_seconds();
+    let (economy, get_relief_num) = ctx.player_state?.read(Some(commander.0), |document| {
+        let economy = document.auction_game_economy.clone().unwrap_or_default();
+        let used = economy.relief_used(now, &document.region);
+        (economy, used)
     })?;
-    let relief_used = economy.relief_used(ctx.clock.unix_seconds());
     let results = economy.results;
     Some(Sc23431 {
         gold: economy.currency,
@@ -50,6 +62,6 @@ pub fn init(ctx: &Ctx<'_>, commander: Commander, _request: Cs23430) -> Option<Sc
         inactive_state: u32::from(economy.match_warning_shown),
         back_forbidden: 0,
         acc_item_price: results.total_item_price,
-        get_relief_num: relief_used,
+        get_relief_num,
     })
 }
