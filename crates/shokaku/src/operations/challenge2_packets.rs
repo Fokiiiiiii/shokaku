@@ -1,14 +1,15 @@
 use crate::{
-    network::router::{Commander, Ctx},
+    network::router::{Commander, Ctx, Reply},
     packet::Packet,
     player::store::StoreError,
     proto::{
-        Challengeinfo, Cs24002, Cs24004, Groupinfoinchallenge, Sc24003, Sc24005, Shipinchallenge,
-        Shipinfo, Userchallengeinfo,
+        Challengeinfo, Cs24002, Cs24004, Cs40001, Cs40003, Groupinfoinchallenge, Sc24003, Sc24005,
+        Sc24010, Sc40002, Sc40004, Shipinchallenge, Shipinfo, Userchallengeinfo,
     },
 };
 use prost::Message;
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const RESULT_INVALID: u32 = 1;
 pub const MAX_MODE: u32 = 1;
@@ -51,6 +52,10 @@ pub struct ChallengeRun {
     pub score: u32,
     #[serde(default)]
     pub cleared: u32,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub hp: BTreeMap<u32, u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub battle_key: Option<u32>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -151,6 +156,8 @@ pub fn initial(ctx: &Ctx<'_>, commander: Commander, request: Cs24002) -> Option<
             groups,
             score: 0,
             cleared: 0,
+            hp: BTreeMap::new(),
+            battle_key: None,
         });
         Ok(())
     })?;
@@ -233,7 +240,7 @@ pub fn info(ctx: &Ctx<'_>, commander: Commander, request: Cs24004) -> Option<Sc2
                                 .filter_map(|&id| {
                                     Some(Shipinchallenge {
                                         id,
-                                        hp_rant: FULL_HP,
+                                        hp_rant: run.hp.get(&id).copied().unwrap_or(FULL_HP),
                                         ship_info: ship_info(&roster, document, id)?,
                                     })
                                 })
@@ -317,13 +324,58 @@ pub fn settle(
 
 pub(crate) const SYSTEM_CHALLENGE: u32 = 6;
 
-pub(crate) fn finish(
-    ctx: &Ctx<'_>,
-    commander: Commander,
-    request: crate::proto::Cs40003,
-) -> Option<crate::proto::Sc40004> {
+fn stage(ctx: &Ctx<'_>, run: &ChallengeRun) -> Option<(u32, u32)> {
+    let index = (run.cleared % 5) as usize;
+    let template = if run.mode == 0 {
+        *DEFAULT_DUNGEONS.get(run.cleared as usize)?
+    } else {
+        let data = ctx.gamedata?;
+        let config = data
+            .activity_template(run.activity_id)
+            .and_then(|row| row["config_id"].as_u64())
+            .and_then(|id| u32::try_from(id).ok())
+            .unwrap_or(1);
+        let seasons = data.world_config("activity_event_challenge", config)?;
+        let laps = seasons["infinite_stage"]
+            .get((DEFAULT_SEASON - 1) as usize)?
+            .as_array()
+            .filter(|laps| !laps.is_empty())?;
+        u32::try_from(
+            laps[(run.cleared as usize / 5) % laps.len()]
+                .get(index)?
+                .as_u64()?,
+        )
+        .ok()?
+    };
+    if let Some(row) = ctx
+        .gamedata
+        .and_then(|data| data.world_config("expedition_challenge_template", template))
+    {
+        return Some((
+            u32::try_from(row["dungeon_id"].as_u64()?).ok()?,
+            u32::try_from(row["challenge"].as_u64()?).ok()?,
+        ));
+    }
+    (run.mode == 0).then(|| ([5012, 5017, 5018, 5015, 5009][index], 10_000))
+}
+
+pub(crate) fn new_battle_key() -> Option<u32> {
+    let mut bytes = [0; 4];
+    getrandom::fill(&mut bytes).ok()?;
+    Some(u32::from_le_bytes(bytes) % 9_999 + 1)
+}
+
+pub(crate) fn battle_response(key: Option<u32>) -> Sc40002 {
+    Sc40002 {
+        result: u32::from(key.is_none()),
+        key,
+        drop_performance: Vec::new(),
+    }
+}
+
+pub(crate) fn begin(ctx: &Ctx<'_>, commander: Commander, request: Cs40001) -> Option<Sc40002> {
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
-        let [level, mode, ..] = request.data2.as_slice() else {
+        let [level, mode] = request.data2.as_slice() else {
             return Err(());
         };
         let run = doc
@@ -331,40 +383,90 @@ pub(crate) fn finish(
             .as_mut()
             .and_then(|state| state.runs.iter_mut().find(|run| run.mode == *mode))
             .ok_or(())?;
-        let stage_index = run.cleared as usize % DEFAULT_DUNGEONS.len();
-        let template = DEFAULT_DUNGEONS[stage_index];
-        let expected = ctx
-            .gamedata
-            .and_then(|data| data.world_config("expedition_challenge_template", template))
-            .and_then(|row| row["dungeon_id"].as_u64())
-            .map_or([5012, 5017, 5018, 5015, 5009][stage_index], |id| id as u32);
-        if *level != run.cleared.saturating_add(1) || request.data != expected {
+        let (expected, _) = stage(ctx, run).ok_or(())?;
+        let fleet = run
+            .groups
+            .iter()
+            .filter(|group| group.id == mode + 1)
+            .flat_map(|group| group.ships.iter().copied())
+            .filter(|id| run.hp.get(id).copied().unwrap_or(FULL_HP) > 0)
+            .collect::<BTreeSet<_>>();
+        let supplied = request
+            .ship_id_list
+            .iter()
+            .copied()
+            .collect::<BTreeSet<_>>();
+        if *level != run.cleared.saturating_add(1)
+            || expected != request.data
+            || fleet.is_empty()
+            || fleet != supplied
+            || supplied.len() != request.ship_id_list.len()
+        {
             return Err(());
         }
-        if request.score.unwrap_or_default() >= 4 {
-            let ships: std::collections::BTreeSet<_> =
-                run.groups.iter().flat_map(|group| &group.ships).collect();
-            let sunk: std::collections::BTreeSet<_> = request
-                .statistics
-                .iter()
-                .filter(|stat| stat.hp_rest == 0 && ships.contains(&stat.ship_id))
-                .map(|stat| stat.ship_id)
-                .collect();
-            let percent = [100, 98, 95, 91, 86, 80, 74, 67, 60][sunk.len().min(8)];
-            let points = ctx
-                .gamedata
-                .and_then(|data| data.world_config("expedition_challenge_template", template))
-                .and_then(|row| row["challenge"].as_u64())
-                .unwrap_or(10_000);
-            run.score = run
-                .score
-                .saturating_add(((points * percent + 50) / 100) as u32);
-            run.cleared = run.cleared.saturating_add(1);
-        }
-        Ok(())
+        let key = match run.battle_key {
+            Some(key) => key,
+            None => new_battle_key().ok_or(())?,
+        };
+        run.battle_key = Some(key);
+        Ok(key)
     })?;
-    Some(crate::proto::Sc40004 {
+    Some(battle_response(result.ok()))
+}
+
+pub(crate) fn finish(
+    ctx: &Ctx<'_>,
+    commander: Commander,
+    request: Cs40003,
+) -> Option<Reply<Sc40004>> {
+    let result = ctx.player_state?.write(Some(commander.0), |doc| {
+        let [level, mode, ..] = request.data2.as_slice() else {
+            return Err(());
+        };
+        let state = doc.challenge2.as_mut().ok_or(())?;
+        let run = state
+            .runs
+            .iter_mut()
+            .find(|run| run.mode == *mode)
+            .ok_or(())?;
+        let (expected, points) = stage(ctx, run).ok_or(())?;
+        if *level != run.cleared.saturating_add(1)
+            || request.data != expected
+            || run.battle_key.is_none()
+        {
+            return Err(());
+        }
+        run.battle_key = None;
+        let ships: BTreeSet<_> = run
+            .groups
+            .iter()
+            .flat_map(|group| &group.ships)
+            .copied()
+            .collect();
+        for stat in &request.statistics {
+            if ships.contains(&stat.ship_id) {
+                run.hp.insert(stat.ship_id, stat.hp_rest.min(FULL_HP));
+            }
+        }
+        let mut score = 0;
+        if request.score.unwrap_or_default() >= 4 {
+            let sunk = run.hp.values().filter(|&&hp| hp == 0).count();
+            let percent = [100, 98, 95, 91, 86, 80, 74, 67, 60][sunk.min(8)];
+            score = ((u64::from(points) * percent + 50) / 100) as u32;
+            run.score = run.score.saturating_add(score);
+            run.cleared = run.cleared.saturating_add(1);
+            let best = state.records.entry(run.activity_id).or_default();
+            best.0 = best.0.max(run.score);
+            best.1 = best.1.max(run.cleared);
+        }
+        Ok(score)
+    })?;
+    let reply = Reply::from(Sc40004 {
         result: u32::from(result.is_err()),
         ..Default::default()
+    });
+    Some(match result {
+        Ok(score) => reply.with_push(24010, &Sc24010 { score }),
+        Err(_) => reply,
     })
 }

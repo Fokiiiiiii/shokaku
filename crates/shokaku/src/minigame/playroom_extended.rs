@@ -214,7 +214,7 @@ pub fn rank(ctx: &Ctx<'_>, commander: Commander, request: Cs23025) -> Option<Sc2
                 level: profile.level,
                 name: profile.name,
                 guild_name: String::new(),
-                display: None,
+                display: profile.display,
                 user_view: Vec::new(),
             },
             score,

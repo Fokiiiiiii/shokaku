@@ -179,7 +179,7 @@ fn social_from_snapshot(ctx: &Ctx<'_>) -> Option<crate::social::friend_social::F
     Some(state)
 }
 
-fn self_info(ctx: &Ctx<'_>, commander: Commander) -> Option<PlayerInfo> {
+pub(crate) fn self_info(ctx: &Ctx<'_>, commander: Commander) -> Option<PlayerInfo> {
     let profile = Sc11003::decode(ctx.snapshot?.payload(11003)?).ok()?;
     let id = ctx
         .player_state?

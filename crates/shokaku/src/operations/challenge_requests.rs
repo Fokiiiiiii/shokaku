@@ -64,6 +64,8 @@ pub struct LimitChallengeState {
     pub awarded: BTreeSet<u32>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub passed: BTreeSet<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_battle: Option<(u32, u32)>,
 }
 
 impl LimitChallengeState {
@@ -144,6 +146,7 @@ pub fn limit_challenge_info(
         if state.month != month {
             state.month = month;
             state.passed.clear();
+            state.active_battle = None;
         }
         Ok::<_, ()>(state.clone())
     })?;
@@ -249,6 +252,69 @@ pub fn limit_challenge_award(
 
 pub(crate) const SYSTEM_LIMIT_CHALLENGE: u32 = 14;
 
+fn limit_stage(data: &crate::player::gamedata::GameData, month: u32, dungeon: u32) -> Option<u32> {
+    data.world_config("constellation_challenge_month", month % 12 + 1)?["stage"]
+        .as_array()?
+        .iter()
+        .filter_map(|id| u32::try_from(id.as_u64()?).ok())
+        .find(|&id| {
+            data.world_config("expedition_constellation_challenge_template", id)
+                .is_some_and(|row| row["dungeon_id"].as_u64() == Some(u64::from(dungeon)))
+        })
+}
+
+pub(crate) fn limit_challenge_begin(
+    ctx: &Ctx<'_>,
+    commander: Commander,
+    request: crate::proto::Cs40001,
+) -> Option<crate::proto::Sc40002> {
+    use super::challenge2_packets::{battle_response, new_battle_key};
+    let result = ctx.player_state?.write(Some(commander.0), |doc| {
+        let snapshot = ctx.snapshot.ok_or(())?;
+        let data = ctx.gamedata.ok_or(())?;
+        let month =
+            crate::minigame::game_room_settlement::month(ctx.clock.unix_seconds(), &doc.region);
+        limit_stage(data, month, request.data).ok_or(())?;
+        let snapshot_groups = snapshot.fleet_groups();
+        let groups = doc
+            .fleet_groups
+            .as_ref()
+            .or(snapshot_groups.as_ref())
+            .ok_or(())?;
+        let fleet = crate::fleet::formation::ships_in_group(groups, 102)
+            .ok_or(())?
+            .into_iter()
+            .filter(|&id| id != 0)
+            .collect::<BTreeSet<_>>();
+        let supplied = request
+            .ship_id_list
+            .iter()
+            .copied()
+            .collect::<BTreeSet<_>>();
+        let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, doc);
+        if fleet.is_empty()
+            || fleet != supplied
+            || supplied.len() != request.ship_id_list.len()
+            || !fleet.is_subset(roster.owned_ids())
+        {
+            return Err(());
+        }
+        let state = doc.limit_challenge.get_or_insert_with(Default::default);
+        if state.month != month {
+            state.month = month;
+            state.passed.clear();
+            state.active_battle = None;
+        }
+        let key = match state.active_battle {
+            Some((dungeon, key)) if dungeon == request.data => key,
+            _ => new_battle_key().ok_or(())?,
+        };
+        state.active_battle = Some((request.data, key));
+        Ok::<_, ()>(key)
+    })?;
+    Some(battle_response(result.ok()))
+}
+
 pub(crate) fn limit_challenge_finish(
     ctx: &Ctx<'_>,
     commander: Commander,
@@ -258,20 +324,19 @@ pub(crate) fn limit_challenge_finish(
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let month =
             crate::minigame::game_room_settlement::month(ctx.clock.unix_seconds(), &doc.region);
-        let stages = data
-            .world_config("constellation_challenge_month", month % 12 + 1)
-            .and_then(|row| row["stage"].as_array())
-            .ok_or(())?;
-        let id = stages
-            .iter()
-            .filter_map(|id| id.as_u64().map(|id| id as u32))
-            .find(|id| {
-                data.world_config("expedition_constellation_challenge_template", *id)
-                    .is_some_and(|row| row["dungeon_id"].as_u64() == Some(u64::from(request.data)))
+        let id = limit_stage(data, month, request.data).ok_or(())?;
+        let state = doc
+            .limit_challenge
+            .as_mut()
+            .filter(|state| {
+                state.month == month
+                    && state
+                        .active_battle
+                        .is_some_and(|(dungeon, _)| dungeon == request.data)
             })
             .ok_or(())?;
+        state.active_battle = None;
         if request.score.unwrap_or_default() > 1 {
-            let state = doc.limit_challenge.get_or_insert_with(Default::default);
             state.record(month, id, request.total_time);
         }
         Ok::<_, ()>(())

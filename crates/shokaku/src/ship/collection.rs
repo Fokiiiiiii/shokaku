@@ -201,6 +201,15 @@ pub(crate) fn project_groups(
     roster: &Roster<'_>,
     data: &GameData,
 ) -> Option<Vec<u8>> {
+    let mut message = WireMessage::parse(payload)?;
+    let mut transformed = proto::Sc17001::decode(payload)
+        .map(|collection| {
+            collection
+                .transform_list
+                .into_iter()
+                .collect::<std::collections::BTreeSet<_>>()
+        })
+        .unwrap_or_default();
     let mut groups = std::collections::BTreeMap::<u32, proto::ShipStatisticsInfo>::new();
     for &id in roster.owned_ids() {
         let Some(ship) = roster
@@ -212,6 +221,15 @@ pub(crate) fn project_groups(
         let Some(template) = data.ship_template(ship.template_id) else {
             continue;
         };
+        if !transformed.contains(&template.group_type)
+            && super::skin::remoulded(data, template.group_type, &ship)
+        {
+            transformed.insert(template.group_type);
+            message.fields.push(WireField {
+                tag: 6,
+                value: WireValue::Varint(u64::from(template.group_type)),
+            });
+        }
         let group =
             groups
                 .entry(template.group_type)
@@ -224,7 +242,6 @@ pub(crate) fn project_groups(
         group.marry_flag = group.marry_flag.max(ship.propose);
         group.intimacy_max = group.intimacy_max.max(ship.intimacy);
     }
-    let mut message = WireMessage::parse(payload)?;
     for field in message.fields.iter_mut().filter(|field| field.tag == 3) {
         if let WireValue::LengthDelimited(bytes) = &mut field.value {
             let mut entry = WireMessage::parse(bytes)?;

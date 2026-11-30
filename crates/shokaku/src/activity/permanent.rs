@@ -30,6 +30,8 @@ pub struct PermanentState {
     pub vote_rounds: BTreeMap<u32, BTreeMap<u32, u32>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub operation_activities: BTreeMap<u32, Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boss_rush: Option<super::boss_rush::Run>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub progress: BTreeMap<u32, u32>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

@@ -7,6 +7,178 @@ use shokaku::{
 };
 
 #[test]
+fn audit_challenge_uses_second_lap_and_monthly_fleet() {
+    use shokaku::{
+        chapter::battle_packets::{battle_begin, battle_finish},
+        network::router::{Commander, Ctx, FixedClock},
+        player::{gamedata::GameData, state::PlayerState},
+        wire::{WireField, WireMessage, WireValue},
+    };
+    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
+        return;
+    };
+    let path = std::path::PathBuf::from(path);
+    let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
+    let (server, state_path, _, _) = common::start(&path, &snapshot);
+    drop(server);
+    let profile = snapshot.authenticated_profile(190001).unwrap();
+    let player =
+        PlayerState::load(&state_path, Region::Jp, profile, snapshot.owned_ship_ids()).unwrap();
+    let id = *snapshot.owned_ship_ids().iter().next().unwrap();
+    let dir = common::gamedata_dir();
+    for (table, rows) in [
+        (
+            "activity_event_challenge",
+            r#"{"1":{"infinite_stage":[[[10004,10009,10010,10007,10001],[10005,10004,10002,10006,10003]]]}}"#,
+        ),
+        (
+            "expedition_challenge_template",
+            r#"{"10004":{"dungeon_id":5012,"challenge":10000},"10005":{"dungeon_id":5013,"challenge":10000}}"#,
+        ),
+        (
+            "constellation_challenge_month",
+            r#"{"11":{"stage":[10001]}}"#,
+        ),
+        (
+            "expedition_constellation_challenge_template",
+            r#"{"10001":{"dungeon_id":9911}}"#,
+        ),
+    ] {
+        std::fs::write(dir.join(format!("{table}.json")), rows).unwrap();
+    }
+    let data = GameData::load(&dir).unwrap();
+    let clock = FixedClock(1_795_446_000);
+    let ctx = Ctx {
+        player_state: Some(&player),
+        grant: None,
+        snapshot: Some(&snapshot),
+        gamedata: Some(&data),
+        clock: &clock,
+    };
+    let commander = Commander(profile.commander_id);
+    let mut group = WireMessage::default();
+    group.set_varint(1, 102);
+    group.fields.push(WireField {
+        tag: 3,
+        value: WireValue::Varint(u64::from(id)),
+    });
+    assert!(matches!(
+        player.write(Some(commander.0), |doc| {
+            doc.fleet_groups = Some(vec![group.encode()]);
+            doc.challenge2 = Some(serde_json::from_value(serde_json::json!({
+            "runs": [{"activity_id":900001,"mode":1,"groups":[{"id":2,"ships":[id]}],"cleared":5}]
+        })).unwrap());
+            Ok::<_, ()>(())
+        }),
+        Some(Ok(()))
+    ));
+
+    for (system, stage, ship, expected) in [
+        (6, 5012, id, 1),
+        (6, 5013, id, 0),
+        (14, 9912, id, 1),
+        (14, 9911, id.saturating_add(1), 1),
+        (14, 9911, id, 0),
+    ] {
+        let opened = battle_begin(
+            &ctx,
+            commander,
+            Cs40001 {
+                system,
+                data: stage,
+                ship_id_list: vec![ship],
+                data2: if system == 6 { vec![6, 1] } else { Vec::new() },
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(opened.result, expected);
+        assert_eq!(opened.key.is_some(), expected == 0);
+    }
+    let result = Cs40003 {
+        system: 14,
+        data: 9911,
+        score: Some(4),
+        total_time: 20,
+        ..Default::default()
+    };
+    assert_eq!(
+        battle_finish(&ctx, commander, result.clone())
+            .unwrap()
+            .result,
+        0
+    );
+    assert_ne!(battle_finish(&ctx, commander, result).unwrap().result, 0);
+    drop(player);
+    std::fs::remove_file(state_path).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn audit_activity_ranking_supplies_saved_numbers_and_rank_display() {
+    let Some(path) = common::rewrite_fixture_custom(30, 1, false, |profile| {
+        profile.display = Some(Displayinfo {
+            icon: 106011,
+            ..Default::default()
+        });
+    }) else {
+        return;
+    };
+    let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
+    let (server, state_path, _, _) = common::start(&path, &snapshot);
+    drop(server);
+    let dir = common::gamedata_dir();
+    std::fs::write(
+        dir.join("activity_template.json"),
+        r#"{"5912":{"type":60},"990013":{"type":801}}"#,
+    )
+    .unwrap();
+    let mut state: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    state["activity_permanent"] = serde_json::json!({"rerun_activities": {
+        "5912": Activityinfo {id: 5912, stop_time: u32::MAX, data1_list: vec![7, 3], ..Default::default()}.encode_to_vec(),
+        "990013": Activityinfo {id: 990013, stop_time: u32::MAX, data1: Some(350), ..Default::default()}.encode_to_vec()
+    }});
+    std::fs::write(&state_path, state.to_string()).unwrap();
+    let (server, _, mut auth) = common::launch(&path, &state_path, Some(&dir));
+    common::login(&mut auth);
+    common::send(
+        &mut auth,
+        11202,
+        1,
+        &Cs11202 {
+            activity_id: 5912,
+            cmd: 6,
+            ..Default::default()
+        }
+        .encode_to_vec(),
+    );
+    let frame = read_frame(&mut auth).unwrap().unwrap();
+    assert_eq!(frame.packet_id, 11203);
+    let replies = Sc11203::decode(frame.payload.as_slice()).unwrap();
+    assert_eq!((replies.result, replies.number), (0, vec![7, 3]));
+    common::send(
+        &mut auth,
+        23025,
+        2,
+        &Cs23025 { game_type: 101 }.encode_to_vec(),
+    );
+    let frame = read_frame(&mut auth).unwrap().unwrap();
+    assert_eq!(frame.packet_id, 23026);
+    let ranking = Sc23026::decode(frame.payload.as_slice()).unwrap();
+    assert_eq!(ranking.rank_list.len(), 1);
+    assert_eq!(ranking.rank_list[0].score, 350);
+    assert_eq!(
+        ranking.rank_list[0].player.display.as_ref().unwrap().icon,
+        106011
+    );
+    drop((server, auth));
+    std::fs::remove_file(state_path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn tcp_feature_routes() {
     let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
         eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
@@ -233,7 +405,7 @@ fn tcp_auction_status_and_challenge2_routes() {
     assert_eq!((response.packet_id, response.packet_index), (23429, 81));
     assert_eq!(
         Sc23429::decode(response.payload.as_slice()).unwrap().state,
-        0
+        3
     );
 
     common::send(&mut auth, 23430, 82, &Cs23430 { arg: 1 }.encode_to_vec());
@@ -286,6 +458,26 @@ fn tcp_auction_status_and_challenge2_routes() {
     assert_eq!(ship.ship_info.id, ship_id);
     assert_ne!(ship.ship_info.template_id, 0);
 
+    for (stage, expected) in [(5017, 1), (5012, 0)] {
+        common::send(
+            &mut auth,
+            40001,
+            85,
+            &Cs40001 {
+                system: 6,
+                data: stage,
+                data2: vec![1, 0],
+                ship_id_list: vec![ship_id],
+                ..Default::default()
+            }
+            .encode_to_vec(),
+        );
+        let frame = read_frame(&mut auth).unwrap().unwrap();
+        assert_eq!(frame.packet_id, 40002);
+        let opened = Sc40002::decode(frame.payload.as_slice()).unwrap();
+        assert_eq!(opened.result, expected);
+        assert_eq!(opened.key.is_some(), expected == 0);
+    }
     common::send(
         &mut auth,
         40003,
@@ -295,25 +487,54 @@ fn tcp_auction_status_and_challenge2_routes() {
             data: 5012,
             score: Some(4),
             data2: vec![1, 0],
+            statistics: vec![Statisticsinfo {
+                ship_id,
+                hp_rest: 5432,
+                ..Default::default()
+            }],
             ..Default::default()
         }
         .encode_to_vec(),
     );
     let frame = read_frame(&mut auth).unwrap().unwrap();
     assert_eq!(Sc40004::decode(frame.payload.as_slice()).unwrap().result, 0);
+    let frame = read_frame(&mut auth).unwrap().unwrap();
+    assert_eq!((frame.packet_id, frame.packet_index), (24010, 0));
+    assert_eq!(
+        Sc24010::decode(frame.payload.as_slice()).unwrap().score,
+        10_000
+    );
 
     common::send(
         &mut auth,
-        24009,
+        24004,
         86,
-        &Cs24009 {
+        &Cs24004 {
             activity_id: 900001,
         }
         .encode_to_vec(),
     );
     let frame = read_frame(&mut auth).unwrap().unwrap();
-    assert_eq!((frame.packet_id, frame.packet_index), (24010, 86));
-    assert!(Sc24010::decode(frame.payload.as_slice()).unwrap().score > 0);
+    assert_eq!((frame.packet_id, frame.packet_index), (24005, 86));
+    let info = Sc24005::decode(frame.payload.as_slice()).unwrap();
+    assert_eq!(info.current_challenge.activity_max_score, 10_000);
+    assert_eq!(
+        info.user_challenge[0].groupinc_list[0].ships[0].hp_rant,
+        5432
+    );
+    common::send(
+        &mut auth,
+        24011,
+        86,
+        &Cs24011 {
+            activity_id: 900001,
+            mode: 0,
+        }
+        .encode_to_vec(),
+    );
+    let frame = read_frame(&mut auth).unwrap().unwrap();
+    assert_eq!(frame.packet_id, 24012);
+    assert_eq!(Sc24012::decode(frame.payload.as_slice()).unwrap().result, 0);
 
     common::send(
         &mut auth,
