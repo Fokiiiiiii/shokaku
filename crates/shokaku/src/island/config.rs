@@ -48,6 +48,7 @@ pub(crate) struct IslandConfig {
     pub(crate) technologies: BTreeMap<u32, Technology>,
     spawns: BTreeMap<u32, Spawn>,
     pub(crate) wild_gathers: BTreeMap<u32, WildGather>,
+    pub(crate) wild_activities: BTreeMap<u32, Period>,
     pub(crate) wild_fragments: BTreeMap<u32, WildFragment>,
     pub(crate) wild_objects: BTreeMap<u32, WildObject>,
 }
@@ -773,6 +774,11 @@ impl IslandConfig {
             technologies: source.rows("island_technology_template")?,
             spawns,
             wild_gathers: source.rows("island_wild_gather")?,
+            wild_activities: activities
+                .iter()
+                .filter(|(_, activity)| activity["type"].as_u64() == Some(5003))
+                .filter_map(|(&id, activity)| Some((id, Period(activity.get("time")?.clone()))))
+                .collect(),
             wild_fragments: source.rows("island_collect_fragment")?,
             wild_objects,
         })

@@ -424,12 +424,9 @@ fn tcp_world_boss_read_rank_and_support_routes() {
     common::send(&mut auth, 34501, 81, &Cs34501 { r#type: 0 }.encode_to_vec());
     let response = read_frame(&mut auth).unwrap().unwrap();
     assert_eq!((response.packet_id, response.packet_index), (34502, 81));
-    let boss_id = Sc34502::decode(response.payload.as_slice())
-        .unwrap()
-        .self_boss
-        .unwrap()
-        .id;
-    assert_eq!(boss_id, commander_id);
+    let boss = Sc34502::decode(response.payload.as_slice()).unwrap();
+    assert!(boss.self_boss.is_none());
+    let boss_id = commander_id;
 
     common::send(
         &mut auth,
@@ -457,7 +454,7 @@ fn tcp_world_boss_read_rank_and_support_routes() {
             .unwrap()
             .rank_list
             .len(),
-        1
+        0
     );
 
     common::send(&mut auth, 34509, 84, &Cs34509 { r#type: 3 }.encode_to_vec());
@@ -465,12 +462,12 @@ fn tcp_world_boss_read_rank_and_support_routes() {
     assert_eq!((response.packet_id, response.packet_index), (34510, 84));
     assert_eq!(
         Sc34510::decode(response.payload.as_slice()).unwrap().result,
-        0
+        1
     );
 
     let document: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
-    assert_eq!(document["world_boss"]["support"][2], 1);
+    assert_eq!(document["world_boss"]["support"][2], 0);
     std::fs::remove_file(state_path).unwrap();
 }
 

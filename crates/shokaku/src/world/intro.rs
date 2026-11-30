@@ -82,6 +82,7 @@ pub(crate) fn transfer(
     world.map_revealed = false;
     world.map_vision = false;
     world.round = 0;
+    world.pending_battle = None;
     place_fleets(world, cell);
     response.id = Some(proto::Worldmapid {
         random_id: map,
@@ -168,12 +169,9 @@ pub(crate) fn travel(
     ) else {
         return false;
     };
-    if data
-        .world_config("world_chapter_colormask", entrance)
-        .is_none()
-    {
+    let Some(entrance_row) = data.world_config("world_chapter_colormask", entrance) else {
         return false;
-    }
+    };
     let Some(row) = data.world_config("world_chapter_random", map) else {
         return false;
     };
@@ -196,6 +194,22 @@ pub(crate) fn travel(
     if world.action_power + world.action_power_extra < cost {
         response.result = 130;
         return false;
+    }
+    let treasure_map = entrance_row["teasure_chapter"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find_map(|entry| {
+            (entry[1].as_u64()? == u64::from(map)).then_some(entry[0].as_u64()? as u32)
+        });
+    if let Some(item) = treasure_map {
+        let Some(count) = world.world_items.get_mut(&item).filter(|count| **count > 0) else {
+            return false;
+        };
+        *count -= 1;
+        if *count == 0 {
+            world.world_items.remove(&item);
+        }
     }
     let extra = world.action_power_extra;
     world.action_power_extra = extra.saturating_sub(cost);

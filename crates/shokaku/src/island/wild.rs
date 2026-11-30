@@ -47,8 +47,21 @@ pub(crate) fn position(objects: &[u32], id: u32, until: u32) -> Option<u32> {
     (!objects.is_empty())
         .then(|| objects[((id as usize).wrapping_add((until / DAY) as usize)) % objects.len()])
 }
-pub(crate) fn visible(s: &Sc21201, row: &crate::island::config::WildGather) -> bool {
-    row.activity_id == 0
+pub(crate) fn visible(
+    s: &Sc21201,
+    c: &IslandConfig,
+    row: &crate::island::config::WildGather,
+    now: u32,
+    region: &str,
+) -> bool {
+    (row.activity_id == 0
+        || c.wild_activities
+            .get(&row.activity_id)
+            .is_some_and(|period| {
+                period
+                    .window(now, crate::island::shop::anchor(region))
+                    .is_some()
+            }))
         && (row.ability_id == 0 || s.island.public_data.ability_list.contains(&row.ability_id))
 }
 pub(crate) fn update<T>(
@@ -92,7 +105,7 @@ pub(crate) fn take(
     id: u32,
 ) -> Option<Vec<Dropinfo>> {
     let row = c.wild_gathers.get(&id)?;
-    if !visible(s, row)
+    if !visible(s, c, row, now, region)
         || row.object_list.is_empty()
         || wild.taken.get(&id).is_some_and(|t| *t > now)
     {
@@ -202,11 +215,12 @@ pub(crate) fn map(
     w: &WildState,
     c: &IslandConfig,
     now: u32,
+    region: &str,
     map_id: u32,
     reply: &mut Sc21214,
 ) {
     for (&id, row) in &c.wild_gathers {
-        if !visible(s, row) {
+        if !visible(s, c, row, now, region) {
             continue;
         }
         let until = w.taken.get(&id).copied().unwrap_or(0);
@@ -268,7 +282,7 @@ mod tests {
         let mut s = crate::island::snapshot::initial(7, None);
         let mut w = WildState::default();
         let mut reply = Sc21214::default();
-        map(&s, &w, &c, 10, 9, &mut reply);
+        map(&s, &w, &c, 10, "JP", 9, &mut reply);
         assert_eq!(reply.gather_list.len(), 1);
         assert_eq!(reply.fragment_list.len(), 1);
         let drops = take(&mut s, &mut w, &c, 10, "JP", 1).unwrap();
@@ -277,7 +291,7 @@ mod tests {
         assert!(take(&mut s, &mut w, &c, 11, "JP", 1).is_none());
         pick(&mut s, &c, 2).unwrap();
         let mut reply = Sc21214::default();
-        map(&s, &w, &c, 11, 9, &mut reply);
+        map(&s, &w, &c, 11, "JP", 9, &mut reply);
         assert_eq!(reply.gather_list[0].state, 1);
         assert!(reply.fragment_list.is_empty());
         let encoded = s.encode_to_vec();

@@ -36,8 +36,13 @@ impl Progress {
         self.attempts == 0
     }
 
-    pub(crate) fn project(&self, payload: &[u8], data: Option<&GameData>) -> Option<Vec<u8>> {
-        if self.is_empty() {
+    pub(crate) fn project(
+        &self,
+        payload: &[u8],
+        data: Option<&GameData>,
+        world_exp: u32,
+    ) -> Option<Vec<u8>> {
+        if self.is_empty() && world_exp == 0 {
             return Some(payload.to_vec());
         }
         let mut wire = WireMessage::parse(payload)?;
@@ -45,7 +50,7 @@ impl Progress {
         let mut exp = wire
             .last_varint(4)
             .unwrap_or(0)
-            .saturating_add(u64::from(self.exp));
+            .saturating_add(u64::from(self.exp) + u64::from(world_exp));
         while let Some(needed) = data
             .and_then(|data| data.user_level_exp(level))
             .filter(|&needed| needed <= exp)
@@ -115,7 +120,7 @@ fn activity_fleet_id(doc: &PlayerDocument, activity: &Activityinfo, ships: &[u32
     fleet_id(activity, ships)
 }
 
-fn add_commander_exp(
+pub(super) fn add_commander_exp(
     state: &mut MeowfficerState,
     ids: &[u32],
     gained: u32,
@@ -235,7 +240,7 @@ fn event_config<'a>(ctx: &Ctx<'a>, stage: u32) -> Option<(&'a Value, Option<Acti
         })
 }
 
-fn ship_state(
+pub(super) fn ship_state(
     doc: &PlayerDocument,
     roster: &Roster<'_>,
     id: u32,
@@ -254,7 +259,7 @@ fn ship_state(
     ))
 }
 
-fn is_submarine(data: &GameData, ship: &Shipinfo) -> bool {
+pub(super) fn is_submarine(data: &GameData, ship: &Shipinfo) -> bool {
     data.ship_statistics(ship.template_id)
         .is_some_and(|row| matches!(row.kind, Some(8 | 17 | 22)))
 }

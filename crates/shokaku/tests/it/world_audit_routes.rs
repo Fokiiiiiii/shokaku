@@ -225,8 +225,41 @@ fn world_sector_and_port_state_survive_relogin() {
     let Some(path) = common::rewrite_fixture(100, 10, false) else {
         return;
     };
+    use shokaku_core::wire::{WireField, WireMessage, WireValue};
+    let submarine = 2_000_002_u32;
+    let source = fs::read(&path).unwrap();
+    let mut input = source.as_slice();
+    let mut frames = Vec::new();
+    while let Some(mut frame) = read_frame(&mut input).unwrap() {
+        if frame.packet_id == 12001 {
+            let mut dock = WireMessage::parse(&frame.payload).unwrap();
+            let mut ship = WireMessage::parse(dock.length_delimited(1).unwrap()).unwrap();
+            ship.set_varint(1, u64::from(submarine));
+            ship.set_varint(2, 1002);
+            dock.fields.push(WireField {
+                tag: 1,
+                value: WireValue::LengthDelimited(ship.encode()),
+            });
+            frame.payload = dock.encode();
+        } else if frame.packet_id == 11002 {
+            let mut summary = WireMessage::parse(&frame.payload).unwrap();
+            let count = summary.last_varint(3).unwrap();
+            summary.set_varint(3, count + 1);
+            frame.payload = summary.encode();
+        }
+        frames.extend(
+            shokaku::protocol::encode_frame(frame.packet_id, frame.packet_index, &frame.payload)
+                .unwrap(),
+        );
+    }
+    fs::write(&path, frames).unwrap();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
-    let ship = *snapshot.owned_ship_ids().iter().next().unwrap();
+    assert!(snapshot.owned_ship_ids().contains(&submarine));
+    let ship = *snapshot
+        .owned_ship_ids()
+        .iter()
+        .find(|&&id| id != submarine)
+        .unwrap();
     let (server, state_path, _, _) = common::start(&path, &snapshot);
     drop(server);
     let mut doc: serde_json::Value =
@@ -235,7 +268,7 @@ fn world_sector_and_port_state_survive_relogin() {
         "map_id": 11, "enter_map_id": 11, "map_template": 1011001,
         "camp": 1, "action_power": 200, "action_power_extra": 0,
         "last_recover_timestamp": 0, "exchange_count": 0, "row": 2, "column": 2,
-        "ship_ids": [ship, 999], "world_fleets": {"1":[999],"2":[ship]},
+        "ship_ids": [ship, 999, submarine], "world_fleets": {"1":[999],"2":[ship],"3":[submarine]},
         "active_fleet": 2, "fleet_positions": {"1":[2,1],"2":[2,2]},
         "ship_hp": {(ship.to_string()): 2000, "999": 3000},
         "world_items": {"100": 3, "2000009": 1}
@@ -271,6 +304,14 @@ fn world_sector_and_port_state_survive_relogin() {
             r#"{"999":{"effect_type":11},"37":{"effect_type":49}}"#,
         ),
         (
+            "world_expedition_data",
+            r#"{"210011":{"exp_world":[[1,200]]},"210012":{"exp_world":[[1,250]]}}"#,
+        ),
+        (
+            "ship_data_statistics",
+            r#"{"1002":{"name":"Support","nationality":1,"type":8,"rarity":2}}"#,
+        ),
+        (
             "world_item_data_template",
             r#"{"2000009":{"usage":"usage_world_healing","usage_arg":[1,1000]}}"#,
         ),
@@ -285,6 +326,12 @@ fn world_sector_and_port_state_survive_relogin() {
     ] {
         fs::write(tables.join(format!("{table}.json")), rows).unwrap();
     }
+    let levels = serde_json::Value::Object(
+        (1..=125)
+            .map(|level| (level.to_string(), serde_json::json!({"exp":10000})))
+            .collect(),
+    );
+    fs::write(tables.join("ship_level.json"), levels.to_string()).unwrap();
     let (server, _, mut auth) = common::launch(&path, &state_path, Some(&tables));
     common::login(&mut auth);
     let daily: Sc33414 = request(&mut auth, 33413, Cs33413 { r#type: 0 });
@@ -324,6 +371,10 @@ fn world_sector_and_port_state_survive_relogin() {
                 },
                 Elitefleetinfo {
                     ship_id_list: vec![999],
+                    ..Default::default()
+                },
+                Elitefleetinfo {
+                    ship_id_list: vec![submarine],
                     ..Default::default()
                 },
             ],
@@ -366,7 +417,7 @@ fn world_sector_and_port_state_survive_relogin() {
             Cs40001 {
                 system: 51,
                 data: stage,
-                ship_id_list: vec![ship],
+                ship_id_list: vec![ship, submarine],
                 ..Default::default()
             },
         );
@@ -378,15 +429,23 @@ fn world_sector_and_port_state_survive_relogin() {
                 system: 51,
                 data: stage,
                 score: Some(4),
-                statistics: vec![Statisticsinfo {
-                    ship_id: ship,
-                    hp_rest: 3000,
-                    ..Default::default()
-                }],
+                statistics: [ship, submarine]
+                    .into_iter()
+                    .map(|ship_id| Statisticsinfo {
+                        ship_id,
+                        hp_rest: 3000,
+                        ..Default::default()
+                    })
+                    .collect(),
                 ..Default::default()
             },
         );
         assert_eq!(a.result, 0);
+        assert_eq!(a.player_exp, 65);
+        assert_eq!(a.ship_exp_list[0].ship_id, ship);
+        assert!(a.ship_exp_list[0].exp > 0);
+        assert_eq!(a.ship_exp_list[1].ship_id, submarine);
+        assert!(a.ship_exp_list[1].exp > 0);
     }
     assert_eq!(map_op(&mut auth, 25, Some(11), None).result, 0);
     let cell = salvage.unwrap();
@@ -456,5 +515,157 @@ fn world_sector_and_port_state_survive_relogin() {
     let a = map_op(&mut auth, 26, None, None);
     assert_eq!(a.result, 0);
     assert_eq!(a.id.unwrap().random_id, 1);
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
+    assert_eq!(saved["battle_packets"]["world_player_exp"], 130);
+    assert!(saved["academy"]["ship_updates"][ship.to_string()].is_array());
+    fs::remove_file(state_path).unwrap();
+}
+
+#[test]
+fn world_sector_event_and_treasure_survive_relogin() {
+    let Some(path) = common::rewrite_fixture(100, 10, false) else {
+        return;
+    };
+    let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
+    let ship = *snapshot.owned_ship_ids().iter().next().unwrap();
+    let (server, state_path, _, _) = common::start(&path, &snapshot);
+    drop(server);
+    let mut doc: serde_json::Value =
+        serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
+    doc["world"] = serde_json::json!({
+        "map_id":11, "enter_map_id":11, "map_template":1011001,
+        "camp":1, "action_power":200, "action_power_extra":3,
+        "last_recover_timestamp":0, "exchange_count":0, "row":2, "column":2,
+        "progress":30, "ship_ids":[ship], "world_fleets":{"1":[ship]},
+        "active_fleet":1, "fleet_positions":{"1":[2,2]},
+        "world_items":{"110011":1},
+        "sectors":{"11":{"template":1011001,"enemies":{"210011":[2,3]},"events":{"1":[2,2]},"secured":false}}
+    });
+    fs::write(&state_path, doc.to_string()).unwrap();
+    let data = common::gamedata_dir();
+    let grid: Vec<_> = (0..7)
+        .flat_map(|r| (0..7).map(move |c| (r, c, true)))
+        .collect();
+    fs::write(
+        data.join("world_chapter_template.json"),
+        serde_json::json!({
+            "1011001":{"grids":grid,"difficulty":1},
+            "140006":{"grids":grid,"difficulty":6},
+            "1001001":{"grids":grid,"port_id":[1,"5 2"]}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    for (table, rows) in [
+        (
+            "world_chapter_random",
+            r#"{"1":{"entrance_ui":1,"template_id":[[1001001,100,0,9999]]},"20016":{"entrance_ui":3,"hazard_level":6,"enter_cost":100,"template_id":[[140006,100,0,9999]]}}"#,
+        ),
+        (
+            "world_chapter_colormask",
+            r#"{"11":{"teasure_chapter":[[110011,20016]]}}"#,
+        ),
+        (
+            "world_chapter_template_reset",
+            r#"{"140006":{"transport":0,"transport_colormask":0}}"#,
+        ),
+        ("world_event_data", r#"{"1":{"effect":[1,999]}}"#),
+        (
+            "world_effect_data",
+            r#"{"1":{"effect_type":1},"999":{"effect_type":11}}"#,
+        ),
+        ("box_data_template", r#"{"6":{"effect_id":10006,"type":1}}"#),
+    ] {
+        fs::write(data.join(format!("{table}.json")), rows).unwrap();
+    }
+    let (server, _, mut auth) = common::launch(&path, &state_path, Some(&data));
+    common::login(&mut auth);
+    let cell = Chaptercellpos { row: 2, column: 2 };
+    assert_ne!(map_op(&mut auth, 10, Some(999), Some(&cell)).result, 0);
+    let first = map_op(&mut auth, 10, Some(1), Some(&cell));
+    assert_eq!(first.result, 0);
+    assert!(first.drop_list.is_empty());
+    let event = first.pos_list[0]
+        .item_list
+        .iter()
+        .find(|item| item.item_type == 22)
+        .unwrap();
+    assert_eq!(event.effect_list, [999]);
+    drop(auth);
+    drop(server);
+    let (server, _, mut auth) = common::launch(&path, &state_path, Some(&data));
+    common::login(&mut auth);
+    let last = map_op(&mut auth, 10, Some(999), Some(&cell));
+    assert_eq!(last.drop_list[0].id, 100);
+    assert!(
+        !last.pos_list[0]
+            .item_list
+            .iter()
+            .any(|item| item.item_type == 22)
+    );
+    let move_to = |auth: &mut TcpStream, row, column| -> Sc33104 {
+        request(
+            auth,
+            33103,
+            Cs33103 {
+                act: 1,
+                group_id: 1,
+                act_arg_1: Some(row),
+                act_arg_2: Some(column),
+                ..Default::default()
+            },
+        )
+    };
+    let moved = move_to(&mut auth, 2, 3);
+    assert_eq!(moved.result, 0);
+    assert_eq!(
+        (moved.action_power, moved.action_power_extra),
+        (Some(200), Some(3))
+    );
+    assert_eq!(map_op(&mut auth, 8, None, None).result, 0);
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
+    assert_eq!(saved["world"]["round"], 2);
+    let retreat = map_op(&mut auth, 14, None, None);
+    assert_eq!(retreat.result, 0);
+    assert_eq!(
+        retreat.ai_act_list[0].move_path,
+        std::slice::from_ref(&cell)
+    );
+    let travel = Cs33103 {
+        act: 13,
+        group_id: 1,
+        act_arg_1: Some(20016),
+        act_arg_2: Some(11),
+        pos_list: vec![cell],
+    };
+    let arrived: Sc33104 = request(&mut auth, 33103, travel.clone());
+    assert_eq!(arrived.result, 0);
+    let map: Sc33107 = request(&mut auth, 33106, Cs33106 { id: 20016 });
+    let treasure = map
+        .map
+        .unwrap()
+        .pos_list
+        .into_iter()
+        .find(|cell| cell.item_list.iter().any(|item| item.item_type == 2))
+        .unwrap()
+        .pos;
+    assert_eq!(move_to(&mut auth, treasure.row, treasure.column).result, 0);
+    let opened = map_op(&mut auth, 2, None, None);
+    assert_eq!(opened.result, 0);
+    assert!(!opened.drop_list.is_empty());
+    assert!(
+        !opened.pos_list[0]
+            .item_list
+            .iter()
+            .any(|item| item.item_type == 2)
+    );
+    assert_ne!(map_op(&mut auth, 2, None, None).result, 0);
+    let returned = map_op(&mut auth, 26, None, None);
+    assert_eq!(returned.id.unwrap().random_id, 1);
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
+    assert!(saved["world"]["world_items"]["110011"].is_null());
+    assert_eq!(saved["world"]["world_items"]["100"], 40);
+    drop(auth);
+    drop(server);
     fs::remove_file(state_path).unwrap();
 }

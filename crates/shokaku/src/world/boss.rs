@@ -1,11 +1,14 @@
-use crate::{packet::Packet, proto};
+use crate::{
+    inventory::ledger::{Cost, DropKind, Inventory},
+    packet::Packet,
+    proto,
+};
 use serde::{Deserialize, Serialize};
 
 const INITIAL_BOSS_TEMPLATE_ID: u32 = 1;
 const INITIAL_BOSS_LEVEL: u32 = 1;
 const INITIAL_BOSS_HP: u32 = 50_000;
 pub(crate) const SYSTEM_WORLD_BOSS: u32 = 50;
-const INITIAL_BOSS_DURATION_SECONDS: u32 = 86_400;
 const INITIAL_BOSS_META_GROUP_ID: u32 = 970_701;
 const INITIAL_BOSS_KILL_SYNC_POINTS: u32 = 100;
 const VALID_SUPPORT_TYPES: std::ops::RangeInclusive<u32> = 1..=3;
@@ -62,20 +65,6 @@ impl WorldBossState {
             })
     }
 
-    fn ensure_boss(&mut self, commander: u32, now: u32) -> &mut BossRecord {
-        self.boss.get_or_insert_with(|| BossRecord {
-            id: commander.max(1),
-            template_id: INITIAL_BOSS_TEMPLATE_ID,
-            level: INITIAL_BOSS_LEVEL,
-            hp: INITIAL_BOSS_HP,
-            owner: commander,
-            last_time: now.saturating_add(INITIAL_BOSS_DURATION_SECONDS),
-            kill_time: 0,
-            fight_count: 0,
-            damage: 0,
-        })
-    }
-
     fn info(&self) -> Option<proto::WorldbossInfo> {
         self.boss.as_ref().map(|boss| proto::WorldbossInfo {
             id: boss.id,
@@ -99,7 +88,7 @@ pub(crate) fn begin(
     let now = ctx.clock.unix_seconds();
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let state = doc.world_boss.as_mut().ok_or(())?;
-        let boss = state.boss.as_ref().ok_or(())?;
+        let boss = state.boss.as_mut().ok_or(())?;
         if request.data != boss.id
             || boss.hp == 0
             || now >= boss.last_time
@@ -108,6 +97,28 @@ pub(crate) fn begin(
         {
             return Err(());
         }
+        let oil = super::boss_extra::oil_cost(ctx, boss.fight_count);
+        if oil > 0 {
+            let snapshot = ctx.snapshot.ok_or(())?;
+            let inventory = Inventory::from_login(
+                snapshot.payload(11003).ok_or(())?,
+                snapshot.payload(15001).ok_or(())?,
+            )
+            .ok_or(())?;
+            doc.inventory = Some(
+                inventory
+                    .spend(
+                        &doc.inventory.clone().unwrap_or_default(),
+                        &[Cost {
+                            kind: DropKind::Resource,
+                            id: 2,
+                            count: u64::from(oil),
+                        }],
+                    )
+                    .map_err(|_| ())?,
+            );
+        }
+        boss.fight_count = boss.fight_count.saturating_add(1);
         state.pending_boss = Some(boss.id);
         Ok(())
     })?;
@@ -129,12 +140,7 @@ fn apply_manual_damage(state: &mut WorldBossState, id: u32, damage: u32, now: u3
         return None;
     }
     state.pending_boss = None;
-    boss.damage = if boss.fight_count == 0 {
-        damage
-    } else {
-        boss.damage.max(damage)
-    };
-    boss.fight_count = boss.fight_count.saturating_add(1);
+    boss.damage = boss.damage.max(damage);
     boss.hp = boss.hp.saturating_sub(damage);
     if boss.hp == 0 {
         boss.kill_time = now;
@@ -164,6 +170,15 @@ pub(crate) fn finish(
     })?;
     let reply = crate::network::router::Reply::from(proto::Sc40004 {
         result: u32::from(result.is_err()),
+        mvp: if result.is_ok() {
+            request
+                .statistics
+                .iter()
+                .max_by_key(|stat| stat.damage_cause)
+                .map_or(0, |stat| stat.ship_id)
+        } else {
+            0
+        },
         ..Default::default()
     });
     Some(match result {
@@ -281,7 +296,6 @@ pub fn route(
             if !state.valid() {
                 return Err(());
             }
-            state.ensure_boss(commander.0, now);
             Ok(state.clone())
         })?
         .ok()?;
@@ -353,15 +367,12 @@ pub fn support(
     if !VALID_SUPPORT_TYPES.contains(&request.r#type) {
         return Some(proto::Sc34510 { result: 1 });
     }
-    let now = ctx.clock.unix_seconds();
     let result = ctx.player_state?.write(Some(commander.0), |document| {
-        let state = document
-            .world_boss
-            .get_or_insert_with(WorldBossState::default);
+        let state = document.world_boss.as_mut().ok_or(())?;
         if !state.valid() {
             return Err(());
         }
-        let boss = state.ensure_boss(commander.0, now);
+        let boss = state.boss.as_ref().ok_or(())?;
         if boss.hp == 0 {
             return Err(());
         }
@@ -389,9 +400,14 @@ pub fn submit_award(
         if request.boss_id != boss.id || boss.hp != 0 {
             return Err(());
         }
+        let meta_group = ctx
+            .gamedata
+            .and_then(|data| data.world_config("world_joint_boss_template", boss.template_id))
+            .and_then(|row| row["meta_id"].as_u64())
+            .unwrap_or(u64::from(INITIAL_BOSS_META_GROUP_ID)) as u32;
         let reward = proto::Dropinfo {
             r#type: 22,
-            id: INITIAL_BOSS_META_GROUP_ID,
+            id: meta_group,
             number: INITIAL_BOSS_KILL_SYNC_POINTS,
         };
         let meta = document
@@ -400,10 +416,7 @@ pub fn submit_award(
         if !meta.valid() {
             return Err(());
         }
-        let points = meta
-            .meta_points
-            .entry(INITIAL_BOSS_META_GROUP_ID)
-            .or_default();
+        let points = meta.meta_points.entry(meta_group).or_default();
         *points = points.saturating_add(INITIAL_BOSS_KILL_SYNC_POINTS);
         state.boss = None;
         state.pending_boss = None;

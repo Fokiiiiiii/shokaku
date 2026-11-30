@@ -31,6 +31,11 @@ fn island_purchase_unlocks_item_book_and_preserves_collection_history() {
             "island_shop_template",
             r#"{"10":{"shop_type":1,"goods_id":[101]}}"#,
         ),
+        ("island_season", r#"{"1":{"time":"always","shop_id":[10]}}"#),
+        (
+            "island_set",
+            r#"{"season_now":{"key_value_int":1,"key_value_varchar":""}}"#,
+        ),
         (
             "island_shop_normal_template",
             r#"{"10":{"exist_time":"always","unlock":[],"refresh_time":0}}"#,
@@ -69,8 +74,6 @@ fn island_purchase_unlocks_item_book_and_preserves_collection_history() {
     std::fs::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
     let (server, _, mut auth) = common::launch(&path, &state_path, Some(&data));
     common::login(&mut auth);
-    let shop: Sc21017 = request(&mut auth, 21016, Cs21016 { shop_id: 10 });
-    assert_eq!(shop.result, 0);
     let purchase = Cs21018 {
         goods_list: vec![Kvdata2 {
             key: 10,

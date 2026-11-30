@@ -11,6 +11,33 @@ const AUTO_BATTLE_SECONDS: u32 = 900;
 const AUTO_BATTLE_OIL_COSTS: [u32; 18] =
     [0, 40, 20, 20, 10, 10, 10, 10, 10, 5, 5, 5, 5, 5, 5, 5, 5, 1];
 
+pub(super) fn oil_cost(ctx: &crate::network::router::Ctx<'_>, previous: u32) -> u32 {
+    let index = previous as usize;
+    ctx.gamedata
+        .and_then(|data| data.gameset("joint_boss_oil_consume"))
+        .and_then(|row| row.description.as_ref())
+        .and_then(|row| row.as_array())
+        .and_then(|rows| rows.get(index).or_else(|| rows.last()))
+        .and_then(|value| value.as_u64())
+        .map_or_else(
+            || AUTO_BATTLE_OIL_COSTS[index.min(AUTO_BATTLE_OIL_COSTS.len() - 1)],
+            |cost| cost as u32,
+        )
+}
+
+pub(super) fn current_template(ctx: &crate::network::router::Ctx<'_>) -> Option<u32> {
+    let now = ctx.clock.unix_seconds();
+    let anchor = crate::island::shop::anchor(ctx.snapshot.map_or("JP", |s| s.region().code()));
+    ctx.gamedata?
+        .world_configs("world_joint_boss_template")
+        .filter_map(|(id, row)| {
+            let start = crate::island::config::timestamp(row["state"].get(0)?.clone(), anchor)?;
+            let end = crate::island::config::timestamp(row["state"].get(1)?.clone(), anchor)?;
+            (start <= now && now <= end).then_some(id)
+        })
+        .max()
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AutoBattleRecord {
@@ -108,7 +135,16 @@ pub fn activate(
     request: proto::Cs34521,
 ) -> Option<proto::Sc34522> {
     let archived = ARCHIVE_TEMPLATE_IDS.contains(&request.template_id);
-    let current = CURRENT_TEMPLATE_IDS.contains(&request.template_id);
+    let current = current_template(ctx).map_or_else(
+        || {
+            ctx.gamedata.is_none_or(|data| {
+                data.world_configs("world_joint_boss_template")
+                    .next()
+                    .is_none()
+            }) && CURRENT_TEMPLATE_IDS.contains(&request.template_id)
+        },
+        |id| id == request.template_id,
+    );
     if !archived && !current {
         return Some(proto::Sc34522 {
             result: 1,

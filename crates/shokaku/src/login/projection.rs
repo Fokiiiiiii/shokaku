@@ -907,7 +907,10 @@ pub fn project_with_data(
                 payload = crate::gm::event::project_shop_currency(&payload, state, now)?;
             }
             if let Some(battle) = &doc.battle_packets {
-                payload = battle.cooperative_progress.project(&payload, data)?;
+                payload =
+                    battle
+                        .cooperative_progress
+                        .project(&payload, data, battle.world_player_exp)?;
             }
             if let Some(name) = doc.commander.as_ref().and_then(|c| c.name.as_ref()) {
                 let mut m = WireMessage::parse(&payload)?;

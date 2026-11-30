@@ -122,9 +122,11 @@ fn commander_level(snapshot: &Snapshot, doc: &PlayerDocument, data: &GameData) -
         None => payload.to_vec(),
     };
     let projected = match &doc.battle_packets {
-        Some(battle) => battle
-            .cooperative_progress
-            .project(&projected, Some(data))?,
+        Some(battle) => {
+            battle
+                .cooperative_progress
+                .project(&projected, Some(data), battle.world_player_exp)?
+        }
         None => projected,
     };
     Some(proto::Sc11003::decode(projected.as_slice()).ok()?.level)

@@ -73,6 +73,8 @@ pub struct WorldProgress {
     pub discovered_cells: Vec<(u32, u32)>,
     #[serde(default)]
     pub round: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pending_battle: Option<u32>,
     #[serde(default)]
     pub order_times: BTreeMap<u32, u32>,
     #[serde(default)]
@@ -951,19 +953,7 @@ pub fn map_op(
                 if path.is_empty() || path.len() > 30 {
                     return Ok(false);
                 }
-                let cost = if world.map_id == TUTORIAL_MAP {
-                    0
-                } else {
-                    u32::try_from(path.len()).unwrap_or(u32::MAX)
-                };
-                if world.action_power.saturating_add(world.action_power_extra) < cost {
-                    return Ok(false);
-                }
-                let extra_before = world.action_power_extra;
-                world.action_power_extra = extra_before.saturating_sub(cost);
-                if cost > extra_before {
-                    world.action_power = world.action_power.saturating_sub(cost - extra_before);
-                }
+                world.round = world.round.saturating_add(1);
                 world.fleet_positions.insert(id, (row, column));
                 world.active_fleet = id;
                 world.row = row;
@@ -1043,7 +1033,6 @@ pub fn map_op(
                 world.column = position.1;
                 Ok(true)
             }
-            2 => Ok(true),
             8 => {
                 world.round = world.round.saturating_add(1);
                 response.cmd_collection_list.extend(
@@ -1080,7 +1069,7 @@ pub fn map_op(
                 world.world_task_events.insert(response.event_id);
                 Ok(true)
             }
-            10 | 25 | 26 | 28 => {
+            2 | 10 | 25 | 26 | 28 => {
                 let Some(data) = ctx.gamedata else {
                     return Err(());
                 };
@@ -1098,12 +1087,21 @@ pub fn map_op(
             27 => Ok(world.map_id == 1 && world.map_template == 1001001),
             14 => {
                 let id = request.group_id;
-                let Some((enemy, (row, column))) = world.battle_enemy() else {
-                    return Ok(false);
-                };
-                if !world.fleet_exists(id) || world.fleet_position(id) != (row, column) {
+                if !world.fleet_exists(id) {
                     return Ok(false);
                 }
+                let (row, column) = world.fleet_position(id);
+                let enemy = world
+                    .battle_enemy()
+                    .and_then(|(enemy, pos)| (pos == (row, column)).then_some(enemy));
+                let normal_enemy = world
+                    .sectors
+                    .get(&world.map_id)
+                    .is_some_and(|sector| sector.enemies.values().any(|&pos| pos == (row, column)));
+                if enemy.is_none() && !normal_enemy {
+                    return Ok(false);
+                }
+                let grid = world.grid(ctx.gamedata);
                 let Some((end_row, end_column)) = [
                     (row, column.saturating_sub(1)),
                     (row.saturating_sub(1), column),
@@ -1112,8 +1110,12 @@ pub fn map_op(
                 ]
                 .into_iter()
                 .find(|&(r, c)| {
-                    world.grid(ctx.gamedata).get(&(r, c)) == Some(&true)
+                    grid.get(&(r, c)) == Some(&true)
                         && !world.fleet_positions.values().any(|&pos| pos == (r, c))
+                        && !world
+                            .sectors
+                            .get(&world.map_id)
+                            .is_some_and(|sector| sector.enemies.values().any(|&pos| pos == (r, c)))
                 }) else {
                     return Ok(false);
                 };
@@ -1127,7 +1129,7 @@ pub fn map_op(
                     row: end_row,
                     column: end_column,
                 };
-                if enemy == TUTORIAL_ENEMY {
+                if enemy == Some(TUTORIAL_ENEMY) {
                     world_intro::hornet_finished(world, (end_row, end_column));
                 }
                 response.pos_list = world

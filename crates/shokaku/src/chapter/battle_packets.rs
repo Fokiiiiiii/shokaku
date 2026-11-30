@@ -24,6 +24,8 @@ pub struct BattlePacketState {
         skip_serializing_if = "super::cooperative::Progress::is_empty"
     )]
     pub(crate) cooperative_progress: super::cooperative::Progress,
+    #[serde(default)]
+    pub(crate) world_player_exp: u32,
 }
 
 const SYSTEM_DAILY: u32 = 2;
@@ -165,20 +167,28 @@ pub fn battle_begin(
         return crate::world::boss::begin(ctx, commander, request);
     }
     if request.system == crate::world::state::SYSTEM_WORLD {
-        let tutorial = ctx.player_state?.read(Some(commander.0), |doc| {
-            doc.world
-                .as_ref()
-                .filter(|world| world.map_id != 0)
-                .map(|world| {
-                    if world.has_scripted_battle() {
-                        world.tutorial_battle(request.data, &request.ship_id_list)
-                    } else {
-                        crate::world::sector::battle(world, request.data, &request.ship_id_list)
-                            .is_some()
-                    }
-                })
+        let tutorial = ctx.player_state?.write(Some(commander.0), |doc| {
+            let Some(world) = doc.world.as_ref().filter(|world| world.map_id != 0) else {
+                return Ok::<_, ()>(None);
+            };
+            let valid = if world.has_scripted_battle() {
+                world.tutorial_battle(request.data, &request.ship_id_list)
+            } else {
+                let submarines = world_submarines(ctx, doc, &request.ship_id_list);
+                crate::world::sector::battle(
+                    world,
+                    request.data,
+                    &request.ship_id_list,
+                    &submarines,
+                )
+                .is_some()
+            };
+            if valid {
+                doc.world.as_mut().ok_or(())?.pending_battle = Some(request.data);
+            }
+            Ok(Some(valid))
         })?;
-        if let Some(valid) = tutorial {
+        if let Some(valid) = tutorial.unwrap_or(Some(false)) {
             return Some(Sc40002 {
                 result: u32::from(!valid),
                 key: Some(ctx.clock.unix_seconds() % 10_000),
@@ -290,6 +300,144 @@ pub fn battle_finish(
     battle_finish_with_tasks(ctx, commander, request).map(|reply| reply.response)
 }
 
+fn world_submarines(
+    ctx: &crate::network::router::Ctx<'_>,
+    doc: &crate::player::document::PlayerDocument,
+    ships: &[u32],
+) -> BTreeSet<u32> {
+    let (Some(snapshot), Some(data), Some(world)) = (ctx.snapshot, ctx.gamedata, &doc.world) else {
+        return BTreeSet::new();
+    };
+    let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, doc);
+    ships
+        .iter()
+        .copied()
+        .filter(|id| {
+            world.world_fleets.values().any(|fleet| fleet.contains(id))
+                && super::cooperative::ship_state(doc, &roster, *id)
+                    .is_some_and(|(ship, _)| super::cooperative::is_submarine(data, &ship))
+        })
+        .collect()
+}
+
+fn world_battle_exp(
+    ctx: &crate::network::router::Ctx<'_>,
+    doc: &mut crate::player::document::PlayerDocument,
+    request: &Cs40003,
+    reply: &mut Sc40004,
+    scripted: bool,
+    submarines: &BTreeSet<u32>,
+) {
+    let (Some(snapshot), Some(data), Some(world)) = (ctx.snapshot, ctx.gamedata, &doc.world) else {
+        return;
+    };
+    let difficulty = data
+        .world_config("world_chapter_template", world.map_template)
+        .and_then(|row| row["difficulty"].as_u64())
+        .unwrap_or(1);
+    let expedition = data.world_config("world_expedition_data", request.data);
+    let scaled_exp = |key: &str| -> Option<u32> {
+        let table = expedition?[key].as_array()?;
+        let row = table
+            .iter()
+            .find(|row| row[0].as_u64() == Some(difficulty))
+            .or_else(|| table.first())?;
+        u32::try_from(row[1].as_u64()?).ok()
+    };
+    let stage = data.expedition(request.data);
+    let base = if scripted {
+        stage.and_then(|row| row.exp).unwrap_or_default() as u32
+    } else {
+        scaled_exp("exp_world").unwrap_or_default()
+    };
+    if base == 0 {
+        return;
+    }
+    let cat_exp = if scripted {
+        stage.and_then(|row| row.exp_commander).unwrap_or_default() as u32
+    } else {
+        scaled_exp("exp_commander_world").unwrap_or_default()
+    };
+    let active = world.active_fleet.max(1);
+    let cat_ids: Vec<_> = world
+        .fleet_commanders
+        .iter()
+        .filter(|&(group, _)| {
+            *group == active
+                || world
+                    .world_fleets
+                    .get(group)
+                    .is_some_and(|ships| ships.iter().any(|id| submarines.contains(id)))
+        })
+        .flat_map(|(_, cats)| cats.iter().map(|&(_, id)| id))
+        .filter(|id| request.commander_id_list.contains(id))
+        .collect();
+    let flagship = world
+        .world_fleets
+        .get(&world.active_fleet.max(1))
+        .unwrap_or(&world.ship_ids)
+        .first()
+        .copied();
+    let score = request.score.unwrap_or_default();
+    let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, doc);
+    let mut updates = Vec::new();
+    let mut seen = BTreeSet::new();
+    for stat in &request.statistics {
+        if !seen.insert(stat.ship_id) {
+            continue;
+        }
+        let Some((mut ship, mut wire)) = super::cooperative::ship_state(doc, &roster, stat.ship_id)
+        else {
+            continue;
+        };
+        let exp = scenario_ship_exp(
+            base,
+            score,
+            ship.energy,
+            flagship == Some(ship.id),
+            reply.mvp == ship.id,
+        );
+        if crate::fleet::naval_academy::add_ship_exp(&mut ship, exp, data).is_none() {
+            continue;
+        }
+        wire.set_varint(3, u64::from(ship.level));
+        wire.set_varint(4, u64::from(ship.exp));
+        updates.push((ship.id, wire.encode()));
+        reply.ship_exp_list.push(crate::proto::ShipExp {
+            ship_id: ship.id,
+            exp,
+            intimacy: 10_000,
+            energy: 0,
+        });
+    }
+    doc.academy
+        .get_or_insert_with(Default::default)
+        .ship_updates
+        .extend(updates);
+    if cat_exp > 0 && !cat_ids.is_empty() {
+        if doc.meowfficer.is_none()
+            && let Some(message) = snapshot
+                .payload(25001)
+                .and_then(|bytes| crate::proto::Sc25001::decode(bytes).ok())
+        {
+            doc.meowfficer = Some(crate::meowfficer::build::initial_state(message));
+        }
+        if let Some(state) = doc.meowfficer.as_mut() {
+            reply.commander_exp =
+                super::cooperative::add_commander_exp(state, &cat_ids, cat_exp, |template| {
+                    data.commander_templates()
+                        .find(|row| row.id == template)
+                        .map(|row| row.rarity)
+                });
+        }
+    }
+    if score > 1 && !reply.ship_exp_list.is_empty() {
+        reply.player_exp = 65;
+        let state = doc.battle_packets.get_or_insert_with(Default::default);
+        state.world_player_exp = state.world_player_exp.saturating_add(reply.player_exp);
+    }
+}
+
 pub(crate) fn battle_finish_with_tasks(
     ctx: &crate::network::router::Ctx<'_>,
     commander: crate::network::router::Commander,
@@ -314,17 +462,24 @@ pub(crate) fn battle_finish_with_tasks(
         })?
     {
         let result = state.write(Some(commander.0), |doc| {
+            let ships: Vec<_> = request.statistics.iter().map(|stat| stat.ship_id).collect();
+            let submarines = world_submarines(ctx, doc, &ships);
             let world = doc.world.as_mut().ok_or(())?;
-            let reply = if world.has_scripted_battle() {
+            if world.pending_battle != Some(request.data) {
+                return Err(());
+            }
+            let scripted = world.has_scripted_battle();
+            let mut reply = if scripted {
                 world.settle_tutorial_battle(
                     request.data,
                     request.score.unwrap_or_default(),
                     &request.statistics,
                 )
             } else {
-                crate::world::sector::finish(world, &request)
+                crate::world::sector::finish(world, &request, &submarines)
             }
             .ok_or(())?;
+            world.pending_battle = None;
             if let Some(data) = ctx.gamedata {
                 crate::world::tasks::refresh_progress(world, data);
             }
@@ -340,6 +495,7 @@ pub(crate) fn battle_finish_with_tasks(
                     ctx, doc, &request, true, level,
                 );
             }
+            world_battle_exp(ctx, doc, &request, &mut reply, scripted, &submarines);
             Ok::<_, ()>(reply)
         })?;
         return Some(

@@ -201,6 +201,11 @@ pub fn route(
                     ctx.clock.unix_seconds(),
                     &doc.region,
                 );
+                let now = ctx.clock.unix_seconds();
+                let anchor = super::shop::anchor(&doc.region);
+                for &id in data.island.normal_shops.keys() {
+                    super::shop::get_shop(&data.island, &mut snapshot, id, now, anchor);
+                }
             }
             super::order_submit::refresh_period(&mut snapshot, doc, ctx.clock.unix_seconds());
             let day = crate::island::trade::day_end(ctx.clock.unix_seconds(), &doc.region);

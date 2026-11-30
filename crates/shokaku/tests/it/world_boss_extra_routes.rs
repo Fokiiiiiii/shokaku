@@ -9,34 +9,29 @@ use shokaku::{
 
 #[test]
 fn world_boss_extra_routes_complete_formation_activation_and_auto_battle() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
+    let Some(path) = common::rewrite_fixture_custom(100, 0, false, |commander| {
+        commander
+            .resource_list
+            .retain(|resource| resource.r#type != 2);
+        commander
+            .resource_list
+            .push(Resource { r#type: 2, num: 50 });
+    }) else {
         eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
         return;
     };
-    let path = std::path::PathBuf::from(path);
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, _, mut auth) = common::start(&path, &snapshot);
     common::login(&mut auth);
 
     common::send(&mut auth, 34501, 11, &Cs34501 { r#type: 0 }.encode_to_vec());
     let response = read_frame(&mut auth).unwrap().unwrap();
-    let initial_boss = Sc34502::decode(response.payload.as_slice())
-        .unwrap()
-        .self_boss
-        .unwrap();
-    common::send(
-        &mut auth,
-        34519,
-        12,
-        &Cs34519 {
-            boss_id: initial_boss.id,
-            user_id: 190001,
-        }
-        .encode_to_vec(),
+    assert!(
+        Sc34502::decode(response.payload.as_slice())
+            .unwrap()
+            .self_boss
+            .is_none()
     );
-    let response = read_frame(&mut auth).unwrap().unwrap();
-    let formation = Sc34520::decode(response.payload.as_slice()).unwrap();
-    assert_eq!(formation.result, 0);
 
     drop(auth);
     drop(server);
@@ -58,6 +53,21 @@ fn world_boss_extra_routes_complete_formation_activation_and_auto_battle() {
     assert_eq!(activation.result, 0);
     let boss = activation.boss.unwrap();
     assert_eq!(boss.template_id, 1);
+    common::send(
+        &mut auth,
+        34519,
+        12,
+        &Cs34519 {
+            boss_id: boss.id,
+            user_id: 190001,
+        }
+        .encode_to_vec(),
+    );
+    let response = read_frame(&mut auth).unwrap().unwrap();
+    assert_eq!(
+        Sc34520::decode(response.payload.as_slice()).unwrap().result,
+        0
+    );
 
     let ship = *snapshot.owned_ship_ids().iter().next().unwrap();
     common::send(
@@ -78,6 +88,11 @@ fn world_boss_extra_routes_complete_formation_activation_and_auto_battle() {
         system: 50,
         data: boss.id,
         score: Some(1),
+        statistics: vec![Statisticsinfo {
+            ship_id: ship,
+            damage_cause: 10_000,
+            ..Default::default()
+        }],
         enemy_info: vec![Enemyinfo {
             enemy_id: 1,
             damage_taken: 10_000,
@@ -88,11 +103,10 @@ fn world_boss_extra_routes_complete_formation_activation_and_auto_battle() {
     for (index, expected) in [(21, 0), (22, 1)] {
         common::send(&mut auth, 40003, index, &finish.encode_to_vec());
         let reply = read_frame(&mut auth).unwrap().unwrap();
-        assert_eq!(
-            Sc40004::decode(reply.payload.as_slice()).unwrap().result,
-            expected
-        );
+        let reply = Sc40004::decode(reply.payload.as_slice()).unwrap();
+        assert_eq!(reply.result, expected);
         if expected == 0 {
+            assert_eq!(reply.mvp, ship);
             let update = read_frame(&mut auth).unwrap().unwrap();
             assert_eq!(update.packet_id, 34508);
             let hp = Sc34508::decode(update.payload.as_slice()).unwrap();
@@ -110,6 +124,48 @@ fn world_boss_extra_routes_complete_formation_activation_and_auto_battle() {
         .self_boss
         .unwrap();
     assert_eq!((after.hp, after.fight_count), (40_000, 1));
+    let begin = Cs40001 {
+        system: 50,
+        data: boss.id,
+        ship_id_list: vec![ship],
+        ..Default::default()
+    };
+    common::send(&mut auth, 40001, 24, &begin.encode_to_vec());
+    let frame = read_frame(&mut auth).unwrap().unwrap();
+    assert_eq!(Sc40002::decode(frame.payload.as_slice()).unwrap().result, 0);
+    let saved: shokaku::player::document::PlayerDocument =
+        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    assert_eq!(
+        saved
+            .world_boss
+            .as_ref()
+            .unwrap()
+            .boss
+            .as_ref()
+            .unwrap()
+            .fight_count,
+        2
+    );
+    let inventory = shokaku::inventory::ledger::Inventory::from_login(
+        snapshot.payload(11003).unwrap(),
+        snapshot.payload(15001).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        inventory
+            .effective(&saved.inventory.unwrap())
+            .balance(shokaku::inventory::ledger::DropKind::Resource, 2),
+        10
+    );
+    let mut retry = finish;
+    retry.enemy_info[0].damage_taken = 0;
+    common::send(&mut auth, 40003, 25, &retry.encode_to_vec());
+    let frame = read_frame(&mut auth).unwrap().unwrap();
+    assert_eq!(Sc40004::decode(frame.payload.as_slice()).unwrap().result, 0);
+    assert_eq!(read_frame(&mut auth).unwrap().unwrap().packet_id, 34508);
+    common::send(&mut auth, 40001, 26, &begin.encode_to_vec());
+    let frame = read_frame(&mut auth).unwrap().unwrap();
+    assert_ne!(Sc40002::decode(frame.payload.as_slice()).unwrap().result, 0);
 
     common::send(
         &mut auth,
@@ -145,7 +201,7 @@ fn world_boss_extra_routes_complete_formation_activation_and_auto_battle() {
     assert_eq!(stopped.result, 0);
     assert_eq!(stopped.count, 4);
     assert_eq!(stopped.damage, 40_000);
-    assert_eq!(stopped.oil, 90);
+    assert_eq!(stopped.oil, 60);
 
     common::send(&mut auth, 34501, 16, &Cs34501 { r#type: 0 }.encode_to_vec());
     let response = read_frame(&mut auth).unwrap().unwrap();
@@ -154,7 +210,7 @@ fn world_boss_extra_routes_complete_formation_activation_and_auto_battle() {
         .self_boss
         .unwrap();
     assert_eq!(boss.hp, 0);
-    assert_eq!(boss.fight_count, 5);
+    assert_eq!(boss.fight_count, 6);
     assert!(boss.kill_time > 0);
     common::send(
         &mut auth,

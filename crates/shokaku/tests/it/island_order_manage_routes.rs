@@ -64,7 +64,7 @@ fn island_order_manage_routes_complete() {
         .push(PbIslandOrderShipSlot {
             id: 301,
             state: 1,
-            load_time: 30,
+            load_time: 0,
             cost: vec![PbIslandOrderShipLoad {
                 id: 10,
                 num: 2,
@@ -93,6 +93,7 @@ fn island_order_manage_routes_complete() {
     std::fs::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
     let data = common::gamedata_dir();
     for (name, contents) in [
+        ("island_order_list", r#"{"301":{"type":3}}"#),
         (
             "island_chara_template",
             r#"{"10110":{"power":100,"upgrade_level":[10,1],"upgrade_material":[],"upgrade_power":[0,10],"skill_id":1,"skill_unlock":2}}"#,
@@ -155,7 +156,31 @@ fn island_order_manage_routes_complete() {
         .find(|slot| slot.id == 301)
         .unwrap();
     assert_eq!(slot.finish_num, 1);
-    assert!(slot.auto_time > loaded.get_time - 30);
+    let submitted = loaded.get_time;
+    let midnight = (submitted + 9 * 3600) / 86400 * 86400 - 9 * 3600;
+    let next = [midnight + 10800, midnight + 64800, midnight + 86400 + 10800]
+        .into_iter()
+        .find(|&time| time > submitted)
+        .unwrap();
+    assert_eq!(slot.auto_time, next);
+    common::send(
+        &mut auth,
+        21408,
+        2,
+        &Cs21408 {
+            r#type: 2,
+            ship_slot_id: 301,
+        }
+        .encode_to_vec(),
+    );
+    let claimed =
+        Sc21409::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice()).unwrap();
+    assert_eq!(claimed.result, 0);
+    let next_slot = claimed.slot;
+    assert_eq!(
+        (next_slot.state, next_slot.finish_num, next_slot.auto_time),
+        (1, 1, next)
+    );
     common::send(
         &mut auth,
         21418,

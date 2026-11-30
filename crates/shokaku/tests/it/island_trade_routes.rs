@@ -26,6 +26,10 @@ fn island_trade_routes_persist() {
         Sc21201::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice()).unwrap();
     drop(auth);
     drop(server);
+    island.island.public_data.treasure.price_list = vec![PbTreHistoryPrice {
+        timestamp: 1,
+        price: 200,
+    }];
     island
         .island
         .private_data
@@ -45,6 +49,17 @@ fn island_trade_routes_persist() {
     common::login(&mut auth);
     common::send(
         &mut auth,
+        21215,
+        2,
+        &Cs21215 { island_id: id }.encode_to_vec(),
+    );
+    let update = read_frame(&mut auth).unwrap().unwrap();
+    assert_eq!((update.packet_id, update.packet_index), (21242, 0));
+    let update = Sc21242::decode(update.payload.as_slice()).unwrap();
+    assert_eq!(update.island_id, id);
+    assert!(update.today_price.timestamp > 1);
+    common::send(
+        &mut auth,
         21243,
         2,
         &Cs21243 { island_id: id }.encode_to_vec(),
@@ -52,6 +67,7 @@ fn island_trade_routes_persist() {
     let price =
         Sc21244::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice()).unwrap();
     assert!((200..=850).contains(&price.today_price.price));
+    assert_eq!(price.today_price, update.today_price);
     common::send(
         &mut auth,
         21240,

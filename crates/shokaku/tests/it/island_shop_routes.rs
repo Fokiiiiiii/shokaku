@@ -3,7 +3,7 @@ use crate::common;
 use prost::Message;
 use shokaku::{
     login::{Region, snapshot::Snapshot},
-    proto::{Cs21016, Sc21017},
+    proto::{Cs21016, Cs21200, Sc21017, Sc21201},
     protocol::read_frame,
 };
 
@@ -57,9 +57,24 @@ fn island_shop_get_persists_configured_goods_across_restart() {
         std::fs::write(data.join(name), content).unwrap();
     }
     let request = Cs21016 { shop_id: 10 }.encode_to_vec();
+    let island_id = snapshot.authenticated_profile(190001).unwrap().commander_id;
     for _ in 0..2 {
         let (server, _, mut auth) = common::launch(&path, &state_path, Some(&data));
         common::login(&mut auth);
+        common::send(&mut auth, 21200, 41, &Cs21200 { island_id }.encode_to_vec());
+        let frame = read_frame(&mut auth).unwrap().unwrap();
+        assert_eq!(frame.packet_id, 21201);
+        let snapshot = Sc21201::decode(frame.payload.as_slice()).unwrap();
+        let shops = snapshot.island.private_data.unwrap().shop_list;
+        assert_eq!(
+            shops
+                .iter()
+                .find(|shop| shop.id == 10)
+                .unwrap()
+                .goods_list
+                .len(),
+            2
+        );
         common::send(&mut auth, 21016, 42, &request);
         let frame = read_frame(&mut auth).unwrap().unwrap();
         let response = Sc21017::decode(frame.payload.as_slice()).unwrap();
