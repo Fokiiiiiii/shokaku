@@ -288,24 +288,27 @@ pub fn add_blacklist(ctx: &Ctx<'_>, commander: Commander, request: Cs50109) -> O
     let rivals = ctx.player_state?.read(Some(commander.0), |doc| {
         doc.exercise_rivals.clone().unwrap_or_default()
     })?;
-    let Some(rival) = rivals.iter().find(|r| r.id == request.id && r.id != 0) else {
-        return Some(Sc50110 {
-            result: RESULT_INVALID,
+    let rival = rivals
+        .iter()
+        .find(|r| r.id == request.id)
+        .map(|rival| PlayerInfo {
+            id: rival.id,
+            name: rival.name.clone(),
+            lv: rival.level,
+            display: None,
         });
-    };
-    if rival.name.is_empty() {
-        return Some(Sc50110 {
-            result: RESULT_INVALID,
-        });
-    }
-    let profile = PlayerInfo {
-        id: rival.id,
-        name: rival.name.clone(),
-        lv: rival.level,
-        display: None,
-    };
     let state = ctx.player_state?;
     let result = state.write(Some(commander.0), move |doc| {
+        let peer = doc
+            .local_peers
+            .get(&request.id)
+            .and_then(|peer| peer.profile())
+            .map(|profile| PlayerInfo {
+                id: profile.id,
+                name: profile.name,
+                lv: profile.lv,
+                display: profile.display,
+            });
         let social = doc.friend_social.get_or_insert(fallback);
         let is_friend = social
             .friends
@@ -326,6 +329,16 @@ pub fn add_blacklist(ctx: &Ctx<'_>, commander: Commander, request: Cs50109) -> O
         if social.blacklist.len() >= MAX_BLACKLIST {
             return Ok(RESULT_INVALID);
         }
+        let profile = social
+            .requests
+            .iter()
+            .filter_map(|bytes| MsgInfo::decode(bytes.as_slice()).ok().map(|msg| msg.player))
+            .find(|player| player.id == request.id)
+            .or(peer)
+            .or(rival);
+        let Some(profile) = profile.filter(|profile| !profile.name.is_empty()) else {
+            return Ok(RESULT_INVALID);
+        };
         social.blacklist.push(profile.encode_to_vec());
         Ok(RESULT_OK)
     });

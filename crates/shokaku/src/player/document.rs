@@ -241,6 +241,8 @@ pub struct PlayerDocument {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_room_id: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unlocked_emojis: Option<std::collections::BTreeSet<u32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub theme_lists: Option<crate::backyard::theme_lists::ThemeLists>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub theme_reports: Option<crate::backyard::theme_lifecycle::ThemeReports>,
@@ -278,6 +280,8 @@ pub struct PlayerDocument {
         Option<Vec<crate::fleet::technology::FleetTechnologyAttrAddition>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub friend_social: Option<crate::social::friend_social::FriendSocialState>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub local_peers: BTreeMap<u32, crate::social::friend_social_extra::LocalPeer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub social_messages: Option<crate::social::chat::SocialMessageState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -686,6 +690,7 @@ impl Default for PlayerDocument {
             fleet_technology: None,
             fleet_technology_attr_additions: None,
             friend_social: None,
+            local_peers: BTreeMap::new(),
             social_messages: None,
             new_educate: None,
             world: None,
@@ -733,6 +738,7 @@ impl Default for PlayerDocument {
             commission_offers: BTreeMap::new(),
             chapter_auto_run: None,
             chat_room_id: None,
+            unlocked_emojis: None,
             region: String::new(),
             account_id: 0,
             commander_id: 0,

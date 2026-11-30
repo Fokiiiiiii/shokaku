@@ -20,7 +20,7 @@ use std::{fs, path::Path};
 #[test]
 fn assist_lookup_preserves_request_order_and_mode() {
     let dir = common::gamedata_dir();
-    let snapshot = fixture(&dir);
+    let snapshot = fixture(&dir, 1);
     let state = load_state(&dir, &snapshot);
     fs::write(
         dir.join("ship_data_statistics.json"),

@@ -89,10 +89,31 @@ pub fn key_group(_ctx: &Ctx<'_>, _commander: Commander, _request: Cs11515) -> Op
     })
 }
 
-pub fn emoji_info(_ctx: &Ctx<'_>, _commander: Commander, _request: Cs11601) -> Option<Sc11602> {
-    Some(Sc11602 {
-        emoji_list: Vec::new(),
-    })
+pub fn emoji_info(ctx: &Ctx<'_>, commander: Commander, _request: Cs11601) -> Option<Sc11602> {
+    use prost::Message;
+    let mut emoji_list: Vec<u32> = ctx
+        .player_state
+        .and_then(|state| state.read(Some(commander.0), |doc| doc.unlocked_emojis.clone()))
+        .flatten()
+        .map(|ids| ids.into_iter().collect())
+        .or_else(|| {
+            let snapshot = ctx.snapshot?;
+            Some(Sc11602::decode(snapshot.payload(11602)?).ok()?.emoji_list)
+        })
+        .unwrap_or_default();
+    if let Some(data) = ctx.gamedata.filter(|data| !data.emoji_templates.is_empty()) {
+        emoji_list.retain(|id| {
+            data.emoji_templates
+                .get(id)
+                .and_then(|row| row.get("achieve"))
+                .and_then(serde_json::Value::as_u64)
+                == Some(1)
+        });
+    }
+    emoji_list.retain(|id| *id != 0);
+    emoji_list.sort_unstable();
+    emoji_list.dedup();
+    Some(Sc11602 { emoji_list })
 }
 
 pub fn fetch(ctx: &Ctx<'_>, commander: Commander, _request: Cs11603) -> Option<Sc11604> {

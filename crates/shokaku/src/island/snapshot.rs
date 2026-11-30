@@ -91,9 +91,22 @@ pub fn route(
     request: Cs21200,
 ) -> Option<Sc21201> {
     if request.island_id != commander.0 {
-        let mut overview = initial(request.island_id, ctx.gamedata);
+        let peer = ctx
+            .player_state
+            .and_then(|state| {
+                state.read(Some(commander.0), |doc| {
+                    doc.local_peers
+                        .get(&request.island_id)
+                        .and_then(|peer| peer.island())
+                })
+            })
+            .flatten();
+        let mut overview = peer.unwrap_or_else(|| {
+            let mut overview = initial(request.island_id, ctx.gamedata);
+            overview.player_position = PbPlayerPosRecord::default();
+            overview
+        });
         overview.island.private_data = None;
-        overview.player_position = PbPlayerPosRecord::default();
         return Some(overview);
     }
     let state = ctx.player_state?;

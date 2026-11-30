@@ -24,7 +24,12 @@ packet!(Record, Cs21229, Sc21210, 21229, 0);
 packet!(Reconnect, Cs21230, Sc21231, 21230, 21231);
 
 pub fn enter_map(ctx: &Ctx<'_>, commander: Commander, req: Cs21213) -> Option<Sc21214> {
-    if req.island_id != commander.0 || req.map_id == 0 {
+    let state = ctx.player_state?;
+    if req.map_id == 0
+        || !state.read(Some(commander.0), |doc| {
+            super::presence::matches_island(doc, req.island_id)
+        })?
+    {
         return Some(Sc21214 {
             result: 1,
             ..Default::default()
@@ -33,10 +38,15 @@ pub fn enter_map(ctx: &Ctx<'_>, commander: Commander, req: Cs21213) -> Option<Sc
     let now = ctx.clock.unix_seconds();
     ctx.player_state?
         .write_island_presence(commander.0, Some(now), |doc| {
+            if !super::presence::matches_island(doc, req.island_id) {
+                return Err(());
+            }
+            let other = req.island_id != doc.commander_id;
             let presence = doc.island_presence.get_or_insert_with(Default::default);
             presence.map_id = req.map_id;
             let object_list = presence
                 .object
+                .filter(|_| !other)
                 .map(|(kind, id, slot_id, status)| PbObject {
                     id,
                     r#type: kind,
@@ -54,13 +64,27 @@ pub fn enter_map(ctx: &Ctx<'_>, commander: Commander, req: Cs21213) -> Option<Sc
                 ..Default::default()
             };
             if let Some(data) = ctx.gamedata {
-                let snapshot = match &doc.island {
-                    Some(saved) => Sc21201::decode(saved.snapshot.as_slice()).map_err(|_| ())?,
-                    None => crate::island::snapshot::initial(commander.0, ctx.gamedata),
+                let snapshot = if other {
+                    doc.local_peers
+                        .get(&req.island_id)
+                        .and_then(|peer| peer.island())
+                        .ok_or(())?
+                } else {
+                    match &doc.island {
+                        Some(saved) => {
+                            Sc21201::decode(saved.snapshot.as_slice()).map_err(|_| ())?
+                        }
+                        None => crate::island::snapshot::initial(commander.0, ctx.gamedata),
+                    }
+                };
+                let wild = if other {
+                    Default::default()
+                } else {
+                    doc.island_wild.clone().unwrap_or_default()
                 };
                 crate::island::wild::map(
                     &snapshot,
-                    &doc.island_wild.clone().unwrap_or_default(),
+                    &wild,
                     &data.island,
                     now,
                     req.map_id,
@@ -73,10 +97,13 @@ pub fn enter_map(ctx: &Ctx<'_>, commander: Commander, req: Cs21213) -> Option<Sc
 }
 
 pub fn heartbeat(ctx: &Ctx<'_>, commander: Commander, req: Option<Cs21215>) {
-    if !req.is_some_and(|r| r.island_id == commander.0) {
-        return;
-    }
-    if let Some(state) = ctx.player_state {
+    if let Some(state) = ctx.player_state
+        && req.is_some_and(|r| {
+            state.read(Some(commander.0), |doc| {
+                super::presence::matches_island(doc, r.island_id)
+            }) == Some(true)
+        })
+    {
         state.refresh_island_heartbeat(commander.0, ctx.clock.unix_seconds());
     }
 }
@@ -103,13 +130,14 @@ pub fn record(ctx: &Ctx<'_>, commander: Commander, req: Option<Cs21229>) {
 }
 
 pub fn reconnect(ctx: &Ctx<'_>, commander: Commander, req: Cs21230) -> Option<Sc21231> {
-    let active = req.island_id == commander.0
-        && ctx
-            .player_state?
-            .island_heartbeat(commander.0)
-            .is_some_and(|heartbeat| {
-                ctx.clock.unix_seconds().saturating_sub(heartbeat) <= PRESENCE_TIMEOUT_SECONDS
-            });
+    let state = ctx.player_state?;
+    let active = state.read(Some(commander.0), |doc| {
+        super::presence::matches_island(doc, req.island_id)
+    })? && state
+        .island_heartbeat(commander.0)
+        .is_some_and(|heartbeat| {
+            ctx.clock.unix_seconds().saturating_sub(heartbeat) <= PRESENCE_TIMEOUT_SECONDS
+        });
     Some(Sc21231 {
         result: u32::from(!active),
     })

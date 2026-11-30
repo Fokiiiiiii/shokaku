@@ -25,7 +25,7 @@ fn island_order_submit_replace_and_urgent_routes_persist() {
     .unwrap();
     std::fs::write(
         data.join("island_item_data_template.json"),
-        r#"{"10":{"type":1,"group_max":99,"rarity":1,"order_price":10,"tech_id":0}}"#,
+        r#"{"10":{"type":1,"group_max":99,"rarity":1,"order_price":10,"tech_id":0},"11":{"type":1,"group_max":99,"rarity":1,"order_price":20,"tech_id":0}}"#,
     )
     .unwrap();
     std::fs::write(
@@ -97,6 +97,7 @@ fn island_order_submit_replace_and_urgent_routes_persist() {
         Sc21404::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice()).unwrap();
     assert_eq!(replaced.result, 0);
     assert_eq!(replaced.slot.id, 3);
+    assert_ne!(replaced.slot.cost[0].id, 10);
     assert!(replaced.slot.submit_time > 0);
     common::send(&mut auth, 21405, 4, &Cs21405 { slot_id: 2 }.encode_to_vec());
     let urgent =

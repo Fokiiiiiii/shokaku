@@ -151,17 +151,56 @@ fn reset(
     Some((orders.ship_refresh, entries))
 }
 pub fn refresh(ctx: &Ctx<'_>, commander: Commander, req: Cs21429) -> Option<Sc21430> {
+    if req.slot_id != 0 {
+        let result = transaction(ctx, commander, |s, c, now| {
+            let finished = &s.island.public_data.tech.finish_list;
+            let slot = s
+                .island
+                .private_data
+                .as_mut()?
+                .order_system
+                .ship_slot_list
+                .iter_mut()
+                .find(|slot| {
+                    slot.id == req.slot_id
+                        && slot.state == 1
+                        && slot.get_time <= now
+                        && slot.cost.iter().all(|item| item.state == 0)
+                })?;
+            *slot = make_ship(
+                c,
+                slot.id,
+                slot.finish_num,
+                slot.auto_time,
+                finished,
+                &mut random,
+            )?;
+            Some(slot.clone())
+        })?;
+        return Some(match result {
+            Ok(slot) => Sc21430 {
+                slot: Some(slot),
+                ..Default::default()
+            },
+            Err(_) => Sc21430 {
+                result: 1,
+                ..Default::default()
+            },
+        });
+    }
     Some(
         match transaction(ctx, commander, |s, c, n| reset(s, c, n, &req, &mut random))? {
             Ok((next_time, appoint_list)) => Sc21430 {
                 result: 0,
                 next_time,
                 appoint_list,
+                slot: None,
             },
             Err(_) => Sc21430 {
                 result: 1,
                 next_time: 0,
                 appoint_list: vec![],
+                slot: None,
             },
         },
     )
