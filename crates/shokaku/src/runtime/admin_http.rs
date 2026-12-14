@@ -203,6 +203,7 @@ struct Api {
 impl Api {
     fn serve(&self, stream: &mut TcpStream) -> io::Result<()> {
         let timeout = Some(Duration::from_secs(3));
+        stream.set_nonblocking(false)?;
         stream.set_read_timeout(timeout)?;
         stream.set_write_timeout(timeout)?;
         let mut allow = None;
@@ -553,6 +554,59 @@ mod tests {
         assert_eq!(origin.err().unwrap().status, 403);
     }
 
+    fn api(address: SocketAddr, clients: Arc<Clients>) -> Api {
+        Api {
+            handlers: Handlers {
+                region: Region::Jp,
+                relay: None,
+                router: Arc::default(),
+                gm: true,
+                grant: Arc::default(),
+                gamedata: Arc::default(),
+                lobby: Arc::new(Lobby::new(Region::Jp, address, None).unwrap()),
+                snapshot: Arc::default(),
+                created_snapshot: Arc::default(),
+                level_snapshot: Arc::default(),
+                gateway: Arc::default(),
+                player_state: Arc::default(),
+                version_check: Arc::default(),
+                live_clock: false,
+                observe_packets: false,
+                frame_log: None,
+            },
+            account: Some(Commander(42)),
+            clients,
+        }
+    }
+
+    #[test]
+    fn admin_reads_a_body_that_arrives_after_the_headers() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let api = api(address, Arc::default());
+        let client = thread::spawn(move || {
+            let mut stream = TcpStream::connect(address).unwrap();
+            stream
+                .write_all(b"POST /api/nothing HTTP/1.1\r\nContent-Length: 2\r\n\r\n")
+                .unwrap();
+            thread::sleep(Duration::from_millis(100));
+            stream.write_all(b"{}").unwrap();
+            let mut reply = String::new();
+            stream.read_to_string(&mut reply).unwrap();
+            reply
+        });
+        let mut stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(_) => thread::sleep(Duration::from_millis(5)),
+            }
+        };
+        api.serve(&mut stream).unwrap();
+        drop(stream);
+        assert!(client.join().unwrap().starts_with("HTTP/1.1 404"));
+    }
+
     #[test]
     fn admin_push_precedes_the_game_reply_to_a_concurrent_change() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -582,28 +636,7 @@ mod tests {
         let timeout = Duration::from_secs(3);
         stream.set_read_timeout(Some(timeout)).unwrap();
         connection.recv_timeout(timeout).unwrap();
-        let api = Api {
-            handlers: Handlers {
-                region: Region::Jp,
-                relay: None,
-                router: Arc::default(),
-                gm: true,
-                grant: Arc::default(),
-                gamedata: Arc::default(),
-                lobby: Arc::new(Lobby::new(Region::Jp, address, None).unwrap()),
-                snapshot: Arc::default(),
-                created_snapshot: Arc::default(),
-                level_snapshot: Arc::default(),
-                gateway: Arc::default(),
-                player_state: Arc::default(),
-                version_check: Arc::default(),
-                live_clock: false,
-                observe_packets: false,
-                frame_log: None,
-            },
-            account: Some(commander),
-            clients,
-        };
+        let api = api(address, clients);
         let (applying, apply_started) = mpsc::channel();
         let (release, released) = mpsc::channel();
         let admin = thread::spawn(move || {

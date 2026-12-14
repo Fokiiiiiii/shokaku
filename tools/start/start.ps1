@@ -10,6 +10,7 @@ $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $work = Join-Path $root '.shokaku'
 $pidFile = Join-Path $work 'processes.json'
+$emulatorFile = Join-Path $work 'emulator.json'
 
 function Get-RecordedProcess($Record) {
     $process = Get-Process -Id $Record.id -ErrorAction SilentlyContinue
@@ -131,6 +132,18 @@ try {
     if ($Stop) {
         Stop-RecordedProcesses $records
         if (Test-Path -LiteralPath $pidFile) { Remove-Item -LiteralPath $pidFile }
+        if (Test-Path -LiteralPath $emulatorFile) {
+            $emulator = Get-Content -LiteralPath $emulatorFile -Raw | ConvertFrom-Json
+            $adb = $emulator.adb
+            $config = @{ adbSerial = $emulator.serial }
+            if (Invoke-Adb -Arguments @('get-state') -Probe) {
+                $null = Invoke-Adb -Arguments @('shell', 'settings', 'put', 'global', 'http_proxy', ':0')
+                $null = Invoke-Adb -Arguments @('shell', "su -c 'iptables -t nat -F OUTPUT'") -Probe
+                Remove-Item -LiteralPath $emulatorFile
+            } else {
+                Write-Warning 'エミュレータに接続できないため、プロキシ設定は残っています。起動してから stop.bat を再実行してください。'
+            }
+        }
         return
     }
     foreach ($record in $records) {
@@ -295,6 +308,8 @@ try {
         $null = Invoke-Adb -Arguments @('push', (Join-Path $PSScriptRoot 'ca.sh'), '/data/local/tmp/ca.sh')
         $null = Invoke-Adb -Arguments @('shell', "su -c 'sh /data/local/tmp/ca.sh $hash'")
         $ip = $advertise.Address.ToString()
+        ConvertTo-Json -InputObject @{ adb = $adb; serial = $config.adbSerial } |
+            Set-Content -LiteralPath $emulatorFile -Encoding utf8
         $null = Invoke-Adb -Arguments @('shell', 'settings', 'put', 'global', 'http_proxy', "${ip}:$($config.proxyPort)")
         $subnet = $ip -replace '\.[0-9]+$', '.0/24'
         $null = Invoke-Adb -Arguments @('shell', "su -c 'iptables -t nat -F OUTPUT; iptables -t nat -A OUTPUT -p tcp --dport 80 ! -d $subnet -j DNAT --to-destination $advertise'")
