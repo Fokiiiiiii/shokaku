@@ -62,7 +62,7 @@ fn amagi_session_replay() {
     let profile = snapshot.authenticated_profile(account_id).unwrap();
     let state = crate::support::temp_dir()
         .join(format!("shokaku-amagi-replay-{}.json", std::process::id()));
-    fs::write(&state, serde_json::json!({"region":"JP", "account_id":account_id, "commander_id":profile.commander_id, "exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]}, "guild_membership":"not_joined"}).to_string()).unwrap();
+    crate::support::state::write(&state, serde_json::json!({"region":"JP", "account_id":account_id, "commander_id":profile.commander_id, "exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]}, "guild_membership":"not_joined"}).to_string()).unwrap();
     let mut server = Server(
         crate::support::server_command()
             .arg("127.0.0.1:0")
@@ -175,6 +175,6 @@ fn amagi_session_replay() {
         }
     }
     let _ = fs::remove_file(&state);
-    let _ = fs::remove_file(state.with_extension("json.lock"));
+    let _ = fs::remove_file(state.with_extension("redb.lock"));
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

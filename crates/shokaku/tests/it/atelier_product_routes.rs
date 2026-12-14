@@ -16,10 +16,10 @@ fn atelier_product_persists_after_synthesis() {
     let (initial_server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((initial_server, unauth, auth));
     let mut state: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     state["atelier"] =
         serde_json::json!({"act_id":50117,"materials":{"1":2},"recipes":{},"slots":{}});
-    std::fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
     let data_path = state_path.with_extension("data");
     std::fs::create_dir_all(&data_path).unwrap();
     for (name, value) in [
@@ -114,7 +114,7 @@ fn atelier_product_persists_after_synthesis() {
     assert_eq!(info.pt.k, 0);
     drop((auth, server));
     let state: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert!(state["atelier"]["materials"].get("1").is_none());
     assert_eq!(state["atelier"]["recipes"]["1"], 2);
     assert_eq!(state["atelier"]["materials"]["2"], 2);

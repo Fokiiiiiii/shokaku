@@ -20,7 +20,7 @@ fn cat_names_and_presets_persist_over_relogin() {
     let root = crate::support::temp_dir().join(format!("shokaku-cat-fleet-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
     let state = root.join("state.json");
-    std::fs::write(&state, serde_json::json!({"region":"JP", "account_id":190001, "commander_id":profile.commander_id, "exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]}, "guild_membership":"not_joined", "meowfficer":{"commanders":{"9":{"template_id":1,"level":1,"exp":0,"is_locked":0,"ability_time":0,"used_pt":0,"name":"","rename_time":0,"home_clean_time":null,"home_play_time":null,"home_feed_time":null}}}}).to_string()).unwrap();
+    crate::support::state::write(&state, serde_json::json!({"region":"JP", "account_id":190001, "commander_id":profile.commander_id, "exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]}, "guild_membership":"not_joined", "meowfficer":{"commanders":{"9":{"template_id":1,"level":1,"exp":0,"is_locked":0,"ability_time":0,"used_pt":0,"name":"","rename_time":0,"home_clean_time":null,"home_play_time":null,"home_feed_time":null}}}}).to_string()).unwrap();
     let (server, _, mut client) = common::launch(&snapshot, &state, None);
     common::login(&mut client);
     common::send(
@@ -71,7 +71,7 @@ fn cat_names_and_presets_persist_over_relogin() {
     drop(client);
     drop(server);
     let saved: shokaku::player::document::PlayerDocument =
-        serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+        crate::support::state::current(&state).unwrap();
     let snap = Snapshot::load(&snapshot, Region::Jp, 190001).unwrap();
     let request = shokaku::protocol::Frame {
         packet_id: 11001,

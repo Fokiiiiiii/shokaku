@@ -40,7 +40,7 @@ pub fn realize(
     request: proto::Cs12404,
 ) -> Option<proto::Sc12405> {
     let snapshot = ctx.snapshot?;
-    let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
+    let inventory = Inventory::starting(snapshot)?;
     let ledger = ctx.player_state?.read(Some(commander.0), |doc| {
         doc.inventory.clone().unwrap_or_default()
     })?;

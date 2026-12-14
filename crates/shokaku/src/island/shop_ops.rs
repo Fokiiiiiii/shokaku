@@ -211,7 +211,7 @@ fn transaction<T>(
     ) -> Option<(T, Ledger)>,
 ) -> Option<Result<T, ()>> {
     let login = ctx.snapshot?;
-    let inventory = Inventory::from_login(login.payload(11003)?, login.payload(15001)?)?;
+    let inventory = Inventory::starting(login)?;
     ctx.player_state?
         .write(Some(commander.0), |doc| {
             let mut snapshot = match &doc.island {
@@ -219,15 +219,19 @@ fn transaction<T>(
                 None => crate::island::snapshot::initial(commander.0, ctx.gamedata),
             };
             let ledger = doc.inventory.clone().unwrap_or_default();
+            let mut awards = Default::default();
             let (value, ledger) = f(
                 &mut snapshot,
                 &inventory,
                 ledger,
                 &doc.region,
                 ctx.clock.unix_seconds(),
-                &mut doc.shop_activity_points,
+                &mut awards,
             )
             .ok_or(())?;
+            for (id, count) in awards {
+                doc.credit_activity(id, count).ok_or(())?;
+            }
             let saved = crate::island::snapshot::IslandState {
                 snapshot: snapshot.encode_to_vec(),
             };

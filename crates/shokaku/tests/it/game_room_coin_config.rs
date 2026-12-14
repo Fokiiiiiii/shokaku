@@ -22,7 +22,7 @@ fn exchange_reads_configured_price_and_persists_charge() {
         r#"{"game_coin_max":{"key_value":40},"game_coin_initial":{"key_value":10},"game_coin_gold":{"key_value":0,"description":{"1":{"1":0,"2":123}}}}"#,
     )
     .unwrap();
-    std::fs::write(&state_path, serde_json::json!({"region":"JP","account_id":190001,"commander_id":profile.commander_id,"exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]},"guild_membership":"not_joined","inventory":{"deltas":[{"kind":"Resource","id":1,"amount":10000}]},"game_room_push":Sc26120::default().encode_to_vec()}).to_string()).unwrap();
+    crate::support::state::write(&state_path, serde_json::json!({"region":"JP","account_id":190001,"commander_id":profile.commander_id,"exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]},"guild_membership":"not_joined","inventory":{"deltas":[{"kind":"Resource","id":1,"amount":10000}]},"game_room_push":Sc26120::default().encode_to_vec()}).to_string()).unwrap();
     let (_server, _unauth, mut client) = common::launch(&path, &state_path, Some(&data));
     common::login(&mut client);
     common::send(&mut client, 26124, 3, &Cs26124 { times: 2 }.encode_to_vec());
@@ -33,7 +33,7 @@ fn exchange_reads_configured_price_and_persists_charge() {
         0
     );
     let document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     let deltas = document["inventory"]["deltas"].as_array().unwrap();
     assert!(deltas.iter().any(|v| v["id"] == 1 && v["amount"] == 9754));
     assert!(deltas.iter().any(|v| v["id"] == 11 && v["amount"] == 2));

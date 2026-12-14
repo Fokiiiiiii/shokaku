@@ -17,9 +17,9 @@ fn world_orders_repair_and_detect_persist() {
     let (server, state_path, _, _) = common::start(&path, &snapshot);
     drop(server);
     let mut document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     document["world"] = serde_json::json!({"map_id":5,"enter_map_id":2,"camp":1,"action_power":100,"action_power_extra":0,"last_recover_timestamp":0,"exchange_count":0,"row":4,"column":4,"ship_ids":[10],"ship_hp":{"10":4000}});
-    std::fs::write(&state_path, document.to_string()).unwrap();
+    crate::support::state::write(&state_path, document.to_string()).unwrap();
     let (server, _, mut auth) = common::launch(&path, &state_path, None);
     common::login(&mut auth);
     for (index, act) in [(1, 20), (2, 21)] {

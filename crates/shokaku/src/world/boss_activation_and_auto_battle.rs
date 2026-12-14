@@ -276,11 +276,7 @@ pub fn auto_battle(
         if oil != 0 {
             use crate::inventory::ledger::{Cost, DropKind, Inventory};
             let snapshot = ctx.snapshot.ok_or(())?;
-            let inventory = Inventory::from_login(
-                snapshot.payload(11003).ok_or(())?,
-                snapshot.payload(15001).ok_or(())?,
-            )
-            .ok_or(())?;
+            let inventory = Inventory::starting(snapshot).ok_or(())?;
             let ledger = document.inventory.get_or_insert_with(Default::default);
             *ledger = inventory
                 .spend(

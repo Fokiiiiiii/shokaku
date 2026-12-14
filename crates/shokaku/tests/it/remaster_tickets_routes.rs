@@ -27,7 +27,7 @@ fn tcp_remaster_daily_claim() {
         1
     );
     let doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert!(doc["remaster_tickets"]["count"].is_number());
     let _ = std::fs::remove_file(state_path);
 }
@@ -48,12 +48,12 @@ fn tcp_remaster_ship_reward_claims_when_instance_id_is_below_group_id() {
     let (server, state_path, _, _) = common::start(&path, &snapshot);
     drop(server);
     let mut doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     doc["remaster_awards"] = serde_json::json!({
         "received": [],
         "clears": { "0:2100016:0": 60 }
     });
-    std::fs::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
     let (server, _, mut auth) = common::launch(&path, &state_path, Some(&gamedata));
     common::login(&mut auth);
     let request = Cs13507 {
@@ -85,12 +85,12 @@ fn tcp_remaster_ship_reward_claims_when_instance_id_is_below_group_id() {
         (id, 307061)
     );
     let doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(
         doc["remaster_awards"]["received"],
         serde_json::json!(["0:2100016:1"])
     );
-    assert!(doc["support_shop"]["ships"][id.to_string()].is_array());
+    assert!(doc["ship_rows"][id.to_string()]["body"].is_array());
     drop(server);
     std::fs::remove_file(state_path).unwrap();
 }

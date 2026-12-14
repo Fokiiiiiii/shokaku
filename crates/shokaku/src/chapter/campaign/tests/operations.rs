@@ -200,11 +200,7 @@ fn audit_operations_persist_rewards_ammo_story_and_battle_updates() {
     );
     assert_eq!(saved().cell_list[1].item_type, Some(NONE));
     assert_eq!(op(OP_BOX, 1, None).result, 1);
-    let inventory = Inventory::from_login(
-        snapshot.payload(11003).unwrap(),
-        snapshot.payload(15001).unwrap(),
-    )
-    .unwrap();
+    let inventory = Inventory::starting(&snapshot).unwrap();
     player
         .read(Some(77), |doc| {
             assert_eq!(

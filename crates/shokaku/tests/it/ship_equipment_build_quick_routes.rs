@@ -92,8 +92,8 @@ fn equip_code_clear_repeats_normal_removal_before_clearing_special_weapon() {
     assert_eq!(Sc14202::decode(reply.payload.as_slice()).unwrap().result, 0);
 
     let document: shokaku::player::document::PlayerDocument =
-        serde_json::from_slice(&fs::read(state_path).unwrap()).unwrap();
-    let slots = &document.ship_equipment_build.unwrap().ships[&ship.id];
+        serde_json::from_slice(&crate::support::state::read(state_path).unwrap()).unwrap();
+    let slots = &document.saved_ship_slots(ship.id).unwrap();
     assert_eq!(slots.len(), 5);
     assert!(slots.values().all(|slot| slot.id == 0));
     let counts = document.equipment.unwrap().counts;
@@ -187,9 +187,12 @@ fn ship_equipment_and_quick_build_finish_persist() {
     let (server, state_path, _, _) = common::start(&fixture, &snapshot);
     drop(server);
     let mut document: serde_json::Value =
-        serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
-    document["equipment_inventory_deltas"] = serde_json::json!({"501": 1, "502": 1});
-    fs::write(&state_path, document.to_string()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
+    for id in ["501", "502"] {
+        let count = document["equipment"]["counts"][id].as_u64().unwrap_or(0);
+        document["equipment"]["counts"][id] = (count + 1).into();
+    }
+    crate::support::state::write(&state_path, document.to_string()).unwrap();
     let data = common::gamedata_dir();
     fs::write(
         data.join("ship_data_template.json"),
@@ -255,17 +258,14 @@ fn ship_equipment_and_quick_build_finish_persist() {
         (12009, 0, vec![3])
     );
     let document: shokaku::player::document::PlayerDocument =
-        serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
-    assert_eq!(
-        document.ship_equipment_build.as_ref().unwrap().ships[&ship_id][&1].id,
-        500
-    );
+        crate::support::state::current(&state_path).unwrap();
+    assert_eq!(document.saved_ship_slots(ship_id).unwrap()[&1].id, 500);
     let completed_at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs() as u32;
     assert!(document.ship_build_queue.as_ref().unwrap().entries[2].finish_time <= completed_at);
-    let inventory = shokaku::inventory::ledger::Inventory::from_login(
+    let inventory = shokaku::inventory::ledger::Inventory::import_packets(
         snapshot.payload(11003).unwrap(),
         snapshot.payload(15001).unwrap(),
     )
@@ -376,7 +376,7 @@ fn new_account_build_consumes_items_and_collects_after_reload() {
     .unwrap();
     let data = GameData::load(&dir).unwrap();
     let state_path = dir.join("state.json");
-    fs::write(&state_path, r#"{"region":"JP","account_id":190001,"commander_id":190001,"exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]},"guild_membership":"not_joined"}"#).unwrap();
+    crate::support::state::write(&state_path, r#"{"region":"JP","account_id":190001,"commander_id":190001,"exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]},"guild_membership":"not_joined"}"#).unwrap();
     let profile = snapshot.authenticated_profile(190001).unwrap();
     let state =
         PlayerState::load(&state_path, Region::Jp, profile, snapshot.owned_ship_ids()).unwrap();
@@ -426,7 +426,7 @@ fn new_account_build_consumes_items_and_collects_after_reload() {
         clock: &clock,
     };
     let doc = state.read(Some(190001), Clone::clone).unwrap();
-    let inventory = Inventory::from_login(
+    let inventory = Inventory::import_packets(
         snapshot.payload(11003).unwrap(),
         snapshot.payload(15001).unwrap(),
     )
@@ -518,15 +518,9 @@ fn new_account_build_consumes_items_and_collects_after_reload() {
     );
     state
         .write(Some(190001), |doc| {
-            doc.ship_equipment_build
-                .as_mut()
-                .unwrap()
-                .ships
-                .get_mut(&ship_id)
-                .unwrap()
-                .get_mut(&1)
-                .unwrap()
-                .skin_id = 12;
+            let mut item = doc.saved_ship_slots(ship_id).unwrap()[&1];
+            item.skin_id = 12;
+            doc.set_ship_slot(ship_id, 1, item).ok_or(())?;
             Ok::<_, ()>(())
         })
         .unwrap()

@@ -4,7 +4,7 @@ use crate::ship::grant::GrantPlan;
 use prost::Message;
 use shokaku_core::proto::Sc12201;
 use shokaku_core::wire::WireMessage;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 pub struct ShipView {
     pub equipment_upgrades: std::collections::BTreeMap<u32, u32>,
@@ -36,7 +36,6 @@ pub struct Roster<'a> {
     doc: &'a PlayerDocument,
     grant: Option<&'a GrantPlan>,
     owned: BTreeSet<u32>,
-    snapshot_ships: Option<BTreeMap<u32, Vec<u8>>>,
 }
 
 impl<'a> Roster<'a> {
@@ -46,7 +45,17 @@ impl<'a> Roster<'a> {
         doc: &'a PlayerDocument,
     ) -> Self {
         let base = grant.map_or_else(
-            || snapshot.owned_ship_ids().clone(),
+            || {
+                if doc.ship_layout.is_some() {
+                    doc.ship_rows
+                        .iter()
+                        .filter(|(_, r)| r.origin != Some(crate::ship::rows::Origin::Grant))
+                        .map(|(id, _)| *id)
+                        .collect()
+                } else {
+                    snapshot.owned_ship_ids().clone()
+                }
+            },
             |g| g.ships.iter().map(|s| s.id).collect(),
         );
         Self {
@@ -54,7 +63,6 @@ impl<'a> Roster<'a> {
             grant,
             doc,
             owned: Self::effective_owned_ids(base, doc),
-            snapshot_ships: None,
         }
     }
 
@@ -70,6 +78,14 @@ impl<'a> Roster<'a> {
             }));
         }
         owned.extend(doc.regular_build_exchange_ships.keys().copied());
+        owned.extend(
+            doc.ship_rows
+                .iter()
+                .filter(|(_, row)| {
+                    row.origin.is_some() && row.origin != Some(crate::ship::rows::Origin::Grant)
+                })
+                .map(|(id, _)| *id),
+        );
         if let Some(gm) = &doc.gm {
             owned.extend(gm.ships.keys().copied());
         }
@@ -85,34 +101,50 @@ impl<'a> Roster<'a> {
         owned
     }
 
-    pub(crate) fn with_ship_index(mut self) -> Self {
-        let mut ships = BTreeMap::new();
-        for frame in self
-            .snapshot
-            .frames
-            .iter()
-            .filter(|frame| matches!(frame.packet_id, 12001 | 12010))
-        {
-            let Some(message) = WireMessage::parse(&frame.payload) else {
-                continue;
-            };
-            for field in message.fields {
-                if field.tag == 1
-                    && let shokaku_core::wire::WireValue::LengthDelimited(bytes) = field.value
-                    && let Some(id) = WireMessage::parse(&bytes)
-                        .and_then(|ship| ship.last_varint(1))
-                        .and_then(|id| u32::try_from(id).ok())
-                {
-                    ships.entry(id).or_insert(bytes);
-                }
-            }
-        }
-        self.snapshot_ships = Some(ships);
-        self
-    }
-
     pub fn owned_ids(&self) -> &BTreeSet<u32> {
         &self.owned
+    }
+    pub(crate) fn current_row(&self, id: u32) -> bool {
+        let d = self.doc;
+        (self.grant.is_none()
+            || d.ship_rows
+                .get(&id)
+                .is_some_and(|r| r.origin == Some(crate::ship::rows::Origin::Grant))
+            || self
+                .grant
+                .is_some_and(|g| !g.ships.iter().any(|s| s.id == id)))
+            && d.ship_rows.contains_key(&id)
+            && !d.ship_advancement.contains_key(&id)
+            && !d.ship_development.contains_key(&id)
+            && !d.meta_ship_updates.contains_key(&id)
+            && !d.ship_skins.contains_key(&id)
+            && !d.ship_names.contains_key(&id)
+            && !d.ship_oaths.contains_key(&id)
+            && !d.ship_locks.contains_key(&id)
+            && !d.ship_preferences.contains_key(&id)
+            && !d.ship_shadows.contains_key(&id)
+            && !d.ship_shadow_skins.contains_key(&id)
+            && !d.ship_equipment_upgrades.contains_key(&id)
+            && !d.ship_equipment.contains_key(&id)
+            && !d
+                .ship_equipment_build
+                .as_ref()
+                .is_some_and(|s| s.ships.contains_key(&id))
+            && !d
+                .backyard
+                .as_ref()
+                .is_some_and(|s| s.ship_intimacy.contains_key(&id))
+    }
+    pub(crate) fn current_selections(&self, id: u32) -> Option<impl Iterator<Item = u32> + '_> {
+        Some(
+            self.doc
+                .random_flagship
+                .as_ref()?
+                .ships
+                .iter()
+                .filter(move |s| s.ship_id == id)
+                .map(|s| s.shadow),
+        )
     }
     pub fn document_ship_equipment(
         &self,
@@ -131,12 +163,33 @@ impl<'a> Roster<'a> {
     }
     pub(crate) fn is_base_ship(&self, id: u32) -> bool {
         self.grant.map_or_else(
-            || self.snapshot.owned_ship_ids().contains(&id),
+            || {
+                if self.doc.ship_layout.is_some() {
+                    self.doc
+                        .ship_rows
+                        .get(&id)
+                        .is_some_and(|row| row.origin.is_none())
+                } else {
+                    self.snapshot.owned_ship_ids().contains(&id)
+                }
+            },
             |plan| plan.ships.iter().any(|ship| ship.id == id),
         )
     }
     pub fn advancement_bytes(&self, id: u32) -> Option<&[u8]> {
-        self.doc.ship_advancement.get(&id).map(Vec::as_slice)
+        self.doc
+            .ship_advancement
+            .get(&id)
+            .map(Vec::as_slice)
+            .or_else(|| {
+                self.grant.and_then(|_| {
+                    self.doc
+                        .ship_rows
+                        .get(&id)
+                        .filter(|r| r.advanced || r.developed || r.meta_updated)
+                        .map(|r| r.body.as_slice())
+                })
+            })
     }
     pub(crate) fn ship_update(&self, id: u32) -> Option<&[u8]> {
         self.doc
@@ -149,8 +202,22 @@ impl<'a> Roster<'a> {
         if !self.owned.contains(&id) {
             return None;
         }
+        if self.current_row(id) {
+            return self
+                .doc
+                .ship_rows
+                .get(&id)?
+                .payload(id, self.doc.ship_weapons());
+        }
         let mut bytes = if let Some(bytes) = self.ship_update(id) {
             bytes.to_vec()
+        } else if let Some(row) = self
+            .doc
+            .ship_rows
+            .get(&id)
+            .filter(|r| r.origin == Some(crate::ship::rows::Origin::Grant))
+        {
+            row.payload(id, self.doc.ship_weapons())?
         } else if let Some(bytes) = self
             .grant
             .and_then(|grant| grant.ships.iter().find(|ship| ship.id == id))
@@ -174,22 +241,13 @@ impl<'a> Roster<'a> {
             .and_then(|state| state.ships.get(&id))
         {
             bytes.clone()
-        } else if let Some(ships) = &self.snapshot_ships {
-            ships.get(&id)?.clone()
+        } else if self.doc.ship_layout.is_some() {
+            self.doc
+                .ship_rows
+                .get(&id)?
+                .payload(id, self.doc.ship_weapons())?
         } else {
-            self.snapshot
-                .frames
-                .iter()
-                .filter(|frame| matches!(frame.packet_id, 12001 | 12010))
-                .find_map(|frame| {
-                    WireMessage::parse(&frame.payload)?
-                        .repeated(1)
-                        .filter_map(|value| value.as_bytes())
-                        .find_map(|bytes| {
-                            let ship = WireMessage::parse(bytes)?;
-                            (ship.last_varint(1) == Some(u64::from(id))).then(|| bytes.to_vec())
-                        })
-                })?
+            self.snapshot.ship_index().get(&id)?.clone()
         };
         if let Some(progress) = self
             .doc
@@ -246,14 +304,11 @@ impl<'a> Roster<'a> {
                 .and_then(|v| u32::try_from(v).ok())
                 .unwrap_or_default()
         };
-        let intimacy = self
-            .doc
-            .backyard
-            .as_ref()
-            .and_then(|state| state.ship_intimacy.get(&id).copied())
-            .unwrap_or_else(|| number(11));
-        let progress = self.doc.ship_names.get(&id);
-        let skin = self.doc.ship_skins.get(&id);
+        let intimacy = self.doc.saved_intimacy(id).unwrap_or_else(|| number(11));
+        let saved_name = self.doc.saved_name(id);
+        let progress = saved_name.as_ref();
+        let saved_skin = self.doc.saved_skin(id);
+        let skin = saved_skin.as_ref();
         let phantoms = self.doc.random_flagship.as_ref().map(|setting| {
             setting
                 .ships
@@ -273,10 +328,9 @@ impl<'a> Roster<'a> {
                 ))
             })
             .collect();
-        if let Some(unlocked) = self.doc.ship_shadows.get(&id) {
-            for &shadow in unlocked {
-                shadows.entry(shadow).or_insert(0);
-            }
+        let unlocked = self.doc.saved_shadow_unlocks(id);
+        for &shadow in &unlocked {
+            shadows.entry(shadow).or_insert(0);
         }
         let mut current_skin_id = number(15);
         if let Some(skin) = skin {
@@ -286,9 +340,7 @@ impl<'a> Roster<'a> {
                 shadows.insert(skin.skin_shadow, skin.skin_id);
             }
         }
-        if let Some(overrides) = self.doc.ship_shadow_skins.get(&id) {
-            shadows.extend(overrides);
-        }
+        shadows.extend(self.doc.saved_shadow_skins(id)?);
         Some(ShipView {
             equipment_upgrades: self
                 .doc
@@ -296,25 +348,21 @@ impl<'a> Roster<'a> {
                 .get(&id)
                 .cloned()
                 .unwrap_or_default(),
-            equipment: self
-                .doc
-                .ship_equipment_build
-                .as_ref()
-                .and_then(|state| state.ships.get(&id))
-                .cloned()
-                .unwrap_or_default(),
+            equipment: if self.grant.is_some() && !self.current_row(id) {
+                self.doc.saved_ship_slots(id)?
+            } else {
+                self.doc
+                    .ship_equipment_build
+                    .as_ref()
+                    .and_then(|s| s.ships.get(&id))
+                    .cloned()
+                    .unwrap_or_default()
+            },
             id,
             template_id: number(2),
             intimacy,
             owned_phantoms: std::iter::once(0)
-                .chain(
-                    self.doc
-                        .ship_shadows
-                        .get(&id)
-                        .into_iter()
-                        .flatten()
-                        .copied(),
-                )
+                .chain(unlocked)
                 .chain(
                     ship.repeated(24)
                         .filter_map(|v| v.as_bytes())
@@ -330,25 +378,15 @@ impl<'a> Roster<'a> {
             name_override: progress.map(|p| p.name.clone()),
             rename_time_override: progress.map(|p| p.rename_time),
             rename_time: progress.map_or_else(|| number(18), |p| p.rename_time.max(number(18))),
-            proposed: number(16) != 0 || self.doc.ship_oaths.contains_key(&id),
-            oath_time: self.doc.ship_oaths.get(&id).copied(),
-            locked: self.doc.ship_locks.get(&id).copied(),
-            preference: self.doc.ship_preferences.get(&id).copied(),
+            proposed: number(16) != 0 || self.doc.saved_oath(id).is_some(),
+            oath_time: self.doc.saved_oath(id),
+            locked: self.doc.saved_lock(id),
+            preference: self.doc.saved_preference(id),
             skin_id: skin.map(|s| s.skin_id),
             skin_shadow: skin.map(|s| s.skin_shadow),
             phantoms,
-            effective_locked: self
-                .doc
-                .ship_locks
-                .get(&id)
-                .copied()
-                .unwrap_or(number(8) != 0),
-            effective_preference: self
-                .doc
-                .ship_preferences
-                .get(&id)
-                .copied()
-                .unwrap_or(number(20)),
+            effective_locked: self.doc.saved_lock(id).unwrap_or(number(8) != 0),
+            effective_preference: self.doc.saved_preference(id).unwrap_or(number(20)),
             current_skin_id,
             skin_shadow_list: shadows,
         })
@@ -370,26 +408,27 @@ impl<'a> Roster<'a> {
                     .map(|ship| ship.template_id)
                     .collect(),
             )
+        } else if self.doc.ship_layout.is_some() {
+            let templates = self
+                .doc
+                .ship_rows
+                .iter()
+                .filter_map(|(id, row)| {
+                    unchanged(*id).then_some(())?;
+                    WireMessage::parse(&row.body)?
+                        .last_varint(2)?
+                        .try_into()
+                        .ok()
+                })
+                .collect();
+            (self.doc.ship_rows.keys().copied().collect(), templates)
         } else {
             let templates = self
                 .snapshot
-                .frames
+                .ship_index()
                 .iter()
-                .filter(|frame| matches!(frame.packet_id, 12001 | 12010))
-                .filter_map(|frame| WireMessage::parse(&frame.payload))
-                .flat_map(|frame| {
-                    frame
-                        .repeated(1)
-                        .filter_map(|field| field.as_bytes())
-                        .filter_map(WireMessage::parse)
-                        .filter_map(|ship| {
-                            let id = u32::try_from(ship.last_varint(1)?).ok()?;
-                            unchanged(id)
-                                .then(|| u32::try_from(ship.last_varint(2)?).ok())
-                                .flatten()
-                        })
-                        .collect::<Vec<_>>()
-                })
+                .filter(|(id, _)| unchanged(**id))
+                .filter_map(|(_, b)| WireMessage::parse(b)?.last_varint(2)?.try_into().ok())
                 .collect();
             (self.snapshot.owned_ship_ids().clone(), templates)
         };
@@ -415,14 +454,39 @@ impl<'a> Roster<'a> {
                 .map(|(id, _)| *id)
                 .collect()
         } else {
-            Sc12201::decode(self.snapshot.payload(12201)?)
-                .ok()?
-                .skin_list
-                .iter()
-                .filter(|s| s.time == 0 || s.time > now)
-                .map(|s| s.id)
-                .collect()
+            if self.doc.skin_order.is_some() {
+                self.doc
+                    .skin_entitlements
+                    .iter()
+                    .filter_map(|(&id, &time)| (time == 0 || time > now).then_some(id))
+                    .chain(
+                        self.doc
+                            .skin_order
+                            .iter()
+                            .flatten()
+                            .filter_map(|s| match s {
+                                crate::ship::skin_rows::Slot::Additional(id, time)
+                                    if *time == 0 || *time > now =>
+                                {
+                                    Some(*id)
+                                }
+                                _ => None,
+                            }),
+                    )
+                    .collect()
+            } else {
+                Sc12201::decode(self.snapshot.payload(12201)?)
+                    .ok()?
+                    .skin_list
+                    .iter()
+                    .filter(|s| s.time == 0 || s.time > now)
+                    .map(|s| s.id)
+                    .collect()
+            }
         };
+        if let Some(shop) = &self.doc.mini_game_shop {
+            owned.extend(shop.skin_rewards.iter().copied());
+        }
         if let Some(gm) = &self.doc.gm {
             owned.extend(gm.skins.iter().copied());
         }

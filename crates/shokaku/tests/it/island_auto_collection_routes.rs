@@ -62,9 +62,9 @@ fn island_auto_collection_routes_persist() {
         had_fragment: vec![2],
     });
     let mut doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     doc["island"]["snapshot"] = serde_json::to_value(s.encode_to_vec()).unwrap();
-    std::fs::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
     let data = common::gamedata_dir();
     for (name, value) in [
         (

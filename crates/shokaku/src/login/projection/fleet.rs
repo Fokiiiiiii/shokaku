@@ -5,6 +5,11 @@ impl Projection<'_> {
     pub(super) fn academy(&self, mut payload: Vec<u8>) -> Option<Vec<u8>> {
         let doc = self.doc;
         let now = self.now;
+        if let Some(&n) = doc.capacities.get(&9) {
+            let mut m = crate::wire::WireMessage::parse(&payload)?;
+            m.set_varint(9, n.into());
+            payload = m.encode();
+        }
         if let Some(academy) = &doc.skill_academy {
             let mut packet = crate::proto::Sc22001::decode(payload.as_slice()).ok()?;
             packet.skill_class_list = academy
@@ -97,7 +102,11 @@ impl Projection<'_> {
         let now = self.now;
         if let Some(research) = &doc.technology_research {
             let mut state = crate::proto::Sc63100::decode(payload.as_slice()).ok()?;
-            crate::fleet::technology_queue_blueprint::project_blueprints(&mut state, research);
+            crate::fleet::technology_queue_blueprint::project_blueprints(
+                &mut state,
+                research,
+                &doc.ship_rows,
+            );
             state.cold_time = research.blueprint_cold_time;
             let day = now.saturating_add(8 * 60 * 60) / 86_400;
             if research.blueprint_pursued_day == day {

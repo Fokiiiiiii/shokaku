@@ -46,9 +46,11 @@ pub struct Delta {
 pub struct Ledger {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deltas: Vec<Delta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<Inventory>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Inventory {
     resources: BTreeMap<u32, u64>,
     items: BTreeMap<u32, u64>,
@@ -71,7 +73,22 @@ pub enum InventoryError {
 }
 
 impl Inventory {
-    pub fn from_login(resources: &[u8], items: &[u8]) -> Option<Self> {
+    pub(crate) fn resource_quantity(&self, id: u32) -> u64 {
+        self.resources.get(&id).copied().unwrap_or(0)
+    }
+    pub(crate) fn resource_rows(&self) -> impl Iterator<Item = (u32, u64)> + '_ {
+        self.resources.iter().map(|(&id, &n)| (id, n))
+    }
+    pub fn starting(snapshot: &crate::login::snapshot::Snapshot) -> Option<Self> {
+        snapshot
+            .inventory
+            .get_or_init(|| {
+                Self::import_packets(snapshot.payload(11003)?, snapshot.payload(15001)?)
+            })
+            .clone()
+    }
+
+    pub fn import_packets(resources: &[u8], items: &[u8]) -> Option<Self> {
         let player = Sc11003::decode(resources).ok()?;
         let bag = Sc15001::decode(items).ok()?;
         let mut result = Self::default();
@@ -86,6 +103,10 @@ impl Inventory {
             add_base(&mut result.items, item.id, u64::from(item.count))?;
         }
         Some(result)
+    }
+
+    pub(super) fn item_ids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.items.keys().copied()
     }
 
     pub fn balance(&self, kind: DropKind, id: u32) -> u64 {
@@ -103,6 +124,9 @@ impl Inventory {
     }
 
     pub fn effective(&self, ledger: &Ledger) -> Inventory {
+        if let Some(current) = &ledger.current {
+            return current.clone();
+        }
         let mut result = self.clone();
         for delta in &ledger.deltas {
             let map = match delta.kind {
@@ -353,11 +377,32 @@ fn validate(kind: &DropKind, id: u32, count: u64) -> Result<(), InventoryError> 
     Ok(())
 }
 
-fn merge_changes(
+pub(crate) fn merge_changes(
     inventory: &Inventory,
     ledger: &Ledger,
     changes: Vec<Delta>,
 ) -> Result<Ledger, InventoryError> {
+    if let Some(mut current) = ledger.current.clone() {
+        for delta in changes {
+            let map = match delta.kind {
+                DropKind::Resource => &mut current.resources,
+                DropKind::Item => &mut current.items,
+                DropKind::Unsupported(_) => {
+                    return Err(InventoryError::Unsupported {
+                        kind: delta.kind,
+                        id: delta.id,
+                    });
+                }
+            };
+            let have = map.get(&delta.id).copied().unwrap_or(0);
+            let next = apply_delta(have, delta.amount).ok_or(InventoryError::Overflow)?;
+            map.insert(delta.id, next);
+        }
+        return Ok(Ledger {
+            current: Some(current),
+            ..Default::default()
+        });
+    }
     let mut totals = BTreeMap::<(DropKind, u32), i64>::new();
     for delta in ledger.deltas.iter().chain(changes.iter()) {
         let value = totals.entry((delta.kind.clone(), delta.id)).or_default();
@@ -366,6 +411,7 @@ fn merge_changes(
             .ok_or(InventoryError::Overflow)?;
     }
     let result = Ledger {
+        current: None,
         deltas: totals
             .into_iter()
             .filter_map(|((kind, id), amount)| (amount != 0).then_some(Delta { kind, id, amount }))
@@ -470,6 +516,7 @@ mod tests {
     fn ledger_round_trips_and_omits_empty_deltas() {
         assert_eq!(serde_json::to_string(&Ledger::default()).unwrap(), "{}");
         let ledger = Ledger {
+            current: None,
             deltas: vec![Delta {
                 kind: DropKind::Item,
                 id: 9,
@@ -547,8 +594,8 @@ mod tests {
 
     #[test]
     fn from_login_rejects_invalid_payloads() {
-        assert!(Inventory::from_login(&[0x0f], &[]).is_none());
-        assert!(Inventory::from_login(&[], &[0x0f]).is_none());
+        assert!(Inventory::import_packets(&[0x0f], &[]).is_none());
+        assert!(Inventory::import_packets(&[], &[0x0f]).is_none());
     }
 
     #[test]
@@ -561,7 +608,7 @@ mod tests {
         let mut bag = Sc15001::default();
         bag.item_list
             .push(shokaku_core::proto::Iteminfo { id: 200, count: 4 });
-        let inv = Inventory::from_login(&player.encode_to_vec(), &bag.encode_to_vec()).unwrap();
+        let inv = Inventory::import_packets(&player.encode_to_vec(), &bag.encode_to_vec()).unwrap();
         assert_eq!(inv.balance(DropKind::Resource, 1), 123);
         assert_eq!(inv.balance(DropKind::Item, 200), 4);
     }

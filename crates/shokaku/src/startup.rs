@@ -26,7 +26,34 @@ pub(super) struct Server {
     pub(super) account_id: Option<u32>,
 }
 
+const HELP: &str = "Usage: shokaku <IP:PORT>[,<IP:PORT>...] [JP|EN|CN|KR|TW]
+
+Options:
+  -h, --help     Print this help
+  -V, --version  Print the version
+
+Environment:
+  SHOKAKU_GAMEDATA     GameData directory (ShareCfg tables)
+  SHOKAKU_ADVERTISE    Address advertised to clients
+  SHOKAKU_GM           Set to 0 to disable the in-game GM console
+  SHOKAKU_ADMIN_API    Set to off to disable the admin HTTP API
+  SHOKAKU_DATA_UPDATE  Set to 0 to skip the GameData git update
+  SHOKAKU_SDK_TRUST    Set to 1 to accept official SDK logins (loopback only)
+";
+
 pub(super) fn arguments() -> io::Result<(Vec<SocketAddr>, Region)> {
+    let mut args = env::args_os().skip(1);
+    match args.next().as_deref().and_then(|arg| arg.to_str()) {
+        Some("-h" | "--help") => {
+            print!("{HELP}");
+            std::process::exit(0);
+        }
+        Some("-V" | "--version") => {
+            println!("shokaku {}", env!("CARGO_PKG_VERSION"));
+            std::process::exit(0);
+        }
+        _ => {}
+    }
     let mut args = env::args_os().skip(1);
     let usage = || {
         io::Error::new(
@@ -69,6 +96,20 @@ pub(super) fn prepare(addresses: &[SocketAddr], region: Region) -> Result<Server
         grant.as_ref().as_ref(),
         gamedata.as_ref().as_ref(),
     )?);
+    let snapshot = match (snapshot, player_state.as_ref()) {
+        (Some(_), Some(state)) => match state.prepared_login_source(
+            region,
+            grant.as_ref().as_ref(),
+            gamedata.as_ref().as_ref(),
+        )? {
+            shokaku::login::tables::Source::Saved(mut current) => {
+                current.set_gm(gm);
+                Some(current)
+            }
+            _ => return Err(io::Error::other("missing stored account login").into()),
+        },
+        (other, _) => other,
+    };
     let settings = NetworkSettings::load(region)?;
     let (stop_tx, stop_rx) = mpsc::sync_channel(1);
     ctrlc::set_handler(move || {
@@ -147,6 +188,17 @@ fn grant_path() -> Result<Option<OsString>, Box<dyn Error>> {
             "SHOKAKU_LOGIN_SNAPSHOT",
         ] {
             if env::var_os(name).is_none() {
+                if name == "SHOKAKU_LOGIN_SNAPSHOT"
+                    && let Some(path) = env::var_os("SHOKAKU_PLAYER_STATE")
+                    && shokaku::player::database::inspect(std::path::Path::new(&path))?.is_some_and(
+                        |fields| {
+                            fields.contains_key("ship_layout")
+                                || fields.contains_key("account_creation")
+                        },
+                    )
+                {
+                    continue;
+                }
                 return Err(io::Error::new(
                     ErrorKind::InvalidInput,
                     format!("SHOKAKU_GRANT requires {name}"),

@@ -24,7 +24,7 @@ fn game_room_settlement_persists_and_rejects_invalid_request() {
     )
     .unwrap();
     std::fs::write(data.join("game_room_template.json"), r#"{"1":{"unlock_time":{"1":{"1":2022,"2":4,"3":18},"2":{"1":0,"2":0,"3":0}},"coin_max":5,"add_base":200,"add_type":12,"add_num":{"1":{"1":31,"2":1.3},"2":{"1":0,"2":0.9}}}}"#).unwrap();
-    std::fs::write(&state_path, serde_json::json!({"region":"JP","account_id":190001,"commander_id":profile.commander_id,"exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]},"guild_membership":"not_joined","inventory":{"deltas":[{"kind":"Resource","id":11,"amount":5}]},"game_room_push":Sc26120::default().encode_to_vec()}).to_string()).unwrap();
+    crate::support::state::write(&state_path, serde_json::json!({"region":"JP","account_id":190001,"commander_id":profile.commander_id,"exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]},"guild_membership":"not_joined","inventory":{"deltas":[{"kind":"Resource","id":11,"amount":5}]},"game_room_push":Sc26120::default().encode_to_vec()}).to_string()).unwrap();
     let (_server, _unauth, mut client) = common::launch(&path, &state_path, Some(&data));
     common::login(&mut client);
     let req = Cs26126 {
@@ -37,7 +37,7 @@ fn game_room_settlement_persists_and_rejects_invalid_request() {
         Sc26127::decode(read_frame(&mut client).unwrap().unwrap().payload.as_slice()).unwrap();
     assert_eq!(response.result, 0);
     assert_eq!(response.drop_list[0].number, 520);
-    let before = std::fs::read(&state_path).unwrap();
+    let before = crate::support::state::read(&state_path).unwrap();
     common::send(
         &mut client,
         26126,
@@ -47,7 +47,7 @@ fn game_room_settlement_persists_and_rejects_invalid_request() {
     let response =
         Sc26127::decode(read_frame(&mut client).unwrap().unwrap().payload.as_slice()).unwrap();
     assert_ne!(response.result, 0);
-    assert_eq!(std::fs::read(&state_path).unwrap(), before);
+    assert_eq!(crate::support::state::read(&state_path).unwrap(), before);
     let doc: serde_json::Value = serde_json::from_slice(&before).unwrap();
     let push: Vec<u8> = serde_json::from_value(doc["game_room_push"].clone()).unwrap();
     let push = Sc26120::decode(push.as_slice()).unwrap();

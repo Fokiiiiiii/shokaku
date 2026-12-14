@@ -8,6 +8,7 @@ use prost::Message;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+mod wire_rows;
 
 const QUICK_TICKET: u32 = 15013;
 const MAX_TASKS: usize = 100_000;
@@ -39,9 +40,17 @@ task_packet!(Quick, Cs20013, Sc20014, 20013);
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TaskState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wire: Option<Vec<wire_rows::Slot>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dorm_ref: Option<(u32, u32)>,
     entries: BTreeMap<u32, TaskEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    order: Option<Vec<u32>>,
     #[serde(default)]
     weekly: Option<WeeklyState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    weekly_order: Option<Vec<u32>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     core_reward_limit: Option<CoreRewardLimit>,
 }
@@ -68,6 +77,205 @@ struct TaskEntry {
     submit_time: u32,
 }
 impl TaskState {
+    pub(crate) fn store_dorm_task(&mut self, id: u32) {
+        if self.order.is_some()
+            && let Some(e) = self.entries.remove(&id)
+        {
+            self.dorm_ref = Some((id, e.accept_time));
+        }
+    }
+    pub(crate) fn login_packet(
+        &self,
+        doc: &crate::player::document::PlayerDocument,
+        data: Option<&crate::player::gamedata::GameData>,
+        now: u32,
+        region: crate::login::Region,
+    ) -> Option<Vec<u8>> {
+        let order = self.order.as_ref()?;
+        let stored = doc.dorm3d.as_ref().and_then(|s| s.weekly_task.as_ref());
+        let id = data
+            .and_then(crate::dorm3d::weekly::config)
+            .map(|t| t.0)
+            .or_else(|| stored.map(|t| t.id));
+        let weekly = id
+            .filter(|id| stored.is_some() || !self.entries.contains_key(id))
+            .map(|id| {
+                let base = self
+                    .entries
+                    .get(&id)
+                    .map(|e| Taskinfo {
+                        id,
+                        progress: e.progress,
+                        accept_time: e.accept_time,
+                        submit_time: e.submit_time,
+                    })
+                    .or_else(|| {
+                        self.dorm_ref
+                            .filter(|(key, _)| *key == id)
+                            .map(|(_, stamp)| Taskinfo {
+                                id,
+                                accept_time: stamp,
+                                ..Default::default()
+                            })
+                    });
+                crate::dorm3d::weekly::packet_entry(stored, base.as_ref(), id, now, region)
+            });
+        let mut info = Vec::new();
+        let mut remaining: BTreeSet<_> = self.entries.keys().copied().collect();
+        if let Some((id, _)) = self.dorm_ref {
+            remaining.insert(id);
+        }
+        for id in order {
+            remaining.remove(id);
+        }
+        let mut sent = false;
+        for id in order.iter().copied().chain(remaining) {
+            if let Some(w) = weekly.as_ref().filter(|w| w.id == id) {
+                info.push(w.clone());
+                sent = true;
+            } else if let Some(e) = self.entries.get(&id) {
+                info.push(Taskinfo {
+                    id,
+                    progress: e.progress,
+                    accept_time: e.accept_time,
+                    submit_time: e.submit_time,
+                });
+            }
+        }
+        if !sent && let Some(w) = weekly {
+            info.push(w);
+        }
+        let mut packet = Sc20001 { info };
+        expire_daily_battle_win(&mut packet, now, region);
+        Some(self.encode_entries(packet, Some((now, region))))
+    }
+    pub(crate) fn take_legacy_limit(&mut self) -> Option<(u32, u32)> {
+        self.core_reward_limit.take().map(|r| (r.month, r.amount))
+    }
+    pub(crate) fn legacy_limit(&self, month: u32) -> u32 {
+        self.core_reward_limit
+            .as_ref()
+            .filter(|r| r.month == month)
+            .map_or(0, |r| r.amount)
+    }
+    pub(crate) fn import_weekly(&mut self, payload: &[u8]) -> Option<()> {
+        let packet = Sc20101::decode(payload).ok()?;
+        if self.weekly.is_some() {
+            return Some(());
+        }
+        if packet.encode_to_vec() != payload {
+            return None;
+        }
+        let order: Vec<_> = packet.info.task.iter().map(|task| task.id).collect();
+        let weekly = weekly_from_info(packet.info);
+        if order.len() != weekly.tasks.len()
+            || order.len() > MAX_TASKS
+            || weekly.tasks.contains_key(&0)
+        {
+            return None;
+        }
+        self.weekly = Some(weekly);
+        self.weekly_order = Some(order);
+        Some(())
+    }
+
+    pub(crate) fn weekly_packet(&self) -> Option<Vec<u8>> {
+        let weekly = self.weekly.as_ref()?;
+        let mut info = weekly_info(weekly);
+        if let Some(order) = &self.weekly_order {
+            info.task = order
+                .iter()
+                .map(|&id| {
+                    Some(WeeklyTask {
+                        id,
+                        progress: *weekly.tasks.get(&id)?,
+                    })
+                })
+                .collect::<Option<_>>()?;
+        }
+        Some(Sc20101 { info }.encode_to_vec())
+    }
+
+    pub(crate) fn imported(&self) -> bool {
+        self.order.is_some()
+    }
+    pub(crate) fn has_weekly(&self) -> bool {
+        self.weekly.is_some()
+    }
+
+    pub(crate) fn import(previous: Option<&Self>, payload: &[u8]) -> Option<Self> {
+        let base = Sc20001::decode(payload).ok()?;
+        if base.encode_to_vec() != payload {
+            return Self::import_wire(previous, payload);
+        }
+        let mut state = previous.cloned().unwrap_or_default();
+        let mut order = Vec::new();
+        let mut seen = BTreeSet::new();
+        for task in base.info {
+            if task.id == 0 || !seen.insert(task.id) {
+                return Self::import_wire(previous, payload);
+            }
+            if let std::collections::btree_map::Entry::Vacant(entry) = state.entries.entry(task.id)
+            {
+                order.push(task.id);
+                entry.insert(TaskEntry {
+                    progress: task.progress,
+                    accept_time: task.accept_time,
+                    submit_time: task.submit_time,
+                });
+            }
+        }
+        state.order = Some(order);
+        state.valid().then_some(state)
+    }
+
+    fn set_entry(&mut self, id: u32, entry: TaskEntry) {
+        self.remove_slots(id);
+        if let Some(order) = &mut self.order {
+            order.retain(|n| *n != id);
+        }
+        self.entries.insert(id, entry);
+    }
+
+    pub(crate) fn packet(&self) -> Option<Vec<u8>> {
+        Some(self.encode_entries(self.packet_state()?, None))
+    }
+    fn packet_state(&self) -> Option<Sc20001> {
+        let order = self.order.as_ref()?;
+        let first: BTreeSet<_> = order.iter().copied().collect();
+        let info = order
+            .iter()
+            .chain(self.entries.keys().filter(|id| !first.contains(id)))
+            .filter(|id| self.entries.contains_key(id))
+            .map(|id| {
+                let entry = self.entries.get(id)?;
+                Some(Taskinfo {
+                    id: *id,
+                    progress: entry.progress,
+                    accept_time: entry.accept_time,
+                    submit_time: entry.submit_time,
+                })
+            })
+            .collect::<Option<_>>()?;
+        Some(Sc20001 { info })
+    }
+
+    pub(crate) fn import_research(
+        &mut self,
+        research: &mut crate::fleet::technology_start::TechnologyResearchState,
+    ) {
+        if self.order.is_some() {
+            research.task_progress.retain(|id, progress| {
+                let Some(entry) = self.entries.get_mut(id) else {
+                    return true;
+                };
+                if entry.submit_time == 0 {
+                    entry.progress = entry.progress.max(*progress);
+                }
+                false
+            });
+        }
+    }
     pub(crate) fn merge_research_progress(
         &mut self,
         base: &Sc20001,
@@ -79,7 +287,7 @@ impl TaskState {
                 && progress > entry.progress
             {
                 entry.progress = progress;
-                self.entries.insert(id, entry);
+                self.set_entry(id, entry);
             }
         }
     }
@@ -96,7 +304,7 @@ impl TaskState {
         accept_time: u32,
         submit_time: u32,
     ) {
-        self.entries.insert(
+        self.set_entry(
             id,
             TaskEntry {
                 progress,
@@ -130,6 +338,9 @@ impl TaskState {
     }
 }
 pub fn project(payload: &[u8], state: &TaskState) -> Option<Vec<u8>> {
+    if state.order.is_some() {
+        return state.packet();
+    }
     let mut message = Sc20001::decode(payload).ok()?;
     for (&id, entry) in &state.entries {
         message.info.retain(|x| x.id != id);
@@ -167,9 +378,17 @@ pub(crate) fn awards(row: &Value) -> Vec<Dropinfo> {
         })
         .collect()
 }
-fn initial(ctx: &Ctx<'_>) -> Option<Sc20001> {
+fn initial_for(ctx: &Ctx<'_>, commander: Commander) -> Option<Sc20001> {
+    ctx.player_state?
+        .read(Some(commander.0), |doc| initial(ctx, doc))?
+}
+fn initial(ctx: &Ctx<'_>, doc: &crate::player::document::PlayerDocument) -> Option<Sc20001> {
     let snapshot = ctx.snapshot?;
-    let mut base = Sc20001::decode(snapshot.payload(20001)?).ok()?;
+    let mut base = doc
+        .tasks
+        .as_ref()
+        .and_then(TaskState::packet_state)
+        .or_else(|| Sc20001::decode(snapshot.payload(20001)?).ok())?;
     expire_daily_battle_win(&mut base, ctx.clock.unix_seconds(), snapshot.region());
     Some(base)
 }
@@ -193,8 +412,15 @@ pub(crate) fn project_at(
     now: u32,
     region: crate::login::Region,
 ) -> Option<Vec<u8>> {
-    let mut payload =
-        state.map_or_else(|| Some(payload.to_vec()), |state| project(payload, state))?;
+    let payload = state.map_or_else(|| Some(payload.to_vec()), |state| project(payload, state))?;
+    expire_payload(payload, now, region)
+}
+
+pub(crate) fn expire_payload(
+    mut payload: Vec<u8>,
+    now: u32,
+    region: crate::login::Region,
+) -> Option<Vec<u8>> {
     if let Ok(mut message) = Sc20001::decode(payload.as_slice()) {
         let count = message.info.len();
         expire_daily_battle_win(&mut message, now, region);
@@ -222,7 +448,11 @@ pub(crate) fn record_daily_battle_win(
     if number(row, "sub_type") != subtype || target == 0 {
         return None;
     }
-    let base = Sc20001::decode(snapshot.payload(20001)?).ok()?;
+    let base = doc
+        .tasks
+        .as_ref()
+        .and_then(TaskState::packet_state)
+        .or_else(|| Sc20001::decode(snapshot.payload(20001)?).ok())?;
     let state = doc.tasks.get_or_insert_with(TaskState::default);
     if !challenge
         && (1..=LAST_SCENARIO_BEFORE_DAILY_TASKS).any(|id| {
@@ -260,7 +490,7 @@ pub(crate) fn record_daily_battle_win(
             replace: previous.is_some(),
         }
     };
-    state.entries.insert(id, entry);
+    state.set_entry(id, entry);
     Some(update)
 }
 
@@ -303,7 +533,7 @@ fn claimable_today(id: u32, state: &TaskState, now: u32, region: crate::login::R
 }
 fn inv(ctx: &Ctx<'_>) -> Option<Inventory> {
     let s = ctx.snapshot?;
-    Inventory::from_login(s.payload(11003)?, s.payload(15001)?)
+    Inventory::starting(s)
 }
 fn task_add(id: u32, entry: &TaskEntry) -> TaskAdd {
     TaskAdd {
@@ -316,7 +546,7 @@ fn task_add(id: u32, entry: &TaskEntry) -> TaskAdd {
 
 pub fn trigger(ctx: &Ctx<'_>, commander: Commander, request: Cs20007) -> Option<Sc20008> {
     let data = ctx.gamedata?;
-    let base = initial(ctx)?;
+    let base = initial_for(ctx, commander)?;
     let now = ctx.clock.unix_seconds().max(1);
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         if !data.tasks.contains_key(&request.id) {
@@ -331,7 +561,7 @@ pub fn trigger(ctx: &Ctx<'_>, commander: Commander, request: Cs20007) -> Option<
                 accept_time: now,
                 submit_time: 0,
             });
-        state.entries.insert(request.id, entry.clone());
+        state.set_entry(request.id, entry.clone());
         Ok(task_add(request.id, &entry))
     })?;
     Some(match result {
@@ -347,7 +577,7 @@ pub fn trigger(ctx: &Ctx<'_>, commander: Commander, request: Cs20007) -> Option<
 }
 pub fn update(ctx: &Ctx<'_>, commander: Commander, request: Cs20009) -> Option<Sc20010> {
     let data = ctx.gamedata?;
-    let base = initial(ctx)?;
+    let base = initial_for(ctx, commander)?;
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let mut state = doc.tasks.clone().unwrap_or_default();
         for info in &request.progressinfo {
@@ -363,7 +593,7 @@ pub fn update(ctx: &Ctx<'_>, commander: Commander, request: Cs20009) -> Option<S
                 _ => return Err(()),
             }
             .min(number(row, "target_num"));
-            state.entries.insert(info.id, entry);
+            state.set_entry(info.id, entry);
         }
         doc.tasks = Some(state);
         Ok::<_, ()>(())
@@ -395,7 +625,7 @@ fn claim(
             continue;
         }
         entry.submit_time = now.max(1);
-        state.entries.insert(id, entry);
+        state.set_entry(id, entry);
         claimed.push(id);
         drops.extend(awards(row));
         let next = row.get("next_task").and_then(Value::as_str).unwrap_or("0");
@@ -412,7 +642,7 @@ fn claim(
                     submit_time: 0,
                 };
                 added.push(task_add(next, &entry));
-                state.entries.insert(next, entry);
+                state.set_entry(next, entry);
             }
         }
     }
@@ -509,7 +739,7 @@ pub fn submit_one(ctx: &Ctx<'_>, commander: Commander, request: Cs20005) -> Opti
             },
         }));
     }
-    let base = initial(ctx)?;
+    let base = initial_for(ctx, commander)?;
     let region = ctx.snapshot?.region();
     let inventory = inv(ctx)?;
     let now = ctx.clock.unix_seconds();
@@ -542,7 +772,7 @@ pub fn submit_one(ctx: &Ctx<'_>, commander: Commander, request: Cs20005) -> Opti
                     .map_err(|_| ())?;
                 let mut entry = state.get(request.id, &base).ok_or(())?;
                 entry.progress = number(row, "target_num");
-                state.entries.insert(request.id, entry);
+                state.set_entry(request.id, entry);
             }
             _ => {}
         }
@@ -593,7 +823,7 @@ pub fn submit_one(ctx: &Ctx<'_>, commander: Commander, request: Cs20005) -> Opti
 
 pub fn submit(ctx: &Ctx<'_>, commander: Commander, request: Cs20011) -> Option<Reply<Sc20012>> {
     let data = ctx.gamedata?;
-    let base = initial(ctx)?;
+    let base = initial_for(ctx, commander)?;
     let region = ctx.snapshot?.region();
     let inventory = inv(ctx)?;
     let now = ctx.clock.unix_seconds();
@@ -634,7 +864,7 @@ pub fn submit(ctx: &Ctx<'_>, commander: Commander, request: Cs20011) -> Option<R
             };
             ledger = inventory.spend(&ledger, &[cost]).map_err(|_| ())?;
             entry.progress = number(row, "target_num");
-            state.entries.insert(*id, entry);
+            state.set_entry(*id, entry);
         }
         let (ids, mut drops, added) = claim(&mut state, &base, &data.tasks, &ids, now, false);
         if let Some(reflux) = doc.reflux.as_mut() {
@@ -683,7 +913,7 @@ pub fn quick(ctx: &Ctx<'_>, commander: Commander, request: Cs20013) -> Option<Re
             award_list: vec![],
         }));
     }
-    let base = initial(ctx)?;
+    let base = initial_for(ctx, commander)?;
     let inventory = inv(ctx)?;
     let now = ctx.clock.unix_seconds();
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
@@ -929,20 +1159,27 @@ fn project_weekly_rows(
     level: u32,
     rows: &BTreeMap<u32, Value>,
 ) -> Option<Vec<u8>> {
-    let mut message = Sc20101::decode(payload).ok()?;
-    let saved = state.and_then(|state| state.weekly.clone());
-    if saved.is_none() && (rows.is_empty() || !message.info.task.is_empty()) {
-        return Some(payload.to_vec());
-    }
-    let weekly = current_week(
-        saved.unwrap_or_else(|| weekly_from_info(message.info)),
-        now,
-        region,
-        level,
-        rows,
-    );
-    message.info = weekly_info(&weekly);
-    Some(message.encode_to_vec())
+    let saved = if let Some(state) = state
+        && let Some(weekly) = &state.weekly
+    {
+        if state.weekly_order.is_some() && (rows.is_empty() || !weekly.tasks.is_empty()) {
+            return state.weekly_packet();
+        }
+        weekly.clone()
+    } else {
+        let message = Sc20101::decode(payload).ok()?;
+        if rows.is_empty() || !message.info.task.is_empty() {
+            return Some(payload.to_vec());
+        }
+        weekly_from_info(message.info)
+    };
+    let weekly = current_week(saved, now, region, level, rows);
+    Some(
+        Sc20101 {
+            info: weekly_info(&weekly),
+        }
+        .encode_to_vec(),
+    )
 }
 
 fn weekly_for_doc(
@@ -1006,6 +1243,7 @@ pub(crate) fn record_weekly_progress(
             payload: Sc20102 { task: tasks }.encode_to_vec(),
         })
     };
+    state.weekly_order = None;
     state.weekly = Some(weekly);
     push
 }
@@ -1016,7 +1254,7 @@ pub(crate) fn record_chapter_clears(
     stages: &BTreeSet<u32>,
 ) -> Vec<TaskProgress> {
     const CLEAR_STAGE: u32 = 1020;
-    let (Some(data), Some(base)) = (ctx.gamedata, initial(ctx)) else {
+    let (Some(data), Some(base)) = (ctx.gamedata, initial(ctx, doc)) else {
         return Vec::new();
     };
     if stages.is_empty() {
@@ -1045,14 +1283,14 @@ pub(crate) fn record_chapter_clears(
                 id,
                 progress: entry.progress,
             });
-            state.entries.insert(id, entry);
+            state.set_entry(id, entry);
         }
     }
     updated
 }
 
 pub fn event(ctx: &Ctx<'_>, commander: Commander, request: Cs20016) -> Option<Sc20017> {
-    let base = initial(ctx)?;
+    let base = initial_for(ctx, commander)?;
     let data = ctx.gamedata?;
     ctx.player_state?
         .write(Some(commander.0), |doc| {
@@ -1079,7 +1317,7 @@ pub fn event(ctx: &Ctx<'_>, commander: Commander, request: Cs20016) -> Option<Sc
                         .progress
                         .saturating_add(request.event_count)
                         .min(number(row, "target_num"));
-                    state.entries.insert(id, entry);
+                    state.set_entry(id, entry);
                 }
             }
             Ok::<_, ()>(())
@@ -1143,6 +1381,7 @@ fn weekly_claim(
             let mut state = doc.tasks.clone().unwrap_or_default();
             let mut weekly = weekly_for_doc(ctx, &state, &data.weekly_tasks).ok_or(())?;
             let result = claim_weekly(&mut weekly, &data.weekly_tasks, ids)?;
+            state.weekly_order = None;
             state.weekly = Some(weekly);
             doc.tasks = Some(state);
             Ok::<_, ()>(result)
@@ -1176,7 +1415,7 @@ pub fn weekly_batch(ctx: &Ctx<'_>, commander: Commander, request: Cs20108) -> Op
         },
     })
 }
-fn core_reward_config(data: &crate::player::gamedata::GameData) -> Option<(u32, u32)> {
+pub(crate) fn core_reward_config(data: &crate::player::gamedata::GameData) -> Option<(u32, u32)> {
     let limits = crate::player::gamedata::value_entries_from(
         data.gameset("urpt_chapter_max")?.description.clone()?,
     )
@@ -1215,6 +1454,7 @@ fn core_reward_count(
 
 fn weekly_core_award(
     ctx: &Ctx<'_>,
+    doc: &mut crate::player::document::PlayerDocument,
     state: &mut TaskState,
     award: &Dropinfo,
 ) -> Result<Option<Dropinfo>, ()> {
@@ -1231,11 +1471,26 @@ fn weekly_core_award(
         ctx.clock.unix_seconds(),
         snapshot.region().code(),
     );
-    let bag = Sc15001::decode(snapshot.payload(15001).ok_or(())?).map_err(|_| ())?;
-    let count = core_reward_count(snapshot, &bag, Some(state), id, month);
+    let count = if let Some(rows) = &doc.item_limits {
+        rows.get(&id)
+            .filter(|r| r.month == month)
+            .map_or(0, |r| r.count)
+            .saturating_add(state.legacy_limit(month))
+    } else {
+        let bag = Sc15001::decode(snapshot.payload(15001).ok_or(())?).map_err(|_| ())?;
+        core_reward_count(snapshot, &bag, Some(state), id, month)
+    };
     let number = award.number.min(cap.saturating_sub(count));
     if number == 0 {
         return Ok(None);
+    }
+    if doc.store_limit(id, month, count + number).is_some() {
+        state.core_reward_limit = None;
+        return Ok(Some(Dropinfo {
+            r#type: 2,
+            id,
+            number,
+        }));
     }
     let saved = state
         .core_reward_limit
@@ -1343,7 +1598,7 @@ pub fn weekly_reward(
                 1 | 2 => inventory_awards.push(award.clone()),
                 4 => {}
                 8 => {
-                    if let Some(item) = weekly_core_award(ctx, &mut state, award)? {
+                    if let Some(item) = weekly_core_award(ctx, doc, &mut state, award)? {
                         inventory_awards.push(item);
                     }
                 }
@@ -1357,6 +1612,7 @@ pub fn weekly_reward(
         )?;
         let ships = grant_task_ships(ctx, doc, &award_list)?;
         weekly.reward_lv = target;
+        state.weekly_order = None;
         state.weekly = Some(weekly);
         doc.inventory = Some(ledger);
         doc.tasks = Some(state);
@@ -1402,7 +1658,8 @@ mod weekly_tests {
             region,
         )
         .unwrap();
-        let path = std::env::temp_dir().join(format!("shokaku-audit-s06-{}", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("shokaku-audit-s06-{}.json", std::process::id()));
         std::fs::write(&path, r#"{"region":"JP","account_id":77,"commander_id":77,"exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":0,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]},"guild_membership":"not_joined"}"#).unwrap();
         let load = || {
             crate::player::state::PlayerState::load(
@@ -1645,7 +1902,8 @@ mod weekly_tests {
         }
         drop(saved);
         std::fs::remove_file(&path).unwrap();
-        std::fs::remove_file(path.with_extension("lock")).unwrap();
+        std::fs::remove_file(path.with_extension("redb")).unwrap();
+        std::fs::remove_file(path.with_extension("redb.lock")).unwrap();
     }
 
     #[test]

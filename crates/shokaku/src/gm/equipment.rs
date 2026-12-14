@@ -8,14 +8,19 @@ use prost::Message;
 
 pub(crate) fn add(ctx: &Ctx<'_>, doc: &mut PlayerDocument, id: u32, count: u32) -> Option<u32> {
     ctx.gamedata?.equipment_templates.get(&id)?;
+    if doc.equipment_layout.is_some() {
+        let state = doc.equipment_mut();
+        let quantity = state.counts.entry(id).or_default();
+        *quantity = quantity.checked_add(count)?;
+        return Some(*quantity);
+    }
     let original = Sc14001::decode(ctx.snapshot?.payload(14001)?).ok()?;
     let baseline = original
         .equip_list
         .iter()
         .find(|item| item.id == id)
         .map_or(0, |item| item.count);
-    let state = doc.equipment.get_or_insert_with(Default::default);
-    let total = match state.counts.get(&id) {
+    let total = match doc.equipment.as_ref().and_then(|s| s.counts.get(&id)) {
         Some(&count) => count,
         None => u32::try_from(
             i64::from(baseline)
@@ -28,7 +33,7 @@ pub(crate) fn add(ctx: &Ctx<'_>, doc: &mut PlayerDocument, id: u32, count: u32) 
         .ok()?,
     }
     .checked_add(count)?;
-    state.counts.insert(id, total);
+    doc.equipment_mut().counts.insert(id, total);
     Some(total)
 }
 

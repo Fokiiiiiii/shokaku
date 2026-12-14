@@ -84,7 +84,7 @@ fn island_invitation_tags_and_theme_persist() {
     drop(unauth);
     drop(server);
     let doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     let bytes: Vec<u8> =
         serde_json::from_value(doc["island_themes"]["entries"]["1"].clone()).unwrap();
     assert_eq!(PbPlacementTheme::decode(bytes.as_slice()).unwrap(), theme);
@@ -107,7 +107,7 @@ fn island_invitation_tags_and_theme_persist() {
         0
     );
     let doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert!(
         doc["island_themes"]["entries"]
             .as_object()
@@ -148,7 +148,7 @@ fn island_peer_gift_tags_and_overview_use_configured_state() {
     };
     let peer_state_path = state_path.with_extension("peer.json");
     let mut peer_doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     std::fs::write(
         state_path.with_extension("island-inbox"),
         serde_json::to_vec(&vec![peer_id]).unwrap(),
@@ -159,16 +159,16 @@ fn island_peer_gift_tags_and_overview_use_configured_state() {
     peer_doc["island"] = serde_json::json!({
         "snapshot": serde_json::to_value(peer_island.encode_to_vec()).unwrap()
     });
-    std::fs::write(&peer_state_path, serde_json::to_vec(&peer_doc).unwrap()).unwrap();
+    crate::support::state::write(&peer_state_path, serde_json::to_vec(&peer_doc).unwrap()).unwrap();
     let mut doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     let cached_public = PbIslandPublic {
         level: 1,
         ..peer_island.island.public_data.clone()
     };
     doc["island_public_snapshots"] =
         serde_json::json!({peer_id.to_string(): cached_public.encode_to_vec()});
-    std::fs::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
 
     let (server, _, mut auth) = common::launch_with_peer_states(
         &path,
@@ -193,10 +193,12 @@ fn island_peer_gift_tags_and_overview_use_configured_state() {
             .result,
         0
     );
-    let queued: Vec<u32> = serde_json::from_slice(
-        &std::fs::read(peer_state_path.with_extension("island-inbox")).unwrap(),
-    )
-    .unwrap();
+    let database =
+        redb::ReadOnlyDatabase::open(shokaku::player::database::path(&peer_state_path)).unwrap();
+    let tables = shokaku::player::database::dump(&database).unwrap();
+    drop(database);
+    let queued: Vec<u32> =
+        serde_json::from_value(tables["island_invites"]["pending"].clone()).unwrap();
     assert_eq!(queued, vec![190001]);
     common::send(
         &mut auth,
@@ -244,10 +246,9 @@ fn island_peer_gift_tags_and_overview_use_configured_state() {
 
     drop(auth);
     drop(server);
-    std::fs::remove_file(peer_state_path.with_extension("island-inbox")).unwrap();
+    std::fs::remove_file(shokaku::player::database::path(&peer_state_path)).unwrap();
     std::fs::remove_file(state_path.with_extension("island-inbox")).unwrap();
-    std::fs::remove_file(peer_state_path.with_extension("island-inbox.lock")).unwrap();
-    std::fs::remove_file(state_path.with_extension("island-inbox.lock")).unwrap();
+
     std::fs::remove_file(peer_state_path).unwrap();
     std::fs::remove_file(state_path).unwrap();
 }

@@ -53,6 +53,12 @@ impl Packet for Requisition {
     const RESPONSE: u16 = 16101;
     type Request = RequisitionRequest;
     type Response = RequisitionResponse;
+    fn failure_response() -> Option<Self::Response> {
+        Some(RequisitionResponse {
+            result: Some(1),
+            ..Default::default()
+        })
+    }
 }
 
 pub struct SkinPreview;
@@ -107,7 +113,7 @@ pub fn requisition(
         .and_then(Value::as_u64)
         .and_then(|value| u32::try_from(value).ok())
         .unwrap_or(REQUISITION_MONTHLY_LIMIT);
-    let base = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
+    let base = Inventory::starting(snapshot)?;
     let commander_info = crate::proto::Sc11003::decode(snapshot.payload(11003)?).ok()?;
     if count == 0 || count > 10 {
         return Some(RequisitionResponse {
@@ -150,10 +156,11 @@ pub fn requisition(
     );
     let ship_bag_max = commander_info.ship_bag_max;
     let response = state.write(Some(commander.0), |doc| {
+        let reward_ids: Vec<_> = doc.reward_ships().map(|(id, _)| *id).collect();
         let support = doc
             .support_shop
             .get_or_insert_with(SupportShopState::default);
-        let highest_id = highest_id.max(support.ships.keys().copied().max().unwrap_or(0));
+        let highest_id = highest_id.max(reward_ids.iter().copied().max().unwrap_or(0));
         if support.month != month {
             support.month = month;
             support.requisition_count = 0;
@@ -162,7 +169,7 @@ pub fn requisition(
             return Err(REQUISITION_RESULT_LIMIT);
         }
         let mut owned_ship_ids = owned_ship_ids.clone();
-        owned_ship_ids.extend(support.ships.keys().copied());
+        owned_ship_ids.extend(reward_ids.iter().copied());
         if !requisition_fits_dock(owned_ship_ids.len(), count, ship_bag_max) {
             return Err(INVALID);
         }
@@ -194,7 +201,7 @@ pub fn requisition(
         *ledger = spent;
         support.requisition_count += count;
         for ship in &ships {
-            support.ships.insert(ship.id, ship.encode_to_vec());
+            doc.insert_reward_ship(ship.id, ship.encode_to_vec());
         }
         Ok(ships)
     })?;
@@ -281,6 +288,12 @@ impl Packet for MedalPurchase {
     const RESPONSE: u16 = 16109;
     type Request = MedalPurchaseRequest;
     type Response = MedalPurchaseResponse;
+    fn failure_response() -> Option<Self::Response> {
+        Some(MedalPurchaseResponse {
+            result: Some(1),
+            ..Default::default()
+        })
+    }
 }
 
 pub fn medal_shop_response(
@@ -368,7 +381,7 @@ pub fn medal_purchase(
             .into(),
         );
     }
-    let base = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
+    let base = Inventory::starting(snapshot)?;
     let highest_ship_id = snapshot
         .owned_ship_ids()
         .iter()
@@ -391,6 +404,7 @@ pub fn medal_purchase(
             .max()
             .unwrap_or_default()
             .max(highest_ship_id);
+        let reward_ids: Vec<_> = doc.reward_ships().map(|(id, _)| *id).collect();
         let support = doc
             .support_shop
             .get_or_insert_with(SupportShopState::default);
@@ -412,8 +426,7 @@ pub fn medal_purchase(
         let mut inventory_drops = Vec::new();
         let mut response_drops = BTreeMap::<(u32, u32), u64>::new();
         let mut new_ships = Vec::new();
-        let mut next_ship_id =
-            highest_ship_id.max(support.ships.keys().copied().max().unwrap_or(0));
+        let mut next_ship_id = highest_ship_id.max(reward_ids.iter().copied().max().unwrap_or(0));
         for pick in &req.selected {
             let id = pick.id.unwrap_or_default();
             let count = pick.count.unwrap_or_default();
@@ -457,7 +470,7 @@ pub fn medal_purchase(
         *ledger = granted;
         support.medal_purchases.insert(goods_id, purchased + total);
         for ship in &new_ships {
-            support.ships.insert(ship.id, ship.encode_to_vec());
+            doc.insert_reward_ship(ship.id, ship.encode_to_vec());
         }
         Ok((
             response_drops

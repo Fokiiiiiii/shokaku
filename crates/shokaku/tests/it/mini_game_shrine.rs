@@ -17,9 +17,9 @@ fn shrine_wishes_and_cards_survive_restart() {
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));
     let mut state: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     state["inventory"] = serde_json::json!({"deltas": [{"kind":"Resource", "id":1, "amount":10}]});
-    std::fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
     let data_path = state_path.with_extension("shrine-data");
     std::fs::create_dir_all(&data_path).unwrap();
     for (name, value) in [
@@ -73,7 +73,7 @@ fn shrine_wishes_and_cards_survive_restart() {
         drop((server, unauth, auth));
     }
     let saved: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(saved["inventory"]["deltas"][0]["amount"], 9);
     std::fs::remove_file(state_path).unwrap();
     std::fs::remove_dir_all(data_path).unwrap();

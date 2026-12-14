@@ -18,9 +18,9 @@ fn world_strongholds_spawn_and_survive_relogin() {
     drop(auth);
     drop(server);
     let mut document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     document["world"] = serde_json::json!({"map_id":5,"enter_map_id":2,"camp":1,"action_power":50,"action_power_extra":0,"last_recover_timestamp":0,"exchange_count":0,"row":4,"column":4,"progress":100});
-    std::fs::write(&state_path, document.to_string()).unwrap();
+    crate::support::state::write(&state_path, document.to_string()).unwrap();
     let data = common::gamedata_dir();
     std::fs::write(data.join("world_chapter_colormask.json"), r#"{"10":{"world":1,"sairen_chapter":[100]},"11":{"world":1,"sairen_chapter":[101]},"12":{"world":1,"sairen_chapter":[102]}}"#).unwrap();
     let (server, _, mut auth) = common::launch(&path, &state_path, Some(&data));
@@ -37,9 +37,9 @@ fn world_strongholds_spawn_and_survive_relogin() {
     drop(auth);
     drop(server);
     let mut saved: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     saved["world"]["stronghold_since"] = serde_json::json!(1);
-    std::fs::write(&state_path, saved.to_string()).unwrap();
+    crate::support::state::write(&state_path, saved.to_string()).unwrap();
     let (server, _, mut auth) = common::launch(&path, &state_path, Some(&data));
     common::login(&mut auth);
     common::send(&mut auth, 33000, 3, &Cs33000 { r#type: 0 }.encode_to_vec());

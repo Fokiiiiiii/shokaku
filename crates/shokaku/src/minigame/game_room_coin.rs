@@ -139,7 +139,7 @@ fn apply_prices(
 
 fn run(ctx: &Ctx<'_>, commander: Commander, action: Action) -> Option<u32> {
     let snapshot = ctx.snapshot?;
-    let inv = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
+    let inv = Inventory::starting(snapshot)?;
     let initial_push = snapshot.payload(26120)?;
     let data = ctx.gamedata?;
     let max = u32::try_from(data.gameset("game_coin_max")?.key_value).ok()?;
@@ -223,7 +223,8 @@ mod tests {
             ],
             ..Default::default()
         };
-        Inventory::from_login(&player.encode_to_vec(), &Sc15001::default().encode_to_vec()).unwrap()
+        Inventory::import_packets(&player.encode_to_vec(), &Sc15001::default().encode_to_vec())
+            .unwrap()
     }
 
     #[test]

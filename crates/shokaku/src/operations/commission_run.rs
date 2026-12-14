@@ -31,7 +31,7 @@ pub struct CommissionDaily {
     pub max_team: u32,
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CommissionRun {
     pub finish_time: u32,
@@ -42,6 +42,125 @@ pub struct CommissionRun {
     pub offered: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub over_time: Option<u32>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct CommissionList {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    duplicates: BTreeMap<usize, CommissionRun>,
+    order: Vec<u32>,
+    initial_slots: Option<u32>,
+}
+
+impl CommissionList {
+    pub(crate) fn import(doc: &mut PlayerDocument, bytes: &[u8]) -> Option<()> {
+        let original = Sc13002::decode(bytes).ok()?;
+        if original.encode_to_vec() != bytes {
+            return None;
+        }
+        let current = active_events(&projected_events(bytes, doc)?)?;
+        let mut runs = doc.commission_runs.clone();
+        let mut order = Vec::new();
+        let mut visible = BTreeSet::new();
+        let mut duplicates = BTreeMap::new();
+        let separate = current.collection_list.len() > 4096;
+        for event in current.collection_list {
+            order.push(event.id);
+            if event.id == 0
+                || !visible.insert(event.id)
+                || (separate && !runs.contains_key(&event.id))
+                || event.ship_id_list.len() > COMMISSION_MAX_SHIPS
+            {
+                duplicates.insert(
+                    order.len() - 1,
+                    CommissionRun {
+                        finish_time: event.finish_time,
+                        ship_ids: event.ship_id_list,
+                        over_time: Some(event.over_time),
+                        ..Default::default()
+                    },
+                );
+                continue;
+            }
+            let run = runs.entry(event.id).or_default();
+            run.completed = false;
+            run.finish_time = event.finish_time;
+            run.ship_ids = event.ship_id_list;
+            run.over_time = Some(event.over_time);
+        }
+        if runs.len() > 4096 {
+            return None;
+        }
+        for (id, run) in &mut runs {
+            if !visible.contains(id) {
+                run.completed = true;
+            }
+        }
+        let slots = doc
+            .commission_daily
+            .as_ref()
+            .is_none_or(|daily| daily.max_team == 0)
+            .then_some(current.max_team);
+        doc.commission_list = Some(Self {
+            duplicates,
+            order,
+            initial_slots: slots,
+        });
+        doc.commission_runs = runs;
+        doc.commission_starts.clear();
+        doc.commission_offers.clear();
+        doc.commission_cancellations.clear();
+        doc.commission_finished.clear();
+        Some(())
+    }
+    pub(crate) fn packet(&self, doc: &PlayerDocument) -> Sc13002 {
+        let seen: BTreeSet<_> = self.order.iter().copied().collect();
+        let collection_list = self
+            .order
+            .iter()
+            .chain(doc.commission_runs.keys().filter(|id| !seen.contains(id)))
+            .enumerate()
+            .filter_map(|(index, &id)| {
+                let primary = doc.commission_runs.get(&id);
+                if primary.is_some_and(|r| r.completed) {
+                    return None;
+                }
+                let run = self.duplicates.get(&index).or(primary)?;
+                Some(proto::Collectioninfo {
+                    id,
+                    finish_time: run.finish_time,
+                    over_time: run.over_time.unwrap_or_default(),
+                    ship_id_list: run.ship_ids.clone(),
+                })
+            })
+            .collect();
+        Sc13002 {
+            collection_list,
+            max_team: self
+                .initial_slots
+                .or_else(|| doc.commission_daily.as_ref().map(|d| d.max_team))
+                .unwrap_or(0),
+        }
+    }
+}
+
+impl PlayerDocument {
+    pub(crate) fn repeated_commissions(&self) -> BTreeMap<u32, CommissionRun> {
+        self.commission_list
+            .iter()
+            .flat_map(|list| list.duplicates.keys().filter_map(|i| list.order.get(*i)))
+            .filter_map(|id| Some((*id, self.commission_runs.get(id)?.clone())))
+            .collect()
+    }
+    pub(crate) fn forget_replaced_commissions(&mut self, old: &BTreeMap<u32, CommissionRun>) {
+        if let Some(list) = &mut self.commission_list {
+            list.duplicates.retain(|i, _| {
+                list.order
+                    .get(*i)
+                    .is_some_and(|id| old.get(id) == self.commission_runs.get(id))
+            });
+        }
+    }
 }
 
 pub struct Start;
@@ -64,6 +183,9 @@ pub fn projected_events(
     payload: &[u8],
     doc: &crate::player::document::PlayerDocument,
 ) -> Option<Vec<u8>> {
+    if let Some(list) = &doc.commission_list {
+        return Some(list.packet(doc).encode_to_vec());
+    }
     let legacy = super::commission_start::project(
         payload,
         &doc.commission_starts,
@@ -115,6 +237,9 @@ fn number(row: &Value, name: &str) -> Option<u32> {
 }
 
 fn commander_level(snapshot: &Snapshot, doc: &PlayerDocument, data: &GameData) -> Option<u32> {
+    if let Some((level, _)) = doc.commander_level_exp(Some(data)) {
+        return Some(level);
+    }
     let payload = snapshot.payload(11003)?;
     let level = doc.gm.as_ref().and_then(|gm| gm.commander_level);
     let projected = match level {
@@ -304,6 +429,9 @@ pub(crate) fn refresh(
         drawn,
         max_team,
     });
+    if let Some(list) = &mut doc.commission_list {
+        list.initial_slots = None;
+    }
     active_events(&projected_events(payload, doc)?)
 }
 
@@ -311,7 +439,16 @@ pub fn refresh_for_login(ctx: &Ctx<'_>, id: u32) -> Option<()> {
     let (snapshot, data, state) = (ctx.snapshot?, ctx.gamedata?, ctx.player_state?);
     state
         .write(Some(id), |doc| {
-            refresh(snapshot, data, doc, ctx.clock.unix_seconds()).ok_or(())
+            if doc
+                .commission_daily
+                .as_ref()
+                .is_none_or(|daily| daily.max_team == 0)
+            {
+                return Ok(());
+            }
+            refresh(snapshot, data, doc, ctx.clock.unix_seconds())
+                .ok_or(())
+                .map(|_| ())
         })?
         .ok()?;
     Some(())
@@ -335,7 +472,7 @@ pub fn start(
     let config = ctx.gamedata?;
     let rows = &config.collection_templates;
     let row = rows.get(&request.id);
-    let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
+    let inventory = Inventory::starting(snapshot)?;
     let now = ctx.clock.unix_seconds();
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let row = row.ok_or(())?;
@@ -555,7 +692,7 @@ pub fn finish(
 ) -> Option<proto::Sc13006> {
     let snapshot = ctx.snapshot?;
     let config = ctx.gamedata?;
-    let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
+    let inventory = Inventory::starting(snapshot)?;
     let event_payload = snapshot.payload(13002)?;
     let now = ctx.clock.unix_seconds();
     let mut entropy = [0; 8];
@@ -627,11 +764,14 @@ pub fn finish(
             academy.ship_updates.insert(ship.id, ship.encode_to_vec());
         }
         doc.inventory = Some(next_ledger);
-        let count = doc.commission_completion_count.unwrap_or(
-            proto::Sc11003::decode(snapshot.payload(11003).ok_or(())?)
-                .map_err(|_| ())?
-                .collect_attack_count,
-        );
+        let count = match doc.commission_completion_count {
+            Some(count) => count,
+            None => {
+                proto::Sc11003::decode(snapshot.payload(11003).ok_or(())?)
+                    .map_err(|_| ())?
+                    .collect_attack_count
+            }
+        };
         doc.commission_completion_count = Some(count.saturating_add(1));
         crate::ship::meta_character::record_training(ctx, doc, |rule| {
             u32::from(rule["sub_type"].as_u64() == Some(80))

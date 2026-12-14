@@ -63,12 +63,8 @@ fn public_shop_ship_purchase_is_pushed_and_persisted_for_nonmembers() {
     assert_eq!(ships[0].template_id, 101091);
     drop((server, auth));
     let saved: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
-    assert!(
-        saved["support_shop"]["ships"]
-            .get(ships[0].id.to_string())
-            .is_some()
-    );
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
+    assert!(saved["ship_rows"].get(ships[0].id.to_string()).is_some());
     std::fs::remove_file(&state_path).unwrap();
     std::fs::remove_file(path).unwrap();
 }
@@ -88,7 +84,7 @@ fn guild_user_info_returns_persisted_daily_donations() {
         .unwrap()
         .as_secs();
     let day = (day + 9 * 3_600) / 86_400;
-    std::fs::write(
+    crate::support::state::write(
         &state_path,
         serde_json::json!({
             "region": "JP", "account_id": 190001, "commander_id": profile.commander_id,

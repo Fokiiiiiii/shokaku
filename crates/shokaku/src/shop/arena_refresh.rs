@@ -49,10 +49,7 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, req: Cs18102) -> Option<Sc1810
             arena_shop_list: Vec::new(),
         });
     };
-    let Some(inventory) = Inventory::from_login(
-        &snapshot.frame(11003)?.payload,
-        &snapshot.frame(15001)?.payload,
-    ) else {
+    let Some(inventory) = Inventory::starting(snapshot) else {
         return Some(Sc18103 {
             result: 1,
             arena_shop_list: Vec::new(),

@@ -114,7 +114,7 @@ pub fn project(ship: &mut WireMessage, slots: &BTreeMap<u32, u32>) -> Option<()>
 
 pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs14002) -> Option<Sc14003> {
     let snapshot = ctx.snapshot?;
-    let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
+    let inventory = Inventory::starting(snapshot)?;
     let rows = &ctx.gamedata?.equipment_templates;
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         if !(1..=MAX_SLOTS).contains(&request.pos) {
@@ -158,6 +158,7 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs14002) -> Option<Sc
             doc.ship_equipment_upgrades = state;
         }
         doc.inventory = Some(ledger);
+        doc.store_ship_slots(request.ship_id).ok_or(())?;
         Ok::<_, ()>(())
     })?;
     Some(Sc14003 {

@@ -63,7 +63,7 @@ pub fn route(
             if state
                 .write(Some(commander.0), |doc| {
                     for id in &request.ship_id_list {
-                        doc.ship_locks.insert(*id, request.is_locked != 0);
+                        doc.set_ship_lock(*id, request.is_locked != 0).ok_or(())?;
                     }
                     Ok::<_, ()>(())
                 })?

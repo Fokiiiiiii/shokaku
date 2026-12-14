@@ -151,10 +151,7 @@ fn invite_cost(ctx: &Ctx<'_>, row: &Value, group: u32) -> Result<Option<Cost>, (
 }
 
 fn base_inventory(ctx: &Ctx<'_>) -> Option<Inventory> {
-    Inventory::from_login(
-        &ctx.snapshot?.frame(11003)?.payload,
-        &ctx.snapshot?.frame(15001)?.payload,
-    )
+    Inventory::starting(ctx.snapshot?)
 }
 
 pub fn invite(ctx: &Ctx<'_>, commander: Commander, req: Cs28019) -> Option<Sc28020> {

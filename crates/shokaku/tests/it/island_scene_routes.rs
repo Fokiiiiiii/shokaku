@@ -35,7 +35,7 @@ fn island_scene_entry_heartbeat_position_and_reconnect() {
         .encode_to_vec(),
     );
     assert_eq!(read::<Sc21214>(&mut auth).result, 0);
-    let before = std::fs::read(&state_path).unwrap();
+    let before = crate::support::state::read(&state_path).unwrap();
     let doc: serde_json::Value = serde_json::from_slice(&before).unwrap();
     assert!(doc["island_presence"].get("heartbeat").is_none());
     common::send(
@@ -51,7 +51,7 @@ fn island_scene_entry_heartbeat_position_and_reconnect() {
         &Cs21230 { island_id: id }.encode_to_vec(),
     );
     assert_eq!(read::<Sc21231>(&mut auth).result, 0);
-    assert_eq!(std::fs::read(&state_path).unwrap(), before);
+    assert_eq!(crate::support::state::read(&state_path).unwrap(), before);
     let position = PbPlayerPosRecord {
         map_id: 1004,
         position: PbVector3 {
@@ -105,5 +105,5 @@ fn island_scene_entry_heartbeat_position_and_reconnect() {
     assert_ne!(read::<Sc21231>(&mut auth).result, 0);
     drop((auth, server));
     std::fs::remove_file(&state_path).unwrap();
-    std::fs::remove_file(state_path.with_extension("json.lock")).unwrap();
+    std::fs::remove_file(state_path.with_extension("redb.lock")).unwrap();
 }

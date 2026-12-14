@@ -100,7 +100,7 @@ fn dorm3d_progress_claim_and_unlocks_survive_reload_and_rotate_at_jp_midnight() 
     ] {
         fs::write(root.join(format!("{file}.json")), data).unwrap();
     }
-    fs::write(&state_path, serde_json::json!({
+    crate::support::state::write(&state_path, serde_json::json!({
         "region": "JP", "account_id": ACCOUNT, "commander_id": profile.commander_id,
         "exercise": {"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]},
         "guild_membership": "not_joined"

@@ -150,7 +150,7 @@ pub fn start(snapshot_path: &Path, snapshot: &Snapshot) -> (Server, PathBuf, Tcp
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
-    fs::write(
+    crate::support::state::write(
         &state_path,
         serde_json::json!({
             "region": "JP",
@@ -193,12 +193,42 @@ pub fn launch_with_peer_states(
     grant: Option<&Path>,
     peer_states: &[PathBuf],
 ) -> (Server, TcpStream, TcpStream) {
+    launch_inputs(
+        Some(snapshot_path),
+        state_path,
+        gamedata,
+        grant,
+        peer_states,
+    )
+}
+pub fn launch_from_redb(
+    state_path: &Path,
+    gamedata: Option<&Path>,
+    grant: Option<&Path>,
+) -> (Server, TcpStream, TcpStream) {
+    launch_inputs(None, state_path, gamedata, grant, &[])
+}
+fn launch_inputs(
+    snapshot_path: Option<&Path>,
+    state_path: &Path,
+    gamedata: Option<&Path>,
+    grant: Option<&Path>,
+    peer_states: &[PathBuf],
+) -> (Server, TcpStream, TcpStream) {
+    if let Some(path) = snapshot_path {
+        crate::support::state::initial(state_path, path);
+    }
     let salt = SaltString::encode_b64(b"ship-packets-test-salt").unwrap();
     let hash = Argon2::default()
         .hash_password(b"test-account-password", &salt)
         .unwrap()
         .to_string();
     let mut command = crate::support::server_command();
+    if let Some(path) = snapshot_path {
+        command.env("SHOKAKU_LOGIN_SNAPSHOT", path);
+    } else {
+        command.env_remove("SHOKAKU_LOGIN_SNAPSHOT");
+    }
     if let Some(path) = grant {
         command.env("SHOKAKU_GRANT", path);
     }
@@ -218,7 +248,6 @@ pub fn launch_with_peer_states(
             .env("SHOKAKU_LOCAL_ACCOUNT", "player")
             .env("SHOKAKU_LOCAL_PASSWORD_HASH", hash)
             .env("SHOKAKU_LOCAL_ACCOUNT_ID", "190001")
-            .env("SHOKAKU_LOGIN_SNAPSHOT", snapshot_path)
             .env("SHOKAKU_PLAYER_STATE", state_path)
             .stdout(Stdio::null())
             .stderr(Stdio::piped())

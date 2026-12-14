@@ -178,7 +178,7 @@ pub fn claim_route(ctx: &Ctx<'_>, commander: Commander, req: Cs30104) -> Option<
     }
     let state = ctx.player_state?;
     let snapshot = ctx.snapshot?;
-    let base = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
+    let base = Inventory::starting(snapshot)?;
     let result = state.write(Some(commander.0), |doc| {
         let mut compensation = doc.compensation.clone().unwrap_or_default();
         let mut ledger = doc.inventory.clone().unwrap_or_default();

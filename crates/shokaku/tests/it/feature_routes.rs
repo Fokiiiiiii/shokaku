@@ -134,12 +134,12 @@ fn audit_activity_ranking_supplies_saved_numbers_and_rank_display() {
     )
     .unwrap();
     let mut state: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     state["activity_permanent"] = serde_json::json!({"rerun_activities": {
         "5912": Activityinfo {id: 5912, stop_time: u32::MAX, data1_list: vec![7, 3], ..Default::default()}.encode_to_vec(),
         "990013": Activityinfo {id: 990013, stop_time: u32::MAX, data1: Some(350), ..Default::default()}.encode_to_vec()
     }});
-    std::fs::write(&state_path, state.to_string()).unwrap();
+    crate::support::state::write(&state_path, state.to_string()).unwrap();
     let (server, _, mut auth) = common::launch(&path, &state_path, Some(&dir));
     common::login(&mut auth);
     common::send(
@@ -281,11 +281,19 @@ fn tcp_feature_routes() {
         assert_eq!(Sc12203::decode(frame.payload.as_slice()).unwrap().result, 1);
     }
     let doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
-    assert_eq!(doc["ship_skins"][id.to_string()]["skin_id"], 0);
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
+    let player: shokaku::player::document::PlayerDocument =
+        serde_json::from_value(doc.clone()).unwrap();
+    assert_eq!(player.saved_skin(id).unwrap().skin_id, 0);
     assert_eq!(doc["ship_likes"][0], 1);
     assert_eq!(doc["random_flagship"]["ships"][0]["ship_id"], id);
-    assert!(doc.get("commander").is_none());
+    let name = Sc11003::decode(snapshot.payload(11003).unwrap())
+        .unwrap()
+        .name;
+    assert_eq!(
+        doc["commander"],
+        serde_json::json!({"name":name,"renamed_at":0})
+    );
     assert!(doc.get("inventory").is_none());
     std::fs::remove_file(state_path).unwrap();
 }
@@ -551,7 +559,7 @@ fn tcp_auction_status_and_challenge2_routes() {
     assert!(info.user_challenge.is_empty());
 
     let document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(document["challenge2"]["records"]["900001"][1], 1);
     std::fs::remove_file(state_path).unwrap();
 }
@@ -624,7 +632,7 @@ fn tcp_challenge_reset_limit_challenge_and_educate_routes() {
     assert_eq!(educate.child.attrs.len(), 13);
 
     let document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert!(document["educate"].is_array());
     std::fs::remove_file(state_path).unwrap();
 }
@@ -641,9 +649,9 @@ fn tcp_world_boss_read_rank_and_support_routes() {
     let (server, state_path, _, _) = common::start(&path, &snapshot);
     drop(server);
     let mut doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     doc["world_boss"] = serde_json::json!({"summon_pt_old": 100});
-    std::fs::write(&state_path, doc.to_string()).unwrap();
+    crate::support::state::write(&state_path, doc.to_string()).unwrap();
     let (_server, mut unauth, mut auth) = common::launch(&path, &state_path, None);
     common::rejection_or_silence(&mut unauth, 34501, &Cs34501 { r#type: 0 }.encode_to_vec());
     common::login(&mut auth);
@@ -723,7 +731,7 @@ fn tcp_world_boss_read_rank_and_support_routes() {
     }
 
     let document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     let deadline = document["world_boss"]["support"][2].as_u64().unwrap();
     assert!(
         (u64::from(boss.last_time) - 86_400 + 1800..=u64::from(boss.last_time)).contains(&deadline)
@@ -769,7 +777,7 @@ fn tcp_minigame_progress_persists_and_room_push_projects() {
         pay_coin_count: 6,
         first_enter: 1,
     };
-    std::fs::write(
+    crate::support::state::write(
         &state_path,
         serde_json::json!({
             "region": "JP",
@@ -830,7 +838,7 @@ fn tcp_minigame_progress_persists_and_room_push_projects() {
     assert_eq!(hubs[0].maxscores[0].value1, 100);
     assert_eq!(hubs[0].maxscores[0].value2, 12);
     let stored: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(
         stored["mini_games"]["hubs"]["3"]["maxscores"][0]["first"],
         100
@@ -890,7 +898,7 @@ fn tcp_minigame_play_tracking_validates_request() {
     ] {
         std::fs::write(gamedata_path.join(format!("{name}.json")), value).unwrap();
     }
-    std::fs::write(&state_path, serde_json::json!({
+    crate::support::state::write(&state_path, serde_json::json!({
         "region": "JP", "account_id": 190001, "commander_id": profile.commander_id,
         "exercise": {"score": 0, "rank": 0, "fight_count": 5, "fight_count_reset_time": 0,
             "flash_target_count": 3, "vanguard_ship_id_list": [], "main_ship_id_list": [], "target_list": []},
@@ -959,7 +967,7 @@ fn tcp_minigame_success_response_and_self_rank() {
         pay_coin_count: 6,
         first_enter: 1,
     };
-    std::fs::write(
+    crate::support::state::write(
         &state_path,
         serde_json::json!({
             "region": "JP",
@@ -1031,7 +1039,7 @@ fn tcp_minigame_success_response_and_self_rank() {
     assert_eq!(hubs[0].maxscores[0].value1, 100);
     assert_eq!(hubs[0].maxscores[0].value2, 12);
     let stored: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(
         stored["mini_games"]["hubs"]["3"]["maxscores"][0]["first"],
         100

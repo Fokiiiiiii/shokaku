@@ -15,7 +15,9 @@ use super::{
 pub(crate) fn repair_count(doc: &PlayerDocument, now: u32, baseline: Option<&[u8]>) -> u32 {
     let day = crate::meowfficer::economy::day(now, &doc.region);
     match doc.chapter_repairs {
-        Some((saved, count)) if saved == day => count,
+        Some((saved, count)) if saved == day || saved == super::super::rows::UNDATED_REPAIRS => {
+            count
+        }
         Some(_) => 0,
         None => baseline
             .and_then(crate::wire::WireMessage::parse)
@@ -37,11 +39,7 @@ pub(super) fn repair_fleets(
     }
     if repairs >= 1 {
         let snapshot = ctx.snapshot.ok_or(())?;
-        let inventory = Inventory::from_login(
-            snapshot.payload(11003).ok_or(())?,
-            snapshot.payload(15001).ok_or(())?,
-        )
-        .ok_or(())?;
+        let inventory = Inventory::starting(snapshot).ok_or(())?;
         doc.inventory = Some(
             inventory
                 .spend(
@@ -90,8 +88,7 @@ pub(super) fn resupply_fleet(
         .iter()
         .find(|group| group.id == request.group_id)
         .ok_or(())?;
-    let roster = crate::login::roster::Roster::new(ctx.snapshot.ok_or(())?, ctx.grant, doc)
-        .with_ship_index();
+    let roster = crate::login::roster::Roster::new(ctx.snapshot.ok_or(())?, ctx.grant, doc);
     let max = fleet_ammo(group, template, data, &roster, false);
     supply_group(chapter, request.group_id, max).ok_or(())?;
     Ok(())

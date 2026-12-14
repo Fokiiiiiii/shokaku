@@ -99,14 +99,14 @@ fn default_and_remodel_skins_follow_ship_progress() {
     };
     assert_eq!(dispatch(&grant, 70), 0);
     assert_eq!(
-        state.read(Some(190001), |doc| doc.ship_skins[&id].skin_id),
+        state.read(Some(190001), |doc| doc.saved_skin(id).unwrap().skin_id),
         Some(0)
     );
     assert_eq!(dispatch(&grant, 71), 1);
     grant.ships[0].transform_list[0].level = 2;
     assert_eq!(dispatch(&grant, 71), 0);
     assert_eq!(
-        state.read(Some(190001), |doc| doc.ship_skins[&id].skin_id),
+        state.read(Some(190001), |doc| doc.saved_skin(id).unwrap().skin_id),
         Some(71)
     );
     std::fs::remove_dir_all(dir).unwrap();

@@ -18,7 +18,7 @@ fn limit_challenge_keeps_best_time_and_awards_frame_once() {
     let (server, state_path, _, _) = common::start(&path, &snapshot);
     drop(server);
     let mut doc: serde_json::Value =
-        serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     doc["fleet_groups"] = serde_json::json!([FleetGroupinfo {
         id: 102,
         name: String::new(),
@@ -26,7 +26,7 @@ fn limit_challenge_keeps_best_time_and_awards_frame_once() {
         commanders: Vec::new(),
     }
     .encode_to_vec()]);
-    fs::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
     let tables = common::gamedata_dir();
     let months: std::collections::BTreeMap<_, _> = (1..=12)
         .map(|id| (id, serde_json::json!({"stage": [10001]})))
@@ -112,7 +112,8 @@ fn limit_challenge_keeps_best_time_and_awards_frame_once() {
         },
     );
     assert_ne!(a.result, 0);
-    let doc: serde_json::Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
+    let doc: serde_json::Value =
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(
         doc["attire"]["earned_icon_frames"],
         serde_json::json!([201])
@@ -203,8 +204,8 @@ fn fuel_commission_can_be_cancelled_and_stays_cancelled_after_refresh() {
     assert_eq!(a.collection_list[0].finish_time, 0);
     assert!(a.collection_list[0].ship_id_list.is_empty());
     let doc: shokaku::player::document::PlayerDocument =
-        serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
-    let inventory = shokaku::inventory::ledger::Inventory::from_login(
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
+    let inventory = shokaku::inventory::ledger::Inventory::import_packets(
         snapshot.payload(11003).unwrap(),
         snapshot.payload(15001).unwrap(),
     )
@@ -426,7 +427,7 @@ fn world_sector_and_port_state_survive_relogin() {
     let (server, state_path, _, _) = common::start(&path, &snapshot);
     drop(server);
     let mut doc: serde_json::Value =
-        serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     doc["world"] = serde_json::json!({
         "map_id": 11, "enter_map_id": 11, "map_template": 1011001,
         "camp": 1, "action_power": 200, "action_power_extra": 0,
@@ -436,7 +437,7 @@ fn world_sector_and_port_state_survive_relogin() {
         "ship_hp": {(ship.to_string()): 2000, "999": 3000},
         "world_items": {"100": 3, "2000009": 1, "2101": 4}
     });
-    fs::write(&state_path, doc.to_string()).unwrap();
+    crate::support::state::write(&state_path, doc.to_string()).unwrap();
 
     let tables = common::gamedata_dir();
     let grid = serde_json::json!(
@@ -515,9 +516,9 @@ fn world_sector_and_port_state_survive_relogin() {
     assert_eq!(drops.result, 0);
     assert_eq!(drops.drop_list.iter().map(|row| row.number).sum::<u32>(), 4);
     let saved: shokaku::player::document::PlayerDocument =
-        serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(saved.world.unwrap().world_items[&2101], 0);
-    let base = shokaku::inventory::ledger::Inventory::from_login(
+    let base = shokaku::inventory::ledger::Inventory::import_packets(
         snapshot.payload(11003).unwrap(),
         snapshot.payload(15001).unwrap(),
     )
@@ -719,9 +720,11 @@ fn world_sector_and_port_state_survive_relogin() {
     let a = map_op(&mut auth, 26, None, None);
     assert_eq!(a.result, 0);
     assert_eq!(a.id.unwrap().random_id, 1);
-    let saved: serde_json::Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
+    let saved: serde_json::Value =
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(saved["battle_packets"]["world_player_exp"], 130);
-    assert!(saved["academy"]["ship_updates"][ship.to_string()].is_array());
+    let doc: shokaku::player::document::PlayerDocument = serde_json::from_value(saved).unwrap();
+    assert!(doc.trained_ship(ship).is_some());
     fs::remove_file(state_path).unwrap();
 }
 
@@ -735,7 +738,7 @@ fn world_sector_event_and_treasure_survive_relogin() {
     let (server, state_path, _, _) = common::start(&path, &snapshot);
     drop(server);
     let mut doc: serde_json::Value =
-        serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     doc["world"] = serde_json::json!({
         "map_id":11, "enter_map_id":11, "map_template":1011001,
         "camp":1, "action_power":200, "action_power_extra":3,
@@ -745,7 +748,7 @@ fn world_sector_event_and_treasure_survive_relogin() {
         "world_items":{"110011":1},
         "sectors":{"11":{"template":1011001,"enemies":{"210011":[2,3]},"events":{"1":[2,2]},"secured":false}}
     });
-    fs::write(&state_path, doc.to_string()).unwrap();
+    crate::support::state::write(&state_path, doc.to_string()).unwrap();
     let data = common::gamedata_dir();
     let grid: Vec<_> = (0..7)
         .flat_map(|r| (0..7).map(move |c| (r, c, true)))
@@ -827,7 +830,8 @@ fn world_sector_event_and_treasure_survive_relogin() {
         (Some(200), Some(3))
     );
     assert_eq!(map_op(&mut auth, 8, None, None).result, 0);
-    let saved: serde_json::Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
+    let saved: serde_json::Value =
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(saved["world"]["round"], 2);
     let retreat = map_op(&mut auth, 14, None, None);
     assert_eq!(retreat.result, 0);
@@ -866,7 +870,8 @@ fn world_sector_event_and_treasure_survive_relogin() {
     assert_ne!(map_op(&mut auth, 2, None, None).result, 0);
     let returned = map_op(&mut auth, 26, None, None);
     assert_eq!(returned.id.unwrap().random_id, 1);
-    let saved: serde_json::Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
+    let saved: serde_json::Value =
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert!(saved["world"]["world_items"]["110011"].is_null());
     assert_eq!(saved["world"]["world_items"]["100"], 40);
     drop(auth);

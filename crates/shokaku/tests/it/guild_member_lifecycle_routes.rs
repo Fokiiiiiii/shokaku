@@ -97,7 +97,7 @@ fn expired_impeachment_promotes_the_requesting_deputy_and_persists() {
     fleet.guild.base.kick_leader_cd = 1;
     let path = state_path("expired-impeachment", fleet.encode_to_vec());
     let mut doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&path).unwrap()).unwrap();
     doc["guild_impeacher"] = serde_json::json!(190001);
     std::fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
     let (server, unauth, mut auth) = common::launch(&snapshot_path, &path, None);
@@ -118,7 +118,8 @@ fn expired_impeachment_promotes_the_requesting_deputy_and_persists() {
         190001
     );
     drop((server, auth));
-    let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let doc: serde_json::Value =
+        serde_json::from_slice(&crate::support::state::read(&path).unwrap()).unwrap();
     let bytes: Vec<u8> = serde_json::from_value(doc["guild_info"].clone()).unwrap();
     let saved = Sc60000::decode(bytes.as_slice()).unwrap();
     assert_eq!(
@@ -195,7 +196,8 @@ fn guild_accept_and_reject_follow_lua_responses_and_member_push() {
     assert_eq!(push.member_list[0].name, "Applicant190099");
     assert_eq!(push.member_list[0].lv, 47);
     assert_eq!(push.log_list[0].cmd, 1);
-    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let saved: serde_json::Value =
+        serde_json::from_slice(&crate::support::state::read(&path).unwrap()).unwrap();
     let bytes: Vec<u8> = serde_json::from_value(saved["guild_info"].clone()).unwrap();
     let saved = Sc60000::decode(bytes.as_slice()).unwrap();
     assert_eq!(saved.guild.base.member_count, 3);
@@ -304,7 +306,8 @@ fn guild_quit_clears_membership_and_sets_one_day_wait() {
         Sc60019::decode(response.payload.as_slice()).unwrap().result,
         0
     );
-    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let saved: serde_json::Value =
+        serde_json::from_slice(&crate::support::state::read(&path).unwrap()).unwrap();
     assert_eq!(saved["guild_membership"], "not_joined");
     assert!(saved.get("guild_info").is_none());
     let wait_until = saved["guild_wait_until"].as_u64().unwrap();

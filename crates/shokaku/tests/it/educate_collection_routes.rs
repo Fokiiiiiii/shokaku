@@ -70,6 +70,7 @@ fn educate_refresh_and_collect_purchases_persist() {
             });
             document.educate = Some(child.encode_to_vec());
             document.inventory = Some(Ledger {
+                current: None,
                 deltas: vec![Delta {
                     kind: DropKind::Resource,
                     id: 1,

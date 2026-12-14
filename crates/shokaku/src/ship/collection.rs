@@ -72,7 +72,7 @@ fn list(row: &Value, key: &str) -> Option<Vec<u32>> {
 
 fn inventory(ctx: &Ctx<'_>) -> Option<Inventory> {
     let snapshot = ctx.snapshot?;
-    Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)
+    Inventory::starting(snapshot)
 }
 
 fn configured_cost(row: &Value, key: &str) -> Option<Cost> {
@@ -196,20 +196,15 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> Option<i64> {
     Some(era * 146_097 + day_of_era - 719_468)
 }
 
-pub(crate) fn project_groups(
-    payload: &[u8],
-    roster: &Roster<'_>,
+pub(super) fn owned_groups(
+    roster: &Roster,
     data: &GameData,
-) -> Option<Vec<u8>> {
-    let mut message = WireMessage::parse(payload)?;
-    let mut transformed = proto::Sc17001::decode(payload)
-        .map(|collection| {
-            collection
-                .transform_list
-                .into_iter()
-                .collect::<std::collections::BTreeSet<_>>()
-        })
-        .unwrap_or_default();
+    transformed: &mut std::collections::BTreeSet<u32>,
+) -> (
+    std::collections::BTreeMap<u32, proto::ShipStatisticsInfo>,
+    Vec<WireField>,
+) {
+    let mut transforms = Vec::new();
     let mut groups = std::collections::BTreeMap::<u32, proto::ShipStatisticsInfo>::new();
     for &id in roster.owned_ids() {
         let Some(ship) = roster
@@ -225,7 +220,7 @@ pub(crate) fn project_groups(
             && super::skin::remoulded(data, template.group_type, &ship)
         {
             transformed.insert(template.group_type);
-            message.fields.push(WireField {
+            transforms.push(WireField {
                 tag: 6,
                 value: WireValue::Varint(u64::from(template.group_type)),
             });
@@ -242,6 +237,24 @@ pub(crate) fn project_groups(
         group.marry_flag = group.marry_flag.max(ship.propose);
         group.intimacy_max = group.intimacy_max.max(ship.intimacy);
     }
+    (groups, transforms)
+}
+pub(crate) fn project_groups(
+    payload: &[u8],
+    roster: &Roster<'_>,
+    data: &GameData,
+) -> Option<Vec<u8>> {
+    let mut message = WireMessage::parse(payload)?;
+    let mut transformed = proto::Sc17001::decode(payload)
+        .map(|collection| {
+            collection
+                .transform_list
+                .into_iter()
+                .collect::<std::collections::BTreeSet<_>>()
+        })
+        .unwrap_or_default();
+    let (mut groups, transforms) = owned_groups(roster, data, &mut transformed);
+    message.fields.extend(transforms);
     for field in message.fields.iter_mut().filter(|field| field.tag == 3) {
         if let WireValue::LengthDelimited(bytes) = &mut field.value {
             let mut entry = WireMessage::parse(bytes)?;
@@ -271,7 +284,6 @@ pub fn collection_award(
     let result = (|| {
         let data = ctx.gamedata?;
         let snapshot = ctx.snapshot?;
-        let collection = snapshot.payload(17001)?;
         let row = data.world_config("storeup_data_template", req.id)?;
         let groups = list(row, "char_list")?;
         let levels = list(row, "level")?;
@@ -307,8 +319,25 @@ pub fn collection_award(
         let state = ctx.player_state?;
         state
             .write(Some(commander.0), |doc| {
-                let roster = Roster::new(snapshot, ctx.grant, doc).with_ship_index();
-                let payload = project_groups(collection, &roster, data).ok_or(())?;
+                let roster = Roster::new(snapshot, ctx.grant, doc);
+                let base;
+                let collection = if let Some(layout) = &doc.collection_layout {
+                    base = super::collection_rows::packet(
+                        layout,
+                        &doc.collection_groups,
+                        doc.collection_award_rows.as_ref(),
+                        doc.trophies.as_ref(),
+                    )
+                    .ok_or(())?;
+                    base.as_slice()
+                } else {
+                    snapshot.payload(17001).ok_or(())?
+                };
+                let mut payload = project_groups(collection, &roster, data).ok_or(())?;
+                super::collection_rows::append_new_awards(
+                    &mut payload,
+                    doc.collection_award_rows.as_ref(),
+                );
                 let collection = proto::Sc17001::decode(payload.as_slice()).map_err(|_| ())?;
                 let stars: u32 = collection
                     .ship_info_list
@@ -347,7 +376,7 @@ pub fn collection_award(
                         )
                         .map_err(|_| ())?;
                 } else if let Some(base_count) = equipment_base {
-                    let equipment = doc.equipment.get_or_insert_with(Default::default);
+                    let equipment = doc.equipment_mut();
                     let current = equipment
                         .counts
                         .get(&award[1])
@@ -395,7 +424,8 @@ pub fn collection_award(
                         ship_intimacy,
                     });
                 }
-                doc.collection_awards.insert(req.id, req.award_index);
+                doc.claim_collection_award(req.id, req.award_index)
+                    .ok_or(())?;
                 Ok::<_, ()>(ships)
             })?
             .ok()

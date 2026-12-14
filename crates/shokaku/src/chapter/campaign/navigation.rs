@@ -239,7 +239,7 @@ fn recon(ctx: &Ctx<'_>, doc: &PlayerDocument, group: &ChapterGroup) -> Recon {
     let Some((data, snapshot)) = ctx.gamedata.zip(ctx.snapshot) else {
         return result;
     };
-    let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, doc).with_ship_index();
+    let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, doc);
     for member in group.ship_list.iter().filter(|member| member.hp_rant > 0) {
         let Some(ship) = roster.effective_ship(member.id) else {
             continue;

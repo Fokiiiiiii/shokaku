@@ -130,8 +130,7 @@ pub fn buy_furniture(
     else {
         return Some(failed());
     };
-    let Some(inventory) = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)
-    else {
+    let Some(inventory) = Inventory::starting(snapshot) else {
         return Some(failed());
     };
     if request.furniture_id.is_empty() || request.furniture_id.len() > 100 {

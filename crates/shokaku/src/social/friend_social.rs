@@ -61,6 +61,26 @@ pub struct FriendSocialState {
 }
 
 impl FriendSocialState {
+    pub(crate) fn import(bytes: &[u8]) -> Option<Self> {
+        let packet = Sc50000::decode(bytes).ok()?;
+        if packet.encode_to_vec() != bytes {
+            return None;
+        }
+        let state = Self {
+            friends: packet
+                .friend_list
+                .iter()
+                .map(Message::encode_to_vec)
+                .collect(),
+            requests: packet
+                .request_list
+                .iter()
+                .map(Message::encode_to_vec)
+                .collect(),
+            ..Default::default()
+        };
+        state.valid().then_some(state)
+    }
     pub fn valid(&self) -> bool {
         self.friends.len() <= 1024
             && self.requests.len() <= 1024

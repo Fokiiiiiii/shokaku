@@ -28,7 +28,14 @@ fn collection_awards_merge_into_login_snapshot() {
 #[test]
 fn technology_research_is_restored_in_the_login_frame() {
     let source = crate::proto::Sc63000 {
-        refresh_list: Vec::new(),
+        refresh_list: [1, 2]
+            .into_iter()
+            .map(|id| crate::proto::Technologyrefresh {
+                id,
+                target: 0,
+                technologys: vec![crate::proto::Technologyinfo { id: 55, time: 0 }],
+            })
+            .collect(),
         refresh_flag: 0,
         catchup: crate::proto::Technologycatchup {
             version: 1,
@@ -39,6 +46,8 @@ fn technology_research_is_restored_in_the_login_frame() {
     }
     .encode_to_vec();
     let snapshot = Snapshot {
+        ship_index: Default::default(),
+        inventory: Default::default(),
         region: crate::login::Region::Jp,
         id: 1,
         frames: vec![Frame {
@@ -50,11 +59,12 @@ fn technology_research_is_restored_in_the_login_frame() {
         owned_ship_ids: BTreeSet::new(),
         ship_rename_info: BTreeMap::new(),
     };
-    let doc = PlayerDocument {
+    let mut doc = PlayerDocument {
         technology_research: Some(crate::fleet::technology_start::TechnologyResearchState {
             tech_id: 31,
-            refresh_id: 4,
+            refresh_id: 2,
             finish_time: 21_601,
+            offers: vec![31],
             queue: vec![
                 crate::fleet::technology_queue_blueprint::ResearchQueueEntry {
                     id: 32,
@@ -65,6 +75,11 @@ fn technology_research_is_restored_in_the_login_frame() {
         }),
         ..Default::default()
     };
+    doc.import_research_rows(
+        snapshot.payload(63000).unwrap(),
+        &crate::proto::Sc63100::default().encode_to_vec(),
+    )
+    .unwrap();
     let request = Frame {
         marker: 0,
         packet_id: 11001,
@@ -79,20 +94,23 @@ fn technology_research_is_restored_in_the_login_frame() {
     assert_eq!(
         state.refresh_list,
         [crate::proto::Technologyrefresh {
-            id: 4,
+            id: 2,
             target: 0,
-            technologys: vec![crate::proto::Technologyinfo {
-                id: 31,
-                time: 21_601,
-            }],
+            technologys: vec![crate::proto::Technologyinfo { id: 31, time: 0 }],
         }]
     );
     assert_eq!(
         state.queue,
-        [crate::proto::Technologyinfo {
-            id: 32,
-            time: 10_801,
-        }]
+        [
+            crate::proto::Technologyinfo {
+                id: 31,
+                time: 21_601
+            },
+            crate::proto::Technologyinfo {
+                id: 32,
+                time: 10_801
+            },
+        ]
     );
 }
 use crate::{
@@ -108,6 +126,8 @@ fn login_restores_saved_campaign_state() {
     use crate::proto::{ChapterAutoRecord, Sc13001, Sc13201};
 
     let snapshot = Snapshot {
+        ship_index: Default::default(),
+        inventory: Default::default(),
         region: Region::Jp,
         id: 1,
         frames: [
@@ -187,6 +207,8 @@ fn timestamp(snapshot: &Snapshot) -> u32 {
 #[test]
 fn projects_configured_rename_cooldown() {
     let snapshot = Snapshot {
+        ship_index: Default::default(),
+        inventory: Default::default(),
         region: Region::Jp,
         id: 1,
         frames: vec![Frame {
@@ -248,6 +270,8 @@ fn game_room_push_override_replaces_only_the_login_sync_frame() {
         first_enter: 1,
     };
     let snapshot = Snapshot {
+        ship_index: Default::default(),
+        inventory: Default::default(),
         region: Region::Jp,
         id: 1,
         frames: vec![Frame {
@@ -315,6 +339,8 @@ fn collection_projection_includes_saved_and_initial_ships() {
         ..Default::default()
     };
     let snapshot = Snapshot {
+        ship_index: Default::default(),
+        inventory: Default::default(),
         region: Region::Jp,
         id: 1,
         frames: vec![
@@ -482,6 +508,8 @@ fn login_sync_omits_retired_and_consumed_ships_and_reports_the_remaining_count()
         })
         .collect();
     let snapshot = Snapshot {
+        ship_index: Default::default(),
+        inventory: Default::default(),
         region: Region::Jp,
         id: 1,
         frames: [
@@ -616,6 +644,8 @@ fn grant_projection_replaces_ships_and_projects_overrides() {
         })
         .collect();
     let snapshot = Snapshot {
+        ship_index: Default::default(),
+        inventory: Default::default(),
         region: Region::Jp,
         id: 1,
         frames,
@@ -699,3 +729,105 @@ fn grant_projection_replaces_ships_and_projects_overrides() {
 }
 
 mod wire;
+
+#[test]
+fn current_account_sync_does_not_read_imported_mutable_payloads() {
+    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
+        return;
+    };
+    let mut snapshot = Snapshot::load(path, Region::Jp, 190001).unwrap();
+    snapshot.set_gm(false);
+    let data = std::env::var_os("SHOKAKU_TEST_GAMEDATA")
+        .map(|p| GameData::load(std::path::Path::new(&p)).unwrap());
+    let mut doc = PlayerDocument {
+        region: "JP".into(),
+        account_id: 190001,
+        commander_id: 190001,
+        ..Default::default()
+    };
+    crate::login::tables::seed_document(&mut doc, &snapshot);
+    doc.configure_account(None, data.as_ref()).unwrap();
+    doc.take_chapter_fields();
+    doc.import_trophies().unwrap();
+    let request = Frame {
+        marker: 0,
+        packet_id: 11001,
+        packet_index: 13,
+        payload: vec![8, 1],
+    };
+    let rules = RenameRules::from_gamedata(data.as_ref());
+    let sync = |snapshot: &Snapshot| {
+        project_with_data(
+            snapshot,
+            190001,
+            &request,
+            &doc,
+            1_750_000_000,
+            None,
+            &rules,
+            data.as_ref(),
+        )
+        .unwrap()
+    };
+    let expected = sync(&snapshot);
+    let mut n = 0;
+    for packet in &mut snapshot.frames {
+        if !matches!(
+            packet.packet_id,
+            11015 | 63315 | 11752 | 12031 | 11300 | 20202..=20204
+        ) {
+            packet.payload = vec![0xff];
+            n += 1;
+        }
+    }
+    assert_eq!(n, 35);
+    assert_eq!(sync(&snapshot), expected);
+}
+
+#[test]
+fn imported_equipment_preserves_stack_order_unknown_fields_and_absolute_quantities() {
+    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
+        return;
+    };
+    let mut snapshot = Snapshot::load(path, Region::Jp, 190001).unwrap();
+    let item = |n: u64, marker: u64| {
+        let mut inner = WireMessage::default();
+        inner.set_varint(1, 501);
+        inner.set_varint(70, marker);
+        inner.set_varint(2, n);
+        WireField {
+            tag: 1,
+            value: WireValue::LengthDelimited(inner.encode()),
+        }
+    };
+    let original = WireMessage {
+        fields: vec![item(4, 40), item(3, 30)],
+    }
+    .encode();
+    snapshot
+        .frames
+        .iter_mut()
+        .find(|f| f.packet_id == 14001)
+        .unwrap()
+        .payload = original.clone();
+    let mut doc = PlayerDocument::default();
+    crate::equipment::bag::import(&mut doc, &snapshot).unwrap();
+    assert_eq!(doc.equipment.as_ref().unwrap().counts[&501], 7);
+    assert_eq!(equipment(&[], &doc).unwrap(), original);
+    doc.adjust_bag_count(501, 2).unwrap();
+    let packet = crate::proto::Sc14001::decode(equipment(&[], &doc).unwrap().as_slice()).unwrap();
+    assert_eq!(
+        packet
+            .equip_list
+            .iter()
+            .map(|e| (e.id, e.count))
+            .collect::<Vec<_>>(),
+        [(501, 6), (501, 3)]
+    );
+    doc.equipment_mut().counts.insert(501, 1);
+    let packet = crate::proto::Sc14001::decode(equipment(&[], &doc).unwrap().as_slice()).unwrap();
+    assert_eq!(
+        packet.equip_list,
+        [crate::proto::Equipinfo { id: 501, count: 1 }]
+    );
+}

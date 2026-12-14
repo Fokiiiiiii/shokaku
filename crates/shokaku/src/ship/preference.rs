@@ -60,7 +60,8 @@ pub fn route(
         Ok(()) => {
             if state
                 .write(Some(commander.0), |doc| {
-                    doc.ship_preferences.insert(request.ship_id, request.flag);
+                    doc.set_ship_preference(request.ship_id, request.flag)
+                        .ok_or(())?;
                     Ok::<_, ()>(())
                 })?
                 .is_ok()

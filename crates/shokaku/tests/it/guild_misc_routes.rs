@@ -17,7 +17,7 @@ fn guild_capital_reads_and_dissolve_persists_membership_cooldown() {
     Snapshot::load(&snapshot_path, Region::Jp, 190001).unwrap();
     let state_path =
         crate::support::temp_dir().join(format!("shokaku-guild-misc-{}.json", std::process::id()));
-    std::fs::write(
+    crate::support::state::write(
         &state_path,
         serde_json::json!({
             "region": "JP",
@@ -110,7 +110,7 @@ fn guild_capital_reads_and_dissolve_persists_membership_cooldown() {
     );
 
     let saved: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert!(saved["guild"].is_null());
     assert_eq!(saved["guild_membership"], "not_joined");
     assert!(saved["guild_requests"]["operations"].is_null());

@@ -222,7 +222,7 @@ pub fn build_route(ctx: &Ctx<'_>, commander: Commander, request: Cs25002) -> Opt
     let data = ctx.gamedata?;
     let material = data.commander_material(request.boxid);
     let templates: Vec<_> = data.commander_templates().cloned().collect();
-    let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
+    let inventory = Inventory::starting(snapshot)?;
     let base = initial_state(Sc25001::decode(snapshot.payload(25001)?).ok()?);
     let roll = random()?;
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
@@ -264,11 +264,15 @@ pub fn claim_route(ctx: &Ctx<'_>, commander: Commander, request: Cs25004) -> Opt
         let result = claim(
             &mut state,
             request.boxid,
-            player.commander_bag_max.saturating_add(
-                doc.normal_shop
-                    .as_ref()
-                    .map_or(0, |shop| crate::shop::normal::capacity(shop, 30)),
-            ) as usize,
+            doc.capacities
+                .get(&30)
+                .copied()
+                .unwrap_or(player.commander_bag_max)
+                .saturating_add(
+                    doc.normal_shop
+                        .as_ref()
+                        .map_or(0, |shop| crate::shop::normal::capacity(shop, 30)),
+                ) as usize,
             &templates,
             ctx.clock.unix_seconds(),
             roll,
@@ -306,7 +310,7 @@ mod tests {
         }
         .encode_to_vec();
         (
-            Inventory::from_login(&player, &bag).unwrap(),
+            Inventory::import_packets(&player, &bag).unwrap(),
             vec![CommanderTemplate {
                 id: 22021,
                 rarity: 3,

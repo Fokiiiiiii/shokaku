@@ -9,6 +9,7 @@ name = "shokaku-trace"
 path = "src/main.rs"
 
 [dependencies]
+shokaku = { path = "../shokaku" }
 shokaku-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true

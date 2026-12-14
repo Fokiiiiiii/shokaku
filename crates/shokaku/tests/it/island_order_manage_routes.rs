@@ -88,9 +88,9 @@ fn island_order_manage_routes_complete() {
         num: 1,
     });
     let mut document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     document["island"]["snapshot"] = serde_json::to_value(island.encode_to_vec()).unwrap();
-    std::fs::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
     let data = common::gamedata_dir();
     for (name, contents) in [
         ("island_order_list", r#"{"301":{"type":3}}"#),

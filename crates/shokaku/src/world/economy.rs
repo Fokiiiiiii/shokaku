@@ -72,12 +72,7 @@ fn grant_drop(
         }
         1 | 2 => {
             let snapshot = ctx.snapshot?;
-            let resources = snapshot.frame(11003)?;
-            let items = snapshot.frame(15001)?;
-            let inventory = crate::inventory::ledger::Inventory::from_login(
-                &resources.payload,
-                &items.payload,
-            )?;
+            let inventory = crate::inventory::ledger::Inventory::starting(snapshot)?;
             let ledger = ledger_slot.clone().unwrap_or_default();
             *ledger_slot = Some(
                 inventory
@@ -309,10 +304,7 @@ pub fn shopping(
                 *amount = amount.checked_sub(price)?;
             } else if matches!(price_type, 1 | 2) {
                 let snapshot = ctx.snapshot?;
-                let inventory = crate::inventory::ledger::Inventory::from_login(
-                    snapshot.payload(11003)?,
-                    snapshot.payload(15001)?,
-                )?;
+                let inventory = crate::inventory::ledger::Inventory::starting(snapshot)?;
                 let ledger = doc.inventory.get_or_insert_with(Default::default);
                 *ledger = inventory
                     .spend(

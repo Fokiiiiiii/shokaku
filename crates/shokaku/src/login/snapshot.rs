@@ -14,6 +14,8 @@ pub(super) const IDS: &[u16] = &[
 ];
 
 pub struct Snapshot {
+    pub(super) ship_index: std::sync::OnceLock<BTreeMap<u32, Vec<u8>>>,
+    pub(crate) inventory: std::sync::OnceLock<Option<crate::inventory::ledger::Inventory>>,
     pub(super) region: Region,
     pub(super) id: u32,
     pub(super) frames: Vec<Frame>,
@@ -75,6 +77,30 @@ pub(super) fn normalize_snapshot_ship_list(payload: Vec<u8>) -> Option<Vec<u8>> 
 }
 
 impl Snapshot {
+    pub(super) fn ship_index(&self) -> &BTreeMap<u32, Vec<u8>> {
+        self.ship_index.get_or_init(|| {
+            let mut result = BTreeMap::new();
+            for frame in self
+                .frames()
+                .filter(|f| matches!(f.packet_id, 12001 | 12010))
+            {
+                let Some(packet) = WireMessage::parse(&frame.payload) else {
+                    continue;
+                };
+                for field in packet.fields {
+                    if field.tag == 1
+                        && let WireValue::LengthDelimited(bytes) = field.value
+                        && let Some(id) = WireMessage::parse(&bytes)
+                            .and_then(|r| r.last_varint(1))
+                            .and_then(|n| n.try_into().ok())
+                    {
+                        result.entry(id).or_insert(bytes);
+                    }
+                }
+            }
+            result
+        })
+    }
     pub(crate) fn region(&self) -> Region {
         self.region
     }
@@ -90,12 +116,16 @@ impl Snapshot {
     }
 
     pub fn load(path: impl AsRef<Path>, region: Region, id: u32) -> io::Result<Self> {
-        let expected_monday = u64::from(super::monday_reference(region));
         let mut bytes = Vec::new();
         File::open(path)?.take(LIMIT + 1).read_to_end(&mut bytes)?;
         if bytes.len() as u64 > LIMIT {
             return Err(invalid());
         }
+        Self::from_bytes(&bytes, region, id)
+    }
+
+    pub(crate) fn from_bytes(bytes: &[u8], region: Region, id: u32) -> io::Result<Self> {
+        let expected_monday = u64::from(super::monday_reference(region));
         let mut reader = Cursor::new(bytes);
         let mut frames = Vec::new();
         let mut next = 0;
@@ -174,6 +204,8 @@ impl Snapshot {
             return Err(invalid());
         }
         Ok(Self {
+            ship_index: Default::default(),
+            inventory: Default::default(),
             region,
             id,
             frames,
@@ -218,6 +250,8 @@ impl Snapshot {
             })
             .collect();
         Some(Self {
+            ship_index: Default::default(),
+            inventory: self.inventory.clone(),
             region: self.region,
             id: self.id,
             frames,

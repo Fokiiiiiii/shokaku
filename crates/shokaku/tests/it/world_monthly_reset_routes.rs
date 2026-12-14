@@ -18,9 +18,9 @@ fn world_monthly_reset_defers_then_converts_inventory_and_persists() {
     let (server, state_path, _, _) = common::start(&path, &snapshot);
     drop(server);
     let mut document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     document["world"] = serde_json::json!({"map_id":5,"enter_map_id":2,"camp":1,"action_power":50,"action_power_extra":0,"last_recover_timestamp":0,"exchange_count":1,"row":4,"column":4,"expired_time":4000000000u32,"progress":100,"world_items":{"42":9},"global_flags":[1],"ship_ids":[10]});
-    std::fs::write(&state_path, document.to_string()).unwrap();
+    crate::support::state::write(&state_path, document.to_string()).unwrap();
     let data = common::gamedata_dir();
     std::fs::write(data.join("world_item_data_template.json"), r#"{"42":{"item_transform_num":3,"item_transform_item_type":2,"item_transform_item_id":61001,"item_transform_item_number":2}}"#).unwrap();
     let (server, _, mut auth) = common::launch(&path, &state_path, Some(&data));
@@ -32,9 +32,9 @@ fn world_monthly_reset_defers_then_converts_inventory_and_persists() {
     drop(auth);
     drop(server);
     let mut document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     document["world"]["expired_time"] = serde_json::json!(1);
-    std::fs::write(&state_path, document.to_string()).unwrap();
+    crate::support::state::write(&state_path, document.to_string()).unwrap();
     let (server, _, mut auth) = common::launch(&path, &state_path, Some(&data));
     common::login(&mut auth);
     common::send(&mut auth, 33112, 2, &Cs33112 { r#type: 1 }.encode_to_vec());
@@ -62,7 +62,7 @@ fn world_monthly_reset_defers_then_converts_inventory_and_persists() {
     drop(auth);
     drop(server);
     let document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(document["world"]["world_items"], serde_json::json!({}));
     assert_eq!(document["world"]["exchange_count"], 1);
     std::fs::remove_file(state_path).unwrap();

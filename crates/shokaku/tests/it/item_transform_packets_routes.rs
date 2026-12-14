@@ -209,7 +209,7 @@ fn equipment_transform_item_use_and_notification_routes_work() {
         }
     }
     let document: shokaku::player::document::PlayerDocument =
-        serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state).unwrap()).unwrap();
     assert_eq!(
         document.equipment.as_ref().unwrap().counts.get(&500),
         Some(&0)

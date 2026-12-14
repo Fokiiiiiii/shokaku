@@ -286,6 +286,44 @@ fn sdk_login_checks_identity_and_issues_ip_bound_join_ticket() {
 }
 
 #[test]
+fn trusted_sdk_login_accepts_any_valid_uid_on_configured_channel() {
+    let sdk = SdkAccount::new(
+        "yostarjp".into(),
+        "12345".into(),
+        NonZeroU32::new(42).unwrap(),
+    )
+    .unwrap()
+    .with_trusted_uid();
+    let address = "127.0.0.1:18080".parse().unwrap();
+    let lobby = Lobby::with_sdk_advertised_address(Region::Jp, address, sdk);
+    for (channel, uid, result) in [
+        ("yostarjp", "12345", 0),
+        ("yostarjp", "12346", 0),
+        ("yostarcn", "12345", INVALID_ACCOUNT),
+    ] {
+        let request = frame(
+            10_020,
+            LoginRequest {
+                login_type: Some(1),
+                arg1: Some(channel.into()),
+                arg2: Some(uid.into()),
+                arg3: Some("opaque".repeat(100)),
+                arg4: Some("0".into()),
+                check_key: None,
+                device: Some(11),
+            },
+        );
+        let reply = response(&lobby, address, &request, 10_021).unwrap();
+        let reply = LoginResponse::decode(reply.payload.as_slice()).unwrap();
+        assert_eq!(reply.result, result);
+        assert_eq!(reply.ticket.is_empty(), result != 0);
+        if result == 0 {
+            assert_eq!(reply.account_id, 42);
+        }
+    }
+}
+
+#[test]
 fn md5_matches_known_vector() {
     assert_eq!(
         md5_hex(b"yostarjpdettimrepsignihtyrevednaeurtsignihton"),

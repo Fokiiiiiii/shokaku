@@ -157,6 +157,7 @@ pub fn set_attr_addition(ctx: &Ctx<'_>, commander: Commander, req: Cs64009) -> O
     }
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         doc.fleet_technology_attr_additions = Some(values);
+        doc.fleet_extra_attrs.clear();
         Ok::<_, ()>(())
     })?;
     Some(Sc64010 {
@@ -180,6 +181,99 @@ pub struct FleetTechnologyGroup {
 }
 
 impl FleetTechnologyState {
+    pub(crate) fn import(
+        doc: &mut crate::player::document::PlayerDocument,
+        bytes: &[u8],
+    ) -> Option<()> {
+        let packet = crate::proto::Sc64000::decode(bytes).ok()?;
+        if packet.encode_to_vec() != bytes {
+            return None;
+        }
+        let mut state = Self::default();
+        let mut order = Vec::new();
+        let mut extra = BTreeMap::new();
+        for row in packet.tech_list {
+            let id = row.group_id;
+            if GROUPS.contains(&id) && !state.groups.contains_key(&id) {
+                state.groups.insert(
+                    id,
+                    FleetTechnologyGroup {
+                        effect_tech_id: row.effect_tech_id,
+                        study_tech_id: row.study_tech_id,
+                        study_finish_time: row.study_finish_time,
+                        rewarded_tech: row.rewarded_tech,
+                    },
+                );
+                if !state.valid() {
+                    state.groups.remove(&id);
+                    extra.insert(order.len(), row.encode_to_vec());
+                }
+            } else {
+                extra.insert(order.len(), row.encode_to_vec());
+            }
+            order.push(id);
+        }
+        for group in GROUPS {
+            state.groups.entry(group).or_default();
+        }
+        let attrs = packet
+            .techset_list
+            .iter()
+            .map(|row| FleetTechnologyAttrAddition {
+                ship_type: row.ship_type,
+                attr_type: row.attr_type,
+                set_value: row.set_value,
+            })
+            .collect::<Vec<_>>();
+        if doc.fleet_technology_attr_additions.is_none() {
+            if FleetTechnologyAttrAddition::valid_list(&attrs) {
+                doc.fleet_technology_attr_additions = Some(attrs);
+            } else {
+                doc.fleet_extra_attrs = packet
+                    .techset_list
+                    .iter()
+                    .map(Message::encode_to_vec)
+                    .collect();
+            }
+        }
+        if doc.fleet_technology.is_some() {
+            order = GROUPS.to_vec();
+            extra.clear();
+        }
+        doc.fleet_extra_groups = extra;
+        doc.fleet_technology_order = Some(order);
+        doc.fleet_technology.get_or_insert(state);
+        Some(())
+    }
+
+    pub(crate) fn packet(
+        &self,
+        order: &[u32],
+        attrs: &[FleetTechnologyAttrAddition],
+        extra: &BTreeMap<usize, Vec<u8>>,
+    ) -> crate::proto::Sc64000 {
+        let groups = self.projection();
+        crate::proto::Sc64000 {
+            tech_list: order
+                .iter()
+                .enumerate()
+                .filter_map(|(i, id)| {
+                    extra
+                        .get(&i)
+                        .and_then(|bytes| Fleettech::decode(bytes.as_slice()).ok())
+                        .or_else(|| groups.iter().find(|g| g.group_id == *id).cloned())
+                })
+                .collect(),
+            techset_list: attrs
+                .iter()
+                .map(|v| Techset {
+                    ship_type: v.ship_type,
+                    attr_type: v.attr_type,
+                    set_value: v.set_value,
+                })
+                .collect(),
+        }
+    }
     pub fn valid(&self) -> bool {
         self.groups.len() <= 4
             && self.groups.iter().all(|(id, group)| {
@@ -276,11 +370,7 @@ fn next_tech(group: u32, current: u32) -> Option<u32> {
 
 fn grants(ledger: &mut Ledger, ctx: &Ctx<'_>, drops: &[Drop]) -> Result<Vec<Dropinfo>, ()> {
     let snapshot = ctx.snapshot.ok_or(())?;
-    let inventory = Inventory::from_login(
-        &snapshot.frame(11003).ok_or(())?.payload,
-        &snapshot.frame(15001).ok_or(())?.payload,
-    )
-    .ok_or(())?;
+    let inventory = Inventory::starting(snapshot).ok_or(())?;
     let next = inventory.grant(ledger, drops).map_err(|_| ())?;
     *ledger = next;
     Ok(drops
@@ -333,8 +423,6 @@ pub fn start(ctx: &Ctx<'_>, commander: Commander, req: Cs64001) -> Option<Sc6400
         return Some(Sc64002 { result: INVALID });
     };
     let snapshot = ctx.snapshot?;
-    let resources = &snapshot.frame(11003)?.payload;
-    let items = &snapshot.frame(15001)?.payload;
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let mut state = doc
             .fleet_technology
@@ -349,7 +437,7 @@ pub fn start(ctx: &Ctx<'_>, commander: Commander, req: Cs64001) -> Option<Sc6400
             doc.fleet_technology = Some(state);
             return Err(());
         }
-        let inventory = Inventory::from_login(resources, items).ok_or(())?;
+        let inventory = Inventory::starting(snapshot).ok_or(())?;
         let ledger = doc.inventory.get_or_insert_with(Default::default);
         *ledger = inventory
             .spend(
@@ -364,6 +452,10 @@ pub fn start(ctx: &Ctx<'_>, commander: Commander, req: Cs64001) -> Option<Sc6400
         group.study_tech_id = req.tech_id;
         group.study_finish_time = now.saturating_add(duration);
         doc.fleet_technology = Some(state);
+        if let Some(order) = &mut doc.fleet_technology_order {
+            *order = GROUPS.to_vec();
+            doc.fleet_extra_groups.clear();
+        }
         Ok(())
     })?;
     Some(Sc64002 {
@@ -387,6 +479,10 @@ pub fn finish(ctx: &Ctx<'_>, commander: Commander, req: Cs64003) -> Option<Sc640
         group.study_tech_id = 0;
         group.study_finish_time = 0;
         doc.fleet_technology = Some(state);
+        if let Some(order) = &mut doc.fleet_technology_order {
+            *order = GROUPS.to_vec();
+            doc.fleet_extra_groups.clear();
+        }
         Ok(())
     })?;
     Some(Sc64004 {
@@ -412,6 +508,10 @@ pub fn award(ctx: &Ctx<'_>, commander: Commander, req: Cs64005) -> Option<Sc6400
             &drops,
         )?;
         doc.fleet_technology = Some(state);
+        if let Some(order) = &mut doc.fleet_technology_order {
+            *order = GROUPS.to_vec();
+            doc.fleet_extra_groups.clear();
+        }
         Ok(rewards)
     });
     let _ = snapshot;
@@ -458,6 +558,10 @@ pub fn award_all(ctx: &Ctx<'_>, commander: Commander, req: Cs64007) -> Option<Sc
             &drops,
         )?;
         doc.fleet_technology = Some(state);
+        if let Some(order) = &mut doc.fleet_technology_order {
+            *order = GROUPS.to_vec();
+            doc.fleet_extra_groups.clear();
+        }
         Ok(rewards)
     })?;
     Some(match result {

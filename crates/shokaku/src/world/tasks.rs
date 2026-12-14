@@ -358,11 +358,8 @@ pub fn kill(
                     } else {
                         response.drop_list = reset_drops(world, data);
                         let snapshot = ctx.snapshot.ok_or(())?;
-                        let inventory = crate::inventory::ledger::Inventory::from_login(
-                            &snapshot.frame(11003).ok_or(())?.payload,
-                            &snapshot.frame(15001).ok_or(())?.payload,
-                        )
-                        .ok_or(())?;
+                        let inventory =
+                            crate::inventory::ledger::Inventory::starting(snapshot).ok_or(())?;
                         let ledger = document.inventory.clone().unwrap_or_default();
                         let held = inventory
                             .effective(&ledger)
@@ -597,11 +594,7 @@ pub fn submit(
         let world_item_drops: Vec<_> = drops.iter().filter(|drop| drop.r#type == 12).collect();
         if !costs.is_empty() {
             let snapshot = ctx.snapshot.ok_or(())?;
-            let resources = snapshot.frame(11003).ok_or(())?;
-            let items = snapshot.frame(15001).ok_or(())?;
-            let inventory =
-                crate::inventory::ledger::Inventory::from_login(&resources.payload, &items.payload)
-                    .ok_or(())?;
+            let inventory = crate::inventory::ledger::Inventory::starting(snapshot).ok_or(())?;
             ledger = inventory.grant(&ledger, &costs).map_err(|_| ())?;
             document.inventory = Some(ledger);
         }
@@ -655,10 +648,7 @@ pub fn submit(
             let mut updated = Vec::new();
             for id in ship_ids {
                 let source = document
-                    .academy
-                    .as_ref()
-                    .and_then(|academy| academy.ship_updates.get(&id))
-                    .cloned()
+                    .trained_ship(id)
                     .or_else(|| {
                         crate::login::snapshot::normalize_snapshot_ship(&roster.ship_bytes(id)?)
                     })

@@ -20,13 +20,13 @@ fn auctiongame_economy_preorder_open_warning_and_daily_relief() {
     let (server, state_path, _, _) = common::start(&path, &snapshot);
     drop(server);
     let mut document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     document["auction_game_economy"] = serde_json::to_value(AuctionGameEconomyState {
         currency: 0,
         ..AuctionGameEconomyState::default()
     })
     .unwrap();
-    std::fs::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
     let profile = snapshot.authenticated_profile(190001).unwrap();
     let state =
         PlayerState::load(&state_path, Region::Jp, profile, snapshot.owned_ship_ids()).unwrap();

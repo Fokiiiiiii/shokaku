@@ -1,7 +1,7 @@
 use crate::common;
 use prost::Message;
 use shokaku::{
-    inventory::ledger::{Delta, DropKind},
+    inventory::ledger::DropKind,
     login::{Region, roster::Roster, snapshot::Snapshot},
     network::router::{Commander, Ctx, FixedClock},
     player::gamedata::GameData,
@@ -81,18 +81,12 @@ fn oath_phantom_and_shared_skin_ownership_survive_reload() {
                     skin_shadow: 0,
                 },
             );
-            doc.backyard = Some(shokaku::backyard::dorm_state::BackyardState {
-                ship_intimacy: [(id, 10000)].into(),
-                ..Default::default()
-            });
-            doc.inventory
-                .get_or_insert_with(Default::default)
-                .deltas
-                .push(Delta {
-                    kind: DropKind::Item,
-                    id: 15006,
-                    amount: 1,
-                });
+            doc.backyard
+                .as_mut()
+                .unwrap()
+                .ship_intimacy
+                .insert(id, 10000);
+            crate::support::state::grant_item(doc, 15006);
             Ok::<_, ()>(())
         })
         .unwrap()
@@ -245,8 +239,8 @@ fn oath_phantom_and_shared_skin_ownership_survive_reload() {
     }
     state
         .read(Some(190001), |doc| {
-            assert_eq!(doc.ship_shadow_skins[&id].len(), 2);
-            assert_eq!(doc.ship_skins[&id].skin_shadow, 0);
+            assert_eq!(doc.saved_shadow_skins(id).unwrap().len(), 2);
+            assert_eq!(doc.saved_skin(id).unwrap().skin_shadow, 0);
         })
         .unwrap();
     state
@@ -264,12 +258,16 @@ fn oath_phantom_and_shared_skin_ownership_survive_reload() {
                 doc.inventory
                     .as_ref()
                     .unwrap()
-                    .deltas
-                    .iter()
-                    .filter(|d| d.id == 15006)
-                    .map(|d| d.amount)
-                    .sum::<i64>(),
-                0
+                    .current
+                    .as_ref()
+                    .unwrap()
+                    .balance(DropKind::Item, 15006),
+                shokaku::inventory::ledger::Inventory::import_packets(
+                    snapshot.payload(11003).unwrap(),
+                    snapshot.payload(15001).unwrap()
+                )
+                .unwrap()
+                .balance(DropKind::Item, 15006)
             );
         })
         .unwrap();
@@ -282,21 +280,18 @@ fn oath_phantom_and_shared_skin_ownership_survive_reload() {
     )
     .unwrap();
     assert_eq!(
-        state
-            .read(Some(190001), |doc| doc.ship_oaths.get(&id).copied())
-            .unwrap(),
+        state.read(Some(190001), |doc| doc.saved_oath(id)).unwrap(),
         Some(1700000000)
     );
     assert_eq!(
         state
-            .read(Some(190001), |doc| doc.ship_shadows.get(&id).cloned())
-            .unwrap()
+            .read(Some(190001), |doc| doc.saved_shadow_unlocks(id))
             .unwrap(),
         [1, 2, 4].into()
     );
     assert_eq!(
         state
-            .read(Some(190001), |doc| doc.ship_shadow_skins.get(&id).cloned())
+            .read(Some(190001), |doc| doc.saved_shadow_skins(id))
             .unwrap()
             .unwrap(),
         [(1, 0), (4, 0)].into()
@@ -438,7 +433,7 @@ fn phantom_victories_progress_and_unlock_survive_reload() {
     state
         .read(Some(190001), |doc| {
             assert_eq!(doc.phantom_victories.get(&id), Some(&200));
-            assert!(doc.ship_shadows[&id].contains(&3));
+            assert!(doc.saved_shadow_unlocks(id).contains(&3));
         })
         .unwrap();
     drop(state);

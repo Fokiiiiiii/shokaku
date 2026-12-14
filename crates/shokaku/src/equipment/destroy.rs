@@ -1,13 +1,12 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
-use prost::Message;
 use serde_json::Value;
 
 use crate::equipment::upgrade::EquipmentState;
 use crate::inventory::ledger::{Drop, DropKind, Inventory};
 use crate::network::router::{Commander, Ctx};
 use crate::packet::{Packet, Required};
-use crate::proto::{Cs14008, Equipinfo, Sc14001, Sc14009};
+use crate::proto::{Cs14008, Equipinfo, Sc14009};
 use crate::wire::{WireMessage, has_fields};
 
 const MAX_ENTRIES: usize = 4096;
@@ -46,18 +45,15 @@ fn number(value: &Value) -> Option<u32> {
 
 pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs14008) -> Option<Sc14009> {
     let snapshot = ctx.snapshot?;
-    let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
-    let mut base = BTreeMap::<u32, u32>::new();
-    for item in Sc14001::decode(snapshot.payload(14001)?).ok()?.equip_list {
-        let count = base.entry(item.id).or_default();
-        *count = count.checked_add(item.count)?;
-    }
+    let inventory = Inventory::starting(snapshot)?;
+    let bag = snapshot.payload(14001)?;
     let rows = &ctx.gamedata?.equipment_templates;
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         if request.equip_list.is_empty() || request.equip_list.len() > MAX_ENTRIES {
             return Err(());
         }
         let mut state: EquipmentState = doc.equipment.clone().unwrap_or_default();
+        let counts = doc.bag_counts(bag).ok_or(())?;
         let mut seen = BTreeSet::new();
         let mut drops = Vec::new();
         for item in &request.equip_list {
@@ -65,12 +61,7 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs14008) -> Option<Sc
                 return Err(());
             }
             let row = rows.get(&item.id).ok_or(())?;
-            let current = state
-                .counts
-                .get(&item.id)
-                .or_else(|| base.get(&item.id))
-                .copied()
-                .unwrap_or(0);
+            let current = counts.get(&item.id).copied().unwrap_or(0);
             let remaining = current.checked_sub(item.count).ok_or(())?;
             state.counts.insert(item.id, remaining);
             let gold = row.get("destory_gold").and_then(number).unwrap_or(0);
@@ -99,7 +90,7 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs14008) -> Option<Sc
                 }
             }
         }
-        if !state.valid() {
+        if !state.valid_with(doc.equipment_layout.is_some()) {
             return Err(());
         }
         let ledger = inventory
@@ -112,7 +103,7 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs14008) -> Option<Sc
         {
             return Err(());
         }
-        doc.equipment = Some(state);
+        *doc.equipment_mut() = state;
         doc.inventory = Some(ledger);
         Ok::<_, ()>(())
     })?;

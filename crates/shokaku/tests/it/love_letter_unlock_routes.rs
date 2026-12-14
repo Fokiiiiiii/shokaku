@@ -17,9 +17,9 @@ fn love_letter_unlock_validates_order_and_survives_restart() {
     let (server, state_path, _, _) = common::start(&path, &snapshot);
     drop(server);
     let mut document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     document["love_letter"] = serde_json::json!({"medals":{"42":{"exp":200,"level":1}},"letters":{},"converted_letters":{"42":[9]},"converted":[],"rewarded":[]});
-    std::fs::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
     let data = common::gamedata_dir();
     std::fs::write(
         data.join("lover_letter_content.json"),

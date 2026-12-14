@@ -145,12 +145,12 @@ fn skin(ctx: &Ctx<'_>, commander: Commander, req: Cs12202) -> Option<Sc12203> {
     use crate::ship::skin::{ShipFacts, SkinError, validate};
     let snapshot = ctx.snapshot?;
     let state = ctx.player_state?;
-    let owned_skins = Roster::new(snapshot, ctx.grant, &Default::default())
-        .owned_skin_ids(ctx.clock.unix_seconds())?;
     let result = state.write(Some(commander.0), |doc| {
         let roster = Roster::new(snapshot, ctx.grant, doc);
         let ship = roster.ship(req.ship_id);
-        let mut owned = owned_skins;
+        let mut owned = roster
+            .owned_skin_ids(ctx.clock.unix_seconds())
+            .ok_or(SkinError::Persistence)?;
         if let Some(skin) = ctx.gamedata.and_then(|data| data.skin(req.skin_id))
             && (skin.skin_type == Some(3)
                 || (skin.skin_type == Some(1) && ship.as_ref().is_some_and(|s| s.proposed)))
@@ -236,12 +236,16 @@ fn skin(ctx: &Ctx<'_>, commander: Commander, req: Cs12202) -> Option<Sc12203> {
                     skin_shadow: 0,
                 },
             );
+            doc.store_ship_skin(req.ship_id)
+                .ok_or(SkinError::Persistence)?;
         } else {
             doc.ship_shadow_skins
                 .entry(req.ship_id)
                 .or_default()
                 .insert(req.skin_shadow, skin_id);
         }
+        doc.store_shadow_skins(req.ship_id)
+            .ok_or(SkinError::Persistence)?;
         Ok::<_, SkinError>(())
     })?;
     Some(Sc12203 {
@@ -284,6 +288,7 @@ fn random_update(
         change(&mut next, &facts)?;
         validate(&next, &facts)?;
         doc.random_flagship = Some(next);
+        doc.strip_ship_selections();
         Ok::<_, RandomFlagshipError>(())
     })?;
     Some(match result {
@@ -376,8 +381,11 @@ fn like(ctx: &Ctx<'_>, c: Commander, req: Cs17107) -> Option<Reply<Sc17108>> {
         {
             return Err(LikeError::InvalidGroup);
         }
-        doc.ship_likes.insert(req.ship_group_id);
-        Ok(original.as_ref().is_none_or(|g| g.heart_flag == 0))
+        doc.like_group(
+            req.ship_group_id,
+            original.as_ref().is_none_or(|g| g.heart_flag == 0),
+        )
+        .ok_or(LikeError::PersistenceFailed)
     })?;
     match result {
         Ok(increment) => {

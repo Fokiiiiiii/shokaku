@@ -108,7 +108,7 @@ fn update(
     };
     let snapshot = ctx.snapshot?;
     let player = proto::Sc11003::decode(snapshot.payload(11003)?).ok()?;
-    let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
+    let inventory = Inventory::starting(snapshot)?;
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let mut state = doc.appreciation.clone().unwrap_or_default();
         let (unlocked, liked, base) = if music {
@@ -145,6 +145,15 @@ fn update(
             doc.inventory = Some(ledger);
         }
         doc.appreciation = Some(state);
+        doc.change_gallery_order(
+            match (music, action.is_some()) {
+                (false, false) => 1,
+                (true, false) => 2,
+                (false, true) => 3,
+                (true, true) => 4,
+            },
+            id,
+        );
         Ok::<_, ()>(())
     })?;
     Some(if result.is_ok() { 0 } else { INVALID })

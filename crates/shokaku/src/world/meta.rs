@@ -80,10 +80,7 @@ fn grant_drops(
         *count = count.checked_add(drop.number)?;
     }
     let snapshot = ctx.snapshot?;
-    let inventory = crate::inventory::ledger::Inventory::from_login(
-        &snapshot.frame(11003)?.payload,
-        &snapshot.frame(15001)?.payload,
-    )?;
+    let inventory = crate::inventory::ledger::Inventory::starting(snapshot)?;
     let ledger = document.inventory.clone().unwrap_or_default();
     let converted = drops
         .iter()

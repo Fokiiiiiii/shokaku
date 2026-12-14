@@ -1349,11 +1349,7 @@ pub fn stamina_exchange(
             return Err(());
         }
         let snapshot = ctx.snapshot.ok_or(())?;
-        let resources = snapshot.frame(11003).ok_or(())?;
-        let items = snapshot.frame(15001).ok_or(())?;
-        let inventory =
-            crate::inventory::ledger::Inventory::from_login(&resources.payload, &items.payload)
-                .ok_or(())?;
+        let inventory = crate::inventory::ledger::Inventory::starting(snapshot).ok_or(())?;
         let ledger = document.inventory.clone().unwrap_or_default();
         if inventory.effective(&ledger).balance(
             crate::inventory::ledger::DropKind::Resource,
@@ -1362,16 +1358,18 @@ pub fn stamina_exchange(
         {
             return Err(());
         }
-        let delta = crate::inventory::ledger::Delta {
-            kind: crate::inventory::ledger::DropKind::Resource,
-            id: WORLD_RESOURCE_OIL,
-            amount: -i64::from(*cost),
-        };
-        document
-            .inventory
-            .get_or_insert_with(Default::default)
-            .deltas
-            .push(delta);
+        document.inventory = Some(
+            inventory
+                .spend(
+                    &ledger,
+                    &[crate::inventory::ledger::Cost {
+                        kind: crate::inventory::ledger::DropKind::Resource,
+                        id: WORLD_RESOURCE_OIL,
+                        count: u64::from(*cost),
+                    }],
+                )
+                .map_err(|_| ())?,
+        );
         let total = world.action_power.saturating_add(world.action_power_extra);
         let new_total = total.saturating_add(*gain);
         world.action_power = new_total.min(WORLD_MAX_STAMINA);

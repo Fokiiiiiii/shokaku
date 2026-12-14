@@ -66,8 +66,8 @@ fn equipment_revert_restores_gear_and_costs_atomically() {
         0
     );
     let doc: shokaku::player::document::PlayerDocument =
-        serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
-    let original = Inventory::from_login(
+        serde_json::from_slice(&crate::support::state::read(&state).unwrap()).unwrap();
+    let original = Inventory::import_packets(
         snapshot.payload(11003).unwrap(),
         snapshot.payload(15001).unwrap(),
     )

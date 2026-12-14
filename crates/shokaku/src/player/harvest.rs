@@ -55,7 +55,7 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs11013) -> Option<Re
             .into(),
         );
     };
-    let Some(items_frame) = snapshot.frame(15001) else {
+    let Some(base) = Inventory::starting(snapshot) else {
         return Some(
             Sc11014 {
                 result: DATABASE_ERROR,
@@ -89,8 +89,6 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs11013) -> Option<Re
             .and_then(|num| u32::try_from(num).ok())
             .unwrap_or_default();
         let limit = u64::from(base_limit.saturating_add(bonus));
-        let base = Inventory::from_login(&player_frame.payload, &items_frame.payload)
-            .ok_or(DATABASE_ERROR)?;
         let ledger = doc.inventory.clone().unwrap_or_default();
         let current = base.effective(&ledger);
         let balance = current.balance(DropKind::Resource, resource_id);
@@ -131,8 +129,7 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs11013) -> Option<Re
         Some(Ok(())) => {
             let doc = state.read(Some(commander.0), Clone::clone)?;
             let ledger = doc.inventory.as_ref()?;
-            let inventory = Inventory::from_login(&player_frame.payload, &items_frame.payload)?;
-            let effective = inventory.effective(ledger);
+            let effective = base.effective(ledger);
             let projected =
                 crate::inventory::ledger::project_resources(&player_frame.payload, &effective)?;
             let player = Sc11003::decode(projected.as_slice()).ok()?;

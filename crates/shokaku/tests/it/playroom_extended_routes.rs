@@ -161,7 +161,7 @@ fn playroom_rank_load_view_dress_and_cheater_operations_routes() {
         shokaku::minigame::playroom_extended::RESULT_INVALID
     );
     let document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(
         document["cheater_tavern"]["operations"]
             .as_array()
@@ -202,7 +202,7 @@ fn playroom_rank_load_view_dress_and_cheater_operations_routes() {
     assert_eq!(frame.packet_id, 23112);
     assert_eq!(Sc23112::decode(frame.payload.as_slice()).unwrap().result, 0);
     let document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert!(document.get("cheater_tavern").is_none());
     drop(auth);
     drop(server);

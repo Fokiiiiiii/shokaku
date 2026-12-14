@@ -1,11 +1,7 @@
-use std::collections::BTreeMap;
-
-use prost::Message;
-
 use crate::inventory::ledger::{Cost, DropKind, Inventory};
 use crate::network::router::{Commander, Ctx};
 use crate::packet::Packet;
-use crate::proto::{Cs14006, Sc14001, Sc14007};
+use crate::proto::{Cs14006, Sc14007};
 
 pub struct Compose;
 impl Packet for Compose {
@@ -17,11 +13,11 @@ impl Packet for Compose {
 
 pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs14006) -> Option<Sc14007> {
     let snapshot = ctx.snapshot?;
-    let capacity = snapshot.equipment_capacity()?;
-    let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
+    let inventory = Inventory::starting(snapshot)?;
     let bag = snapshot.payload(14001)?;
     let rows = &ctx.gamedata?.equipment_compositions;
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
+        let capacity = doc.bag_capacity(snapshot).ok_or(())?;
         let row = rows.get(&request.id).ok_or(())?;
         let number = |key| {
             row.get(key)
@@ -44,15 +40,7 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs14006) -> Option<Sc
             return Err(());
         }
         let mut state = doc.equipment.clone().unwrap_or_default();
-        let payload = crate::login::projection::equipment(bag, doc).ok_or(())?;
-        let mut counts = BTreeMap::<u32, u32>::new();
-        for item in Sc14001::decode(payload.as_slice())
-            .map_err(|_| ())?
-            .equip_list
-        {
-            let count = counts.entry(item.id).or_default();
-            *count = count.checked_add(item.count).ok_or(())?;
-        }
+        let counts = doc.bag_counts(bag).ok_or(())?;
         let increase = doc
             .normal_shop
             .as_ref()
@@ -87,10 +75,10 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs14006) -> Option<Sc
             .checked_add(request.num)
             .ok_or(())?;
         state.counts.insert(equip_id, count);
-        if !state.valid() {
+        if !state.valid_with(doc.equipment_layout.is_some()) {
             return Err(());
         }
-        doc.equipment = Some(state);
+        *doc.equipment_mut() = state;
         doc.inventory = Some(ledger);
         Ok::<_, ()>(())
     })?;

@@ -151,6 +151,7 @@ mod public_guild_routes;
 mod public_guild_user_routes;
 mod public_guild_user_technology_routes;
 mod quota_shop_routes;
+mod redb;
 mod refund_info_routes;
 mod remaster_tickets_routes;
 mod rest1_routes;

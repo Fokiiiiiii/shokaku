@@ -53,7 +53,7 @@ pub(super) fn validate_collected_build_slots(document: &PlayerDocument) -> io::R
         .collected_build_slots
         .as_ref()
         .is_some_and(|slots| {
-            slots.len() > 100
+            (document.build_counters.is_none() && slots.len() > 100)
                 || slots.iter().any(|bytes| {
                     bytes.len() > 256 || crate::proto::Buildinfo::decode(bytes.as_slice()).is_err()
                 })
@@ -144,7 +144,11 @@ pub(super) fn validate_ship_equipment_and_development(document: &PlayerDocument)
     {
         return Err(invalid());
     }
-    if document.equipment.as_ref().is_some_and(|s| !s.valid()) {
+    if document
+        .equipment
+        .as_ref()
+        .is_some_and(|s| !s.valid_with(document.equipment_layout.is_some()))
+    {
         return Err(invalid());
     }
     if document.spweapons.as_ref().is_some_and(|s| !s.valid()) {

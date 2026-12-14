@@ -255,7 +255,7 @@ fn shop(ctx: &Ctx<'_>, commander: Commander, _: Cs26150) -> Option<Sc26151> {
 fn shop_buy(ctx: &Ctx<'_>, commander: Commander, req: Cs26152) -> Option<Sc26153> {
     let data = ctx.gamedata?;
     let snapshot = ctx.snapshot?;
-    let base = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
+    let base = Inventory::starting(snapshot)?;
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let row = data.game_room_shop(req.goodsid).ok_or(())?;
         let limit = number(row, "goods_purchase_limit").ok_or(())?;

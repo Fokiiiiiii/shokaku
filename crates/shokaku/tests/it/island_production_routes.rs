@@ -100,9 +100,9 @@ fn island_production_routes_persist() {
         .item_list
         .push(PbIslandItem { id: 1000, num: 5 });
     let mut doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     doc["island"]["snapshot"] = serde_json::to_value(island.encode_to_vec()).unwrap();
-    std::fs::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
     let data = common::gamedata_dir();
     std::fs::write(
         data.join("island_ranch_animal.json"),

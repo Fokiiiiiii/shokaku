@@ -60,7 +60,7 @@ pub struct AcademyState {
 }
 
 impl AcademyState {
-    fn quick_finishes_used(&self, today: u32, imported: u32) -> u32 {
+    pub(super) fn quick_finishes_used(&self, today: u32, imported: u32) -> u32 {
         match self.quick_finish_day {
             0 => imported,
             day if day == today => self.quick_finishes_used,
@@ -91,7 +91,7 @@ impl AcademyState {
     }
 }
 
-fn day_key(now: u32, region: &str) -> u32 {
+pub(super) fn day_key(now: u32, region: &str) -> u32 {
     let offset = match region {
         "EN" => -7 * 3600,
         "CN" | "TW" => 8 * 3600,
@@ -112,15 +112,13 @@ pub(crate) fn with_state<R>(
 }
 
 fn inventory(ctx: &Ctx<'_>, doc: &crate::player::document::PlayerDocument) -> Option<Inventory> {
-    Inventory::from_login(ctx.snapshot?.payload(11003)?, ctx.snapshot?.payload(15001)?).map(
-        |base| {
-            base.effective(
-                doc.inventory
-                    .as_ref()
-                    .unwrap_or(&crate::inventory::ledger::Ledger::default()),
-            )
-        },
-    )
+    Inventory::starting(ctx.snapshot?).map(|base| {
+        base.effective(
+            doc.inventory
+                .as_ref()
+                .unwrap_or(&crate::inventory::ledger::Ledger::default()),
+        )
+    })
 }
 
 pub fn harvest_class_resource(
@@ -168,11 +166,7 @@ pub fn harvest_class_resource(
     }
     let result = with_state(ctx, commander, |doc| {
         let mut ledger = doc.inventory.clone().unwrap_or_default();
-        let base_inventory = Inventory::from_login(
-            ctx.snapshot.ok_or(())?.payload(11003).ok_or(())?,
-            ctx.snapshot.ok_or(())?.payload(15001).ok_or(())?,
-        )
-        .ok_or(())?;
+        let base_inventory = Inventory::starting(ctx.snapshot.ok_or(())?).ok_or(())?;
         ledger = base_inventory
             .spend(
                 &ledger,
@@ -375,11 +369,7 @@ pub fn use_ship_exp_books(
         return Some(Sc22012 { result: 1 });
     }
     let result = with_state(ctx, commander, |doc| {
-        let base = Inventory::from_login(
-            snapshot.payload(11003).ok_or(())?,
-            snapshot.payload(15001).ok_or(())?,
-        )
-        .ok_or(())?;
+        let base = Inventory::starting(snapshot).ok_or(())?;
         let current = doc.inventory.clone().unwrap_or_default();
         let ledger = base.spend(&current, &costs).map_err(|_| ())?;
         doc.inventory = Some(ledger);

@@ -397,9 +397,7 @@ fn shop_info(state: &GuildShopState, commander: u32) -> proto::ShopInfo {
 
 pub fn get_shop(ctx: &Ctx<'_>, commander: Commander, req: Cs60033) -> Option<Sc60034> {
     let now = ctx.clock.unix_seconds();
-    let inventory = ctx.snapshot.and_then(|snapshot| {
-        Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)
-    });
+    let inventory = ctx.snapshot.and_then(Inventory::starting);
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         if req.r#type > 2 {
             return Err(());
@@ -442,9 +440,7 @@ pub fn get_shop(ctx: &Ctx<'_>, commander: Commander, req: Cs60033) -> Option<Sc6
 
 pub fn buy_shop(ctx: &Ctx<'_>, commander: Commander, req: Cs60035) -> Option<Reply<Sc60036>> {
     let now = ctx.clock.unix_seconds();
-    let inventory = ctx.snapshot.and_then(|snapshot| {
-        Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)
-    });
+    let inventory = ctx.snapshot.and_then(Inventory::starting);
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         if matches!(doc.guild_membership, Membership::Unknown)
             || req.index == 0
@@ -587,11 +583,10 @@ fn add_ship(ctx: &Ctx<'_>, doc: &mut PlayerDocument, template: u32) -> Option<pr
         .into_iter()
         .find(|ship| ship.template_id == template)?;
     ship.id = next;
-    let stored = doc.support_shop.get_or_insert_with(Default::default);
-    if stored.ships.len() >= 4096 || stored.ships.contains_key(&next) {
+    if doc.reward_ships().count() >= 4096 || doc.reward_ships().any(|(id, _)| *id == next) {
         return None;
     }
-    stored.ships.insert(next, ship.encode_to_vec());
+    doc.insert_reward_ship(next, ship.encode_to_vec());
     Some(ship)
 }
 

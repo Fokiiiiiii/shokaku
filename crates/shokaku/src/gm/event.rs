@@ -615,7 +615,7 @@ pub(crate) fn operation(
         );
     }
     let snapshot = ctx.snapshot?;
-    let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
+    let inventory = Inventory::starting(snapshot)?;
     let stored = state.write(Some(commander.0), |doc| {
         let mut event = doc
             .gm_event

@@ -5,27 +5,47 @@ use shokaku_core::proto;
 use super::session::num;
 
 pub(crate) fn project_campaign_extras(
-    mut payload: Vec<u8>,
-    doc: &crate::player::document::PlayerDocument,
+    payload: Vec<u8>,
+    doc: &PlayerDocument,
     now: u32,
 ) -> Option<Vec<u8>> {
+    if doc.remaster_tickets.is_none()
+        && doc.chapter_auto_time.is_none()
+        && doc.chapter_auto_ops.is_none()
+        && doc.chapter_auto_run.is_none()
+        && doc.chapter_elite.is_none()
+        && !doc
+            .chapter_records_changed
+            .unwrap_or(!doc.chapter_auto_records.is_empty())
+        && doc.chapter_clear_days.is_empty()
+    {
+        return Some(payload);
+    }
+    let mut packet = proto::Sc13001::decode(payload.as_slice()).ok()?;
+    apply_fields(&mut packet, doc, now)?;
+    Some(packet.encode_to_vec())
+}
+pub(crate) fn apply_fields(
+    packet: &mut proto::Sc13001,
+    doc: &PlayerDocument,
+    now: u32,
+) -> Option<()> {
     if let Some(state) = &doc.remaster_tickets {
-        payload = crate::chapter::remaster_tickets::project(&payload, state, now, &doc.region)?;
+        crate::chapter::remaster_tickets::apply(packet, state, now, &doc.region)?;
     }
     if let Some(state) = &doc.chapter_auto_time {
-        payload = crate::chapter::auto_time::project(&payload, state, now, &doc.region)?;
+        crate::chapter::auto_time::apply(packet, state, now, &doc.region)?;
     }
     if let Some(state) = &doc.chapter_auto_ops {
-        payload = crate::chapter::auto::project(&payload, state, now, &doc.region)?;
+        crate::chapter::auto::apply(packet, state, now, &doc.region)?;
     }
     if let Some(state) = &doc.chapter_auto_run {
-        payload = crate::chapter::auto_run::project(&payload, state)?;
+        crate::chapter::auto_run::apply(packet, state)?;
     }
     if let Some(state) = &doc.chapter_elite {
-        payload = crate::chapter::elite::project(&payload, state)?;
+        crate::chapter::elite::apply(packet, state)?;
     }
-    if !doc.chapter_auto_records.is_empty() || !doc.chapter_clear_days.is_empty() {
-        let mut packet = proto::Sc13001::decode(payload.as_slice()).ok()?;
+    if doc.chapter_records_changed.is_none() && !doc.chapter_auto_records.is_empty() {
         packet
             .chapter_auto_record_list
             .retain(|entry| entry.r#type != 1 || !doc.chapter_auto_records.contains_key(&entry.id));
@@ -38,19 +58,20 @@ pub(crate) fn project_campaign_extras(
                     seconds,
                 }
             }));
+    }
+    if !doc.chapter_clear_days.is_empty() {
         let day = crate::meowfficer::economy::day(now, &doc.region);
         for entry in &mut packet.chapter_list {
             if doc
                 .chapter_clear_days
                 .get(&entry.id)
-                .is_some_and(|&saved| saved != day)
+                .is_some_and(|saved| *saved != day)
             {
                 entry.today_defeat_count = 0;
             }
         }
-        payload = packet.encode_to_vec();
     }
-    Some(payload)
+    Some(())
 }
 
 pub(crate) fn project_hard_daily(

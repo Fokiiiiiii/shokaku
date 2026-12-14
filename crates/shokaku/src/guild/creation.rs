@@ -26,7 +26,7 @@ pub fn create(ctx: &Ctx<'_>, commander: Commander, request: Cs60001) -> Option<S
     let state = ctx.player_state?;
     let snapshot = ctx.snapshot?;
     let profile = proto::Sc11003::decode(snapshot.payload(11003)?).ok()?;
-    let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
+    let inventory = Inventory::starting(snapshot)?;
     let empty_ledger = Ledger::default();
     let result = state.write(Some(commander.0), |document| {
         if document.guild.is_some()

@@ -45,11 +45,11 @@ pub fn remould(
 ) -> Option<proto::Sc12012> {
     let snapshot = ctx.snapshot?;
     let data = ctx.gamedata?;
-    let base = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
+    let base = Inventory::starting(snapshot)?;
     let outcome = ctx.player_state?.write(Some(commander.0), |doc| {
         let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, doc);
         let mut ship = development_ship(doc, &roster, request.ship_id).ok_or(())?;
-        if doc.ship_locks.get(&request.ship_id) == Some(&true) {
+        if doc.saved_lock(request.ship_id) == Some(true) {
             return Err(());
         }
         let template = data.ship_template(ship.template_id).ok_or(())?;
@@ -299,11 +299,14 @@ fn save_development(
     id: u32,
     ship: &Shipinfo,
 ) -> Result<(), ()> {
-    if doc.ship_development.len() >= MAX_DEVELOPED_SHIPS && !doc.ship_development.contains_key(&id)
+    if doc.ship_development.len() + doc.ship_rows.values().filter(|row| row.developed).count()
+        >= MAX_DEVELOPED_SHIPS
+        && !doc.ship_development.contains_key(&id)
+        && !doc.ship_rows.get(&id).is_some_and(|row| row.developed)
     {
         return Err(());
     }
-    doc.ship_development.insert(id, ship.encode_to_vec());
+    doc.develop_ship(id, ship).ok_or(())?;
     Ok(())
 }
 
@@ -371,7 +374,7 @@ fn consume_materials(
 ) -> Result<(), ()> {
     let roster = crate::login::roster::Roster::new(ctx.snapshot.ok_or(())?, ctx.grant, doc);
     let mut equipment = Vec::new();
-    let mut has_spweapon = doc.spweapons.is_some();
+    let mut has_spweapon = !doc.weapons_pristine && doc.spweapons.is_some();
     for &id in ids {
         let slots =
             crate::ship::equipment_build_quick::effective_slots(&roster, doc, id).ok_or(())?;
@@ -403,6 +406,7 @@ fn consume_materials(
             equipment.ships.remove(id);
         }
     }
+    doc.prune_consumed_ship_rows();
     Ok(())
 }
 

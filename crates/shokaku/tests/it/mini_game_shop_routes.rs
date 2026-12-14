@@ -37,7 +37,7 @@ fn activity_nodes_and_prize_shop_complete_client_flow() {
     ] {
         std::fs::write(data_path.join(format!("{name}.json")), content).unwrap();
     }
-    std::fs::write(
+    crate::support::state::write(
         &state_path,
         serde_json::json!({
             "region": "JP",
@@ -102,7 +102,7 @@ fn activity_nodes_and_prize_shop_complete_client_flow() {
     assert_eq!(shop.goods[0].count, 1);
 
     let state: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(state["mini_game_shop"]["purchases"]["7"]["count"], 1);
     std::fs::remove_file(state_path).unwrap();
     std::fs::remove_dir_all(data_path).unwrap();

@@ -16,7 +16,7 @@ fn theme_lifecycle_and_report_survive_restart() {
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((unauth, auth, server));
     let mut doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     let theme = Dormtheme {
         id: "1900011".into(),
         name: "Room".into(),
@@ -26,7 +26,7 @@ fn theme_lifecycle_and_report_survive_restart() {
         ..Default::default()
     };
     doc["theme_lists"] = serde_json::json!({"custom": {"1900011": theme.encode_to_vec()}, "collected": {"other": 123}});
-    std::fs::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
     let (server, unauth, mut auth) = common::launch(&path, &state_path, None);
     common::login(&mut auth);
     let cases = [
@@ -65,7 +65,7 @@ fn theme_lifecycle_and_report_survive_restart() {
     }
     drop((auth, unauth, server));
     let doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(doc["theme_reports"]["reports"][0]["theme_id"], "other");
     assert_eq!(doc["theme_reports"]["reports"][0]["target_id"], 8);
     assert!(doc["theme_lists"]["custom"].as_object().unwrap().is_empty());

@@ -65,10 +65,7 @@ fn rename(ctx: &Ctx<'_>, c: Commander, req: Cs11007) -> Option<Sc11008> {
         .map(|cd| cd.timestamp)
         .unwrap_or(0);
     let forced_snapshot = login.flag_list.contains(&1_000_010);
-    let inventory = crate::inventory::ledger::Inventory::from_login(
-        snapshot.payload(11003)?,
-        snapshot.payload(15001)?,
-    )?;
+    let inventory = crate::inventory::ledger::Inventory::starting(snapshot)?;
     let rules = RenameRules::from_gamedata(ctx.gamedata);
     let result = ctx.player_state?.write(Some(c.0), |doc| {
         let commander = doc.commander.clone().unwrap_or_default();

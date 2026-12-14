@@ -39,10 +39,7 @@ impl Packet for Unlock {
 
 fn inventory(ctx: &Ctx<'_>) -> Option<Inventory> {
     let snapshot = ctx.snapshot?;
-    Inventory::from_login(
-        &snapshot.frame(11003)?.payload,
-        &snapshot.frame(15001)?.payload,
-    )
+    Inventory::starting(snapshot)
 }
 
 pub fn speedup(ctx: &Ctx<'_>, commander: Commander, req: Cs63210) -> Option<Reply<Sc63211>> {
@@ -66,7 +63,7 @@ pub fn speedup(ctx: &Ctx<'_>, commander: Commander, req: Cs63210) -> Option<Repl
         let state = doc.technology_research.as_ref().ok_or(())?;
         if state.blueprint_id != req.blueprintid
             || state.blueprint_started_at == 0
-            || state.blueprint_ship.is_some()
+            || state.has_active_ship()
         {
             return Err(());
         }
@@ -183,9 +180,7 @@ pub fn unlock(ctx: &Ctx<'_>, commander: Commander, req: Cs63214) -> Option<Sc632
         }
         let state = doc.technology_research.get_or_insert_with(Default::default);
         state.migrate_blueprint_ship();
-        if state.blueprint_id == req.group
-            || state.unlocked_blueprint_ships.contains_key(&req.group)
-        {
+        if state.blueprint_id == req.group || state.unlocked(req.group) {
             return Err(());
         }
         let ship = create_ship(ctx, doc, req.group)?;
@@ -202,9 +197,8 @@ pub fn unlock(ctx: &Ctx<'_>, commander: Commander, req: Cs63214) -> Option<Sc632
             .map_err(|_| ())?;
         let state = doc.technology_research.get_or_insert_with(Default::default);
         state.blueprint_paused.remove(&req.group);
-        state
-            .unlocked_blueprint_ships
-            .insert(req.group, ship.encode_to_vec());
+        doc.store_blueprint(req.group, ship.id, ship.encode_to_vec())
+            .ok_or(())?;
         Ok(ship)
     })?;
     Some(match result {

@@ -123,7 +123,7 @@ pub fn route(
             .into_iter()
             .collect();
         evaluate(request.ship_id, &request.name, &owned, &info, &saved, now)?;
-        doc.ship_names.insert(
+        doc.rename_ship(
             request.ship_id,
             crate::player::document::ShipProgress {
                 name: request.name,

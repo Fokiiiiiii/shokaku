@@ -64,9 +64,9 @@ fn island_roles_read_and_follow_survive_restart() {
             color_list: vec![],
         });
     let mut document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     document["island"]["snapshot"] = serde_json::to_value(island.encode_to_vec()).unwrap();
-    std::fs::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
     let data = common::gamedata_dir();
     std::fs::write(data.join("island_chara_template.json"), r#"{"10703":{"power":100,"upgrade_level":[10,4],"upgrade_material":[],"upgrade_power":[],"in_task":[42]}}"#).unwrap();
     std::fs::write(

@@ -17,7 +17,7 @@ fn guild_modify_updates_persisted_base_info_and_pushes_update() {
     Snapshot::load(&snapshot_path, Region::Jp, 190001).unwrap();
     let state_path = crate::support::temp_dir()
         .join(format!("shokaku-guild-modify-{}.json", std::process::id()));
-    std::fs::write(
+    crate::support::state::write(
         &state_path,
         serde_json::json!({
             "region": "JP",
@@ -70,7 +70,7 @@ fn guild_modify_updates_persisted_base_info_and_pushes_update() {
         2
     );
     let saved: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(saved["guild"]["policy"], 2);
     std::fs::remove_file(state_path).unwrap();
 }

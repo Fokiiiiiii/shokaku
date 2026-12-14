@@ -108,7 +108,7 @@ fn quota_shop_counts_existing_equipment_furniture_and_skins_then_rejects_duplica
         .to_string(),
     )
     .unwrap();
-    std::fs::write(
+    crate::support::state::write(
         &state_path,
         serde_json::json!({
             "region": "JP",
@@ -141,9 +141,21 @@ fn quota_shop_counts_existing_equipment_furniture_and_skins_then_rejects_duplica
     assert_eq!(purchase(&mut auth, 8, 10901).result, 1);
 
     let saved: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
-    assert_eq!(saved["equipment_inventory_deltas"]["640"], 2);
-    assert_eq!(saved["equipment_skin_deltas"]["960011"], 2);
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
+    assert_eq!(
+        saved["equipment"]["counts"]["640"].as_u64(),
+        Some(equip_count + 2)
+    );
+    let row: Vec<u8> =
+        serde_json::from_value(saved["equipment_skin_rows"]["960011"].clone()).unwrap();
+    assert_eq!(
+        u64::from(
+            shokaku::proto::Equipskininfo::decode(row.as_slice())
+                .unwrap()
+                .count
+        ),
+        skin_count + 2
+    );
     std::fs::remove_file(state_path).unwrap();
     std::fs::remove_dir_all(data_path).unwrap();
 }
@@ -200,7 +212,7 @@ fn activity_ship_goods_10027_and_11006_push_saved_shipinfo() {
         serde_json::json!({ "10027": sham_good, "11006": fragment_good }).to_string(),
     )
     .unwrap();
-    std::fs::write(
+    crate::support::state::write(
         &state_path,
         serde_json::json!({
             "region": "JP",

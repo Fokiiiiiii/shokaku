@@ -250,9 +250,7 @@ pub fn composite(ctx: &Ctx<'_>, commander: Commander, req: Cs26053) -> Option<Sc
     let product_type = product[0].as_u64().and_then(|v| u32::try_from(v).ok())?;
     let product_id = product[1].as_u64().and_then(|v| u32::try_from(v).ok())?;
     let snapshot = ctx.snapshot;
-    let inventory = snapshot.and_then(|s| {
-        crate::inventory::ledger::Inventory::from_login(s.payload(11003)?, s.payload(15001)?)
-    });
+    let inventory = snapshot.and_then(crate::inventory::ledger::Inventory::starting);
     let equipment = snapshot.and_then(|s| Sc14001::decode(s.payload(14001)?).ok());
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let state = doc.atelier.get_or_insert_with(AtelierState::default);
@@ -309,7 +307,7 @@ pub fn composite(ctx: &Ctx<'_>, commander: Commander, req: Cs26053) -> Option<Sc
                     .filter(|item| item.id == product_id)
                     .map(|item| item.count)
                     .sum::<u32>();
-                let equips = doc.equipment.get_or_insert_with(Default::default);
+                let equips = doc.equipment_mut();
                 let count = equips.counts.get(&product_id).copied().unwrap_or(base);
                 equips
                     .counts

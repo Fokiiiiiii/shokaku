@@ -91,7 +91,7 @@ fn tcp_commander_manual_accepts_tasks_and_claims_page_reward() {
         (42, 3)
     );
     let doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(doc["commander_manual"]["pages"]["998100"]["award"], 1);
     let _ = std::fs::remove_file(state_path);
     let _ = std::fs::remove_dir_all(data);

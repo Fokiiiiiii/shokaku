@@ -100,10 +100,7 @@ impl Packet for BuyCollect {
 }
 pub fn buy_collect(ctx: &Ctx<'_>, commander: Commander, request: Cs27049) -> Option<Sc27050> {
     let snapshot = ctx.snapshot?;
-    let inventory = crate::inventory::ledger::Inventory::from_login(
-        snapshot.payload(11003)?,
-        snapshot.payload(15001)?,
-    )?;
+    let inventory = crate::inventory::ledger::Inventory::starting(snapshot)?;
     let result = ctx.player_state?.write(Some(commander.0), |document| {
         let mut child = decode_child(document.educate.as_deref())?;
         if child.new_game_plus_count <= 1 {

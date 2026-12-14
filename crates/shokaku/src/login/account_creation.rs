@@ -20,6 +20,22 @@ pub struct AccountCreation {
 }
 
 impl AccountCreation {
+    pub fn snapshot(
+        &self,
+        region: Region,
+        data: Option<&crate::player::gamedata::GameData>,
+    ) -> Option<super::snapshot::Snapshot> {
+        let account = super::new_account::NewAccount {
+            name: self.name.clone(),
+            ship_id: self.ship_id,
+            account_id: self.id,
+            now: self.created_at,
+        };
+        match data {
+            Some(data) => super::new_account::generate_created(account, data, region),
+            None => super::new_account::generate_created_without_data(account, region),
+        }
+    }
     pub fn valid(&self, region: Region, account_id: u32) -> bool {
         self.id == account_id
             && self.id != 0
@@ -83,11 +99,17 @@ impl Packet for Create {
     const RESPONSE: u16 = 10025;
     type Request = Request;
     type Response = Response;
+    fn failure_response() -> Option<Self::Response> {
+        Some(Response {
+            result: INVALID,
+            user_id: 0,
+        })
+    }
 }
 
 pub fn route(ctx: &Ctx<'_>, commander: Commander, req: Request) -> Option<Response> {
     let state = ctx.player_state?;
-    let result = state.write(Some(commander.0), |doc| {
+    let result = state.create_login(commander.0, ctx.grant, ctx.gamedata, |doc| {
         let region = Region::parse(&doc.region).ok_or(INVALID)?;
         if ctx.snapshot.is_some()
             || doc.account_creation.is_some()
@@ -97,13 +119,25 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, req: Request) -> Option<Respon
         {
             return Err(INVALID);
         }
-        doc.account_creation = Some(AccountCreation {
+        let creation = AccountCreation {
             id: commander.0,
             name: req.nick_name,
             ship_id: req.ship_id,
             created_at: ctx.clock.unix_seconds(),
-        });
-        Ok(())
+        };
+        let account = super::new_account::NewAccount {
+            name: creation.name.clone(),
+            ship_id: creation.ship_id,
+            account_id: creation.id,
+            now: creation.created_at,
+        };
+        let snapshot = match ctx.gamedata {
+            Some(data) => super::new_account::generate_created(account, data, region),
+            None => super::new_account::generate_created_without_data(account, region),
+        }
+        .ok_or(INVALID)?;
+        doc.account_creation = Some(creation);
+        Ok(snapshot)
     })?;
     Some(match result {
         Ok(()) => Response {

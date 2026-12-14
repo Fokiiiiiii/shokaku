@@ -48,7 +48,13 @@ fn dockyard_upgrade_skin_awaken_and_query_flow() {
         state
             .write(Some(commander.0), |doc| {
                 doc.ship_advancement.insert(ship_id, initial_ship.encode());
-                doc.equipment_skin_deltas.insert(3001, 1);
+                doc.equipment_skin_rows.insert(
+                    3001,
+                    prost::Message::encode_to_vec(&shokaku::proto::Equipskininfo {
+                        id: 3001,
+                        count: 1,
+                    }),
+                );
                 Ok::<_, ()>(())
             })
             .unwrap()
@@ -179,11 +185,11 @@ fn dockyard_upgrade_skin_awaken_and_query_flow() {
         state
             .write(Some(commander.0), |doc| {
                 let mut ship =
-                    shokaku::wire::WireMessage::parse(&doc.ship_advancement[&ship_id]).unwrap();
+                    shokaku::wire::WireMessage::parse(&doc.ship_rows[&ship_id].body).unwrap();
                 ship.set_varint(3, 105);
                 ship.set_varint(19, 105);
                 ship.set_varint(4, 0);
-                doc.ship_advancement.insert(ship_id, ship.encode());
+                doc.ship_rows.get_mut(&ship_id).unwrap().body = ship.encode();
                 Ok::<_, ()>(())
             })
             .unwrap()
@@ -198,22 +204,26 @@ fn dockyard_upgrade_skin_awaken_and_query_flow() {
 
     let saved = state
         .read(Some(commander.0), |doc| {
-            shokaku::wire::WireMessage::parse(&doc.ship_advancement[&ship_id]).unwrap()
+            shokaku::wire::WireMessage::parse(&doc.ship_rows[&ship_id].body).unwrap()
         })
         .unwrap();
     assert_eq!(saved.last_varint(2), Some(target_template as u64));
     assert_eq!(saved.last_varint(19), Some(110));
     assert_eq!(
         state.read(Some(commander.0), |doc| {
-            doc.ship_equipment_build.as_ref().unwrap().ships[&ship_id][&1].skin_id
+            doc.saved_ship_slots(ship_id).unwrap()[&1].skin_id
         }),
         Some(3001)
     );
     assert_eq!(
         state.read(Some(commander.0), |doc| doc
-            .equipment_skin_deltas
+            .equipment_skin_rows
             .get(&3001)
-            .copied()),
+            .map(|bytes| {
+                <shokaku::proto::Equipskininfo as prost::Message>::decode(bytes.as_slice())
+                    .unwrap()
+                    .count
+            })),
         Some(None)
     );
     fs::remove_dir_all(data_path).unwrap();

@@ -64,6 +64,12 @@ impl Packet for Tracking {
     const RESPONSE: u16 = 13102;
     type Request = FleetRequest;
     type Response = FleetResponse;
+    fn failure_response() -> Option<Self::Response> {
+        Some(FleetResponse {
+            result: 1,
+            current_chapter: None,
+        })
+    }
 }
 
 pub struct UpdateCustomFleet;
@@ -72,6 +78,9 @@ impl Packet for UpdateCustomFleet {
     const RESPONSE: u16 = 13108;
     type Request = CustomFleetRequest;
     type Response = CustomFleetResponse;
+    fn failure_response() -> Option<Self::Response> {
+        Some(CustomFleetResponse { result: 1 })
+    }
 }
 
 pub(super) fn valid_fleet(fleet: &proto::FleetInfo, owned: &BTreeSet<u32>) -> bool {
@@ -175,8 +184,7 @@ pub fn tracking(
     let data = ctx.gamedata?;
     let item = request.operation_item.unwrap_or(0);
     let support_oil = submarine_support_oil(data, template, &fleet);
-    let inventory =
-        Inventory::from_login(ctx.snapshot?.payload(11003)?, ctx.snapshot?.payload(15001)?)?;
+    let inventory = Inventory::starting(ctx.snapshot?)?;
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         if doc.chapter_session.is_some() || !valid_fleet(&fleet, &owned(ctx, doc).ok_or(())?) {
             return Err(());
@@ -202,8 +210,7 @@ pub fn tracking(
             chapter.loop_flag = Some(flag);
         }
         initialize_encounters(&mut chapter, template, data);
-        let roster = crate::login::roster::Roster::new(ctx.snapshot.ok_or(())?, ctx.grant, doc)
-            .with_ship_index();
+        let roster = crate::login::roster::Roster::new(ctx.snapshot.ok_or(())?, ctx.grant, doc);
         for group in &mut chapter.main_group_list {
             group.bullet = fleet_ammo(group, template, data, &roster, false);
         }

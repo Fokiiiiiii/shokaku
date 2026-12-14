@@ -280,10 +280,7 @@ pub fn donate(ctx: &Ctx<'_>, commander: Commander, req: Cs62002) -> Option<Reply
     };
     let (kind, item_id, cost, _) = task;
     let snapshot = ctx.snapshot?;
-    let base = Inventory::from_login(
-        &snapshot.frame(11003)?.payload,
-        &snapshot.frame(15001)?.payload,
-    )?;
+    let base = Inventory::starting(snapshot)?;
     let result = state.write(Some(commander.0), |doc| {
         let membership = doc.guild_membership;
         let region = doc.region.clone();
@@ -407,10 +404,7 @@ pub fn get_supply_award(ctx: &Ctx<'_>, commander: Commander, req: Cs62009) -> Op
     let now = ctx.clock.unix_seconds();
     let day = server_day(now);
     let snapshot = ctx.snapshot?;
-    let base = Inventory::from_login(
-        &snapshot.frame(11003)?.payload,
-        &snapshot.frame(15001)?.payload,
-    )?;
+    let base = Inventory::starting(snapshot)?;
     let result = state.write(Some(commander.0), |doc| {
         if req.r#type != 0 || !matches!(doc.guild_membership, Membership::Joined) {
             return Err(());

@@ -145,16 +145,10 @@ pub(crate) fn project(
     };
     let baseline = Sc20001::decode(baseline).ok()?;
     let base = baseline.info.iter().find(|info| info.id == id);
-    let task = current(stored, base, id, now, region);
-    let info = Taskinfo {
-        id,
-        progress: task.progress,
-        accept_time: base
-            .map(|info| info.accept_time)
-            .filter(|&stamp| stamp != 0 && week(stamp, region) == task.week)
-            .unwrap_or_else(|| crate::activity::tasks::week_start(now, region)),
-        submit_time: task.submitted,
-    };
+    if stored.is_none() && base.is_some() {
+        return Some(payload.to_vec());
+    }
+    let info = packet_entry(stored, base, id, now, region);
     let mut message = Sc20001::decode(payload).ok()?;
     if let Some(entry) = message.info.iter_mut().find(|entry| entry.id == id) {
         *entry = info;
@@ -162,4 +156,23 @@ pub(crate) fn project(
         message.info.push(info);
     }
     Some(message.encode_to_vec())
+}
+
+pub(crate) fn packet_entry(
+    stored: Option<&Dorm3dWeeklyTask>,
+    base: Option<&Taskinfo>,
+    id: u32,
+    now: u32,
+    region: Region,
+) -> Taskinfo {
+    let task = current(stored, base, id, now, region);
+    Taskinfo {
+        id,
+        progress: task.progress,
+        accept_time: base
+            .map(|info| info.accept_time)
+            .filter(|&stamp| stamp != 0 && week(stamp, region) == task.week)
+            .unwrap_or_else(|| crate::activity::tasks::week_start(now, region)),
+        submit_time: task.submitted,
+    }
 }

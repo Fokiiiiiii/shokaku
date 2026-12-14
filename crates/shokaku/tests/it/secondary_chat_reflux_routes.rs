@@ -17,7 +17,7 @@ fn secondary_password_chat_reply_and_reflux_round_trip() {
     let (server, state_path, _, _) = common::start(&path, &snapshot);
     drop(server);
     let mut document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     document["unlocked_emojis"] = serde_json::json!([1041, 1041]);
     document["secondary_password"] = serde_json::json!({
         "password": "123456",
@@ -38,7 +38,7 @@ fn secondary_password_chat_reply_and_reflux_round_trip() {
             }
         }
     });
-    std::fs::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
     let (server, _, mut client) = common::launch(&path, &state_path, None);
     common::login(&mut client);
 
@@ -123,7 +123,7 @@ fn secondary_password_chat_reply_and_reflux_round_trip() {
 
     drop((client, server));
     let document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert!(
         document["secondary_password"]["password"]
             .as_str()

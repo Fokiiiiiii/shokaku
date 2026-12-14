@@ -135,6 +135,8 @@ pub fn claim_trophy(ctx: &Ctx<'_>, commander: Commander, request: Cs17301) -> Op
                     .social_extra_packets
                     .as_ref()
                     .map(|state| &state.trophy_claims);
+                let current = document.current_login_packet(17001, timestamp);
+                let payload = current.as_deref().unwrap_or(payload);
                 let state = document
                     .p17_social
                     .get_or_insert_with(P17SocialState::default);

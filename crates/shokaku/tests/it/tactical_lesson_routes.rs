@@ -65,7 +65,7 @@ fn tactical_lesson_acceleration_uses_event_allowance_and_manual_cancel_awards_pa
     std::fs::write(&snapshot_path, frames).unwrap();
     let snapshot = Snapshot::load(snapshot_path, Region::Jp, commander.0).unwrap();
     let state_path = dir.join("tactical-lesson.json");
-    std::fs::write(
+    crate::support::state::write(
         &state_path,
         r#"{"region":"JP","account_id":77,"commander_id":77,"exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]},"guild_membership":"not_joined"}"#,
     )
@@ -81,7 +81,7 @@ fn tactical_lesson_acceleration_uses_event_allowance_and_manual_cancel_awards_pa
         snapshot.owned_ship_ids(),
     )
     .unwrap();
-    let inventory = Inventory::from_login(
+    let inventory = Inventory::import_packets(
         snapshot.payload(11003).unwrap(),
         snapshot.payload(15001).unwrap(),
     )

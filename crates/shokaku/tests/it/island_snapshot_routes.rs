@@ -87,7 +87,7 @@ fn island_snapshot_loads_saved_peer_and_resets_old_invite_flag() {
     local_island.island.public_data.id = peer_id;
     local_island.player_position.map_id = 1005;
     let mut doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     doc["island"]["snapshot"] = serde_json::json!(own.encode_to_vec());
     doc["island_invite_reset"] = serde_json::json!(1);
     doc["island_public_snapshots"] = serde_json::json!({
@@ -98,7 +98,7 @@ fn island_snapshot_loads_saved_peer_and_resets_old_invite_flag() {
         "profile": profile.encode_to_vec(),
         "island": { "snapshot": local_island.encode_to_vec() }
     }});
-    std::fs::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
     let (server, _, mut auth) = common::launch(&path, &state_path, None);
     common::login(&mut auth);
     for (expected, position) in [

@@ -240,9 +240,27 @@ fn real_snapshot_over_tcp() {
         packet_index: 42,
         payload: vec![8, 1],
     };
+    let captured = TimeField::decode(snapshot.payload(11000).unwrap())
+        .unwrap()
+        .value
+        .unwrap();
+    let at_capture = shokaku::login::projection::project(
+        &snapshot,
+        190001,
+        &request,
+        &Default::default(),
+        captured.try_into().unwrap(),
+    )
+    .unwrap();
+    let mut at_capture = at_capture.as_slice();
     let response = snapshot.respond(190001, &request).unwrap();
     let mut response = response.as_slice();
     while let Some(expected) = read_frame(&mut original).unwrap() {
+        let replay = read_frame(&mut at_capture).unwrap().unwrap();
+        assert_eq!(replay.packet_id, expected.packet_id);
+        if !matches!(expected.packet_id, 11000 | 11002) {
+            assert_eq!(replay.payload, expected.payload);
+        }
         let actual = read_frame(&mut response).unwrap().unwrap();
         if expected.packet_id == 11000 || expected.packet_id == 11002 {
             let timestamp = TimeField::decode(actual.payload.as_slice())
@@ -254,6 +272,21 @@ fn real_snapshot_over_tcp() {
                 .unwrap()
                 .as_secs();
             assert!(now.abs_diff(timestamp) < 10);
+        } else if expected.packet_id == 16200 {
+            let current = shokaku::proto::Sc16200::decode(actual.payload.as_slice()).unwrap();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs() as u32;
+            let month = shokaku::minigame::game_room_settlement::month(now, "JP") % 12 + 1;
+            let mut expected =
+                shokaku::proto::Sc16200::decode(expected.payload.as_slice()).unwrap();
+            if expected.month != month {
+                expected.month = month;
+                expected.core_shop_list.clear();
+                expected.blue_shop_list.clear();
+            }
+            assert_eq!(current, expected);
         } else {
             assert_eq!(actual.payload, expected.payload);
         }

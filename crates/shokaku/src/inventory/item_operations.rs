@@ -47,7 +47,7 @@ impl Packet for QuickExchangeBlueprint {
 
 fn inventory(ctx: &Ctx<'_>) -> Option<Inventory> {
     let snapshot = ctx.snapshot?;
-    Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)
+    Inventory::starting(snapshot)
 }
 
 pub fn compose(ctx: &Ctx<'_>, commander: Commander, req: Cs15006) -> Option<Sc15007> {

@@ -79,7 +79,7 @@ pub fn reset_route(
     request: Cs25014,
 ) -> Option<Reply<Sc25015>> {
     let snapshot = ctx.snapshot?;
-    let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
+    let inventory = Inventory::starting(snapshot)?;
     let base = initial_state(Sc25001::decode(snapshot.payload(25001)?).ok()?);
     let costs = reset_costs(ctx.gamedata);
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
@@ -118,7 +118,7 @@ mod tests {
         let costs = parse_reset_costs(&serde_json::json!([[1234, 2345]])).unwrap();
         assert_eq!(costs, [1234, 2345]);
         assert_eq!(reset_costs(None), RESET_COSTS);
-        let inventory = Inventory::from_login(
+        let inventory = Inventory::import_packets(
             &Sc11003 {
                 resource_list: vec![Resource {
                     r#type: 1,
@@ -158,7 +158,7 @@ mod tests {
 
     #[test]
     fn reset_spends_and_observes_server_day() {
-        let inventory = Inventory::from_login(
+        let inventory = Inventory::import_packets(
             &Sc11003 {
                 resource_list: vec![Resource {
                     r#type: 1,

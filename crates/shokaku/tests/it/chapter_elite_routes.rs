@@ -36,7 +36,7 @@ fn tcp_elite_removal_returns_and_persists_fleets() {
             .all(|team| !team.ship_list.contains(&id))
     );
     let doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert!(doc["chapter_elite"]["fleets"].is_array());
     std::fs::remove_file(state_path).unwrap();
 }

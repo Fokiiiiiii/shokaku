@@ -91,7 +91,7 @@ fn island_book_award_route_persists() {
         Sc21348::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice()).unwrap();
     assert_ne!(again.result, 0);
     let state: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(state_path).unwrap()).unwrap();
     assert!(state["island"]["snapshot"].is_array());
     std::fs::remove_dir_all(data).unwrap();
 }

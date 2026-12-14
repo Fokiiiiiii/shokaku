@@ -30,7 +30,7 @@ pub(super) fn number(value: &Value) -> Option<u32> {
 
 pub(super) fn snapshot_inventory(ctx: &Ctx<'_>) -> Option<Inventory> {
     let snapshot = ctx.snapshot?;
-    Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)
+    Inventory::starting(snapshot)
 }
 
 pub(super) fn parse_drop(row: &Value) -> Option<Dropinfo> {
@@ -88,8 +88,7 @@ pub(crate) fn grant(
                 {
                     return Err(());
                 }
-                let balance = doc.shop_activity_points.entry(activity).or_default();
-                *balance = balance.checked_add(count).ok_or(())?;
+                doc.credit_activity(activity, count).ok_or(())?;
             }
             _ => return Err(()),
         }
@@ -146,17 +145,10 @@ pub(crate) fn grant_reward_ships(
                 };
             }
         }
-        if doc
-            .support_shop
-            .as_ref()
-            .is_some_and(|shop| shop.ships.len() >= 4096)
-        {
+        if doc.reward_ships().count() >= 4096 {
             return Err(());
         }
-        doc.support_shop
-            .get_or_insert_with(Default::default)
-            .ships
-            .insert(ship.id, ship.encode_to_vec());
+        doc.insert_reward_ship(ship.id, ship.encode_to_vec());
         ships.push(ship);
     }
     Ok(ships)
@@ -495,7 +487,12 @@ fn claim_cruise(
         .as_ref()
         .and_then(|charge| charge.passes.get(&info.id))
         .and_then(|bytes| Activityinfo::decode(bytes.as_slice()).ok());
-    let base = info.data1.unwrap_or_default();
+    let base = doc
+        .activity_rows
+        .get(&info.id)
+        .and_then(|r| r.changed_amount())
+        .or(info.data1)
+        .unwrap_or_default();
     let points = base
         .max(
             charged

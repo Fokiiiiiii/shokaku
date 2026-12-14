@@ -56,9 +56,10 @@ fn backyard_layout_save_failure_sends_a_client_notice() {
         floor: 1,
         furniture_put_list: Vec::new(),
     };
-    let original = std::fs::read(&state_path).unwrap();
-    std::fs::remove_file(&state_path).unwrap();
-    std::fs::create_dir(&state_path).unwrap();
+    let database_path = shokaku::player::database::path(&state_path);
+    let original = std::fs::read(&database_path).unwrap();
+    std::fs::remove_file(&database_path).unwrap();
+    std::fs::create_dir(&database_path).unwrap();
     common::send(&mut auth, 19008, 10, &request.encode_to_vec());
     let notice = read_frame(&mut auth).unwrap().unwrap();
     assert_eq!((notice.packet_id, notice.packet_index), (50101, 0));
@@ -66,19 +67,19 @@ fn backyard_layout_save_failure_sends_a_client_notice() {
     assert_eq!(notice.r#type, 100);
     assert!(notice.content.contains("家具の配置を保存できませんでした"));
 
-    std::fs::remove_dir(&state_path).unwrap();
-    std::fs::write(&state_path, original).unwrap();
+    std::fs::remove_dir(&database_path).unwrap();
+    std::fs::write(&database_path, original).unwrap();
     common::send(&mut auth, 19008, 11, &request.encode_to_vec());
     common::send(&mut auth, 19018, 12, &Cs19018 { id: 0 }.encode_to_vec());
     let barrier = read_frame(&mut auth).unwrap().unwrap();
     assert_eq!((barrier.packet_id, barrier.packet_index), (19019, 12));
-    let saved = std::fs::read(&state_path).unwrap();
+    let saved = crate::support::state::read(&state_path).unwrap();
     let doc: serde_json::Value = serde_json::from_slice(&saved).unwrap();
     assert!(doc["backyard"]["snapshot"].is_array());
 
     drop((auth, server));
-    std::fs::remove_file(&state_path).unwrap();
-    std::fs::remove_file(state_path.with_extension("json.lock")).unwrap();
+    std::fs::remove_file(&database_path).unwrap();
+    std::fs::remove_file(state_path.with_extension("redb.lock")).unwrap();
 }
 
 #[test]
@@ -120,7 +121,7 @@ fn backyard_add_ship_and_rename_update_saved_snapshot() {
     assert_eq!(Sc19017::decode(frame.payload.as_slice()).unwrap().result, 0);
 
     let document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     let bytes = document["backyard"]["snapshot"]
         .as_array()
         .unwrap()

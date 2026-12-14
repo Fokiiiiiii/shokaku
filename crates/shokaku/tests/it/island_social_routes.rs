@@ -154,7 +154,7 @@ fn island_peer_gift_claim_updates_both_states_and_rejects_locked_host() {
         ..Default::default()
     };
     let mut host_doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&visitor_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&visitor_path).unwrap()).unwrap();
     host_doc["account_id"] = serde_json::json!(host_id);
     host_doc["commander_id"] = serde_json::json!(host_id);
     host_doc["island"] = serde_json::json!({
@@ -175,7 +175,7 @@ fn island_peer_gift_claim_updates_both_states_and_rejects_locked_host() {
         pos: 1,
     }
     .encode_to_vec();
-    let lock_path = host_state_path.with_extension("json.lock");
+    let lock_path = host_state_path.with_extension("redb.lock");
     let lock = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
@@ -228,7 +228,7 @@ fn island_peer_gift_claim_updates_both_states_and_rejects_locked_host() {
     );
 
     let host_doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&host_state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&host_state_path).unwrap()).unwrap();
     let host_bytes: Vec<u8> =
         serde_json::from_value(host_doc["island"]["snapshot"].clone()).unwrap();
     host_island = Sc21201::decode(host_bytes.as_slice()).unwrap();
@@ -280,9 +280,9 @@ fn island_agora_upgrade_route_spends_and_persists() {
         .item_list
         .push(PbIslandItem { id: 2001, num: 5 });
     let mut doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     doc["island"]["snapshot"] = serde_json::to_value(island.encode_to_vec()).unwrap();
-    std::fs::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
     let (_server, _unauth, mut auth) = common::launch(&path, &state_path, None);
     common::login(&mut auth);
     common::send(&mut auth, 21305, 2, &Cs21305 { r#type: 0 }.encode_to_vec());

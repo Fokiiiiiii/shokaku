@@ -16,7 +16,7 @@ fn theme_lifecycle_routes_like_and_delete_templates() {
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));
     let mut doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     let own = Dormtheme {
         id: "1900011".into(),
         name: "Own".into(),
@@ -34,7 +34,7 @@ fn theme_lifecycle_routes_like_and_delete_templates() {
         ..Default::default()
     };
     doc["theme_lists"] = serde_json::json!({"custom": {"1900011": own.encode_to_vec(), "other": other.encode_to_vec()}, "collected": {"1900011": 123}});
-    std::fs::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
     let (server, unauth, mut auth) = common::launch(&path, &state_path, None);
     common::login(&mut auth);
 
@@ -56,7 +56,7 @@ fn theme_lifecycle_routes_like_and_delete_templates() {
     assert_eq!(frame.packet_id, 19124);
     assert_eq!(Sc19124::decode(frame.payload.as_slice()).unwrap().result, 0);
     let doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     let bytes: Vec<u8> =
         serde_json::from_value(doc["theme_lists"]["custom"]["other"].clone()).unwrap();
     assert_eq!(Dormtheme::decode(bytes.as_slice()).unwrap().like_count, 1);

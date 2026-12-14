@@ -319,11 +319,15 @@ fn imported_account_can_remould_open_tactics_feed_decorate_learn_and_compose() {
     );
 
     let saved: shokaku::player::document::PlayerDocument =
-        serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     let dorm = Sc19001::decode(saved.backyard.unwrap().snapshot.as_slice()).unwrap();
     assert_eq!(dorm.food, 40_000);
-    let ship = Shipinfo::decode(saved.ship_development[&ship_id].as_slice()).unwrap();
-    assert_eq!(ship.transform_list, [TransformInfo { id: 9601, level: 1 }]);
+    let row = WireMessage::parse(&saved.ship_rows[&ship_id].body).unwrap();
+    let transforms: Vec<_> = row
+        .repeated(9)
+        .map(|v| TransformInfo::decode(v.as_bytes().unwrap()).unwrap())
+        .collect();
+    assert_eq!(transforms, [TransformInfo { id: 9601, level: 1 }]);
     assert_eq!(saved.equipment.unwrap().counts[&500], 4534);
 
     drop((client, server));

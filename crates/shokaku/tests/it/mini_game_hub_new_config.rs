@@ -17,12 +17,12 @@ fn newly_added_hub_receives_only_initial_daily_count() {
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));
     let mut state: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     state["mini_games"] = serde_json::json!({
         "hub_day": 1,
         "hubs": {"2": {"available_cnt": 0, "used_cnt": 0, "ultimate": 0, "maxscores": []}}
     });
-    std::fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
     let data_path = state_path.with_extension("data");
     std::fs::create_dir_all(&data_path).unwrap();
     for (name, value) in [

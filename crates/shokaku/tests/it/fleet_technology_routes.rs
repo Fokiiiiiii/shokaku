@@ -87,7 +87,7 @@ fn fleet_technology_accepts_value_above_one_hundred_from_jp_table() {
         assert_eq!(response.result, result);
     }
     let stored: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state).unwrap()).unwrap();
     assert_eq!(
         stored["fleet_technology_attr_additions"][0]["set_value"],
         101
@@ -136,7 +136,7 @@ fn research_start_spends_gold_and_projects_study_state() {
         Sc64002::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice()).unwrap();
     assert_eq!(started.result, 0);
     let saved: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(
         saved["fleet_technology"]["groups"]["1"]["study_tech_id"],
         1001
@@ -206,7 +206,7 @@ fn completed_research_and_claims_round_trip_for_both_award_packets() {
 
     drop((server, auth));
     let saved: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(
         saved["fleet_technology"]["groups"]["1"]["effect_tech_id"],
         1001

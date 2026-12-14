@@ -14,7 +14,7 @@ const CANCEL_AUTO: u32 = 0;
 const CANCEL_MANUAL: u32 = 1;
 const MAX_PAGES: usize = 128;
 const MAX_FINISHED_TASKS: usize = 100_000;
-const HANDBOOK_PAGES: &[u32] = &[
+pub(super) const HANDBOOK_PAGES: &[u32] = &[
     100101, 100201, 100301, 100401, 100501, 100601, 100701, 100801, 100901, 200101, 200201, 200301,
     200401, 200501, 200601, 200701, 200801, 200901, 201001, 201101, 201201, 201301, 201401, 201501,
     201601, 201701, 201801, 201901, 202001, 202101, 202201, 202301, 202401, 202501, 202601, 202701,
@@ -231,14 +231,19 @@ pub fn start_lesson(ctx: &Ctx<'_>, commander: Commander, request: Cs22201) -> Op
         skill_pos: request.skill_pos,
         exp,
     };
-    let base_inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
+    let base_inventory = Inventory::starting(snapshot)?;
     let response = crate::fleet::naval_academy::with_state(ctx, commander, |doc| {
         let mut academy_state = doc.academy.clone().unwrap_or_default();
-        let room_count = academy.skill_class_num.saturating_add(
-            doc.normal_shop
-                .as_ref()
-                .map_or(0, |shop| crate::shop::normal::capacity(shop, 9)),
-        );
+        let room_count = doc
+            .capacities
+            .get(&9)
+            .copied()
+            .unwrap_or(academy.skill_class_num)
+            .saturating_add(
+                doc.normal_shop
+                    .as_ref()
+                    .map_or(0, |shop| crate::shop::normal::capacity(shop, 9)),
+            );
         if request.room_id > room_count
             || academy_state.lessons.contains_key(&request.room_id)
             || academy_state
@@ -507,7 +512,7 @@ pub(crate) fn project_handbooks_with_data(
     Some(message.encode_to_vec())
 }
 
-fn handbook_points(config: &Value, finished: &BTreeSet<u32>) -> u32 {
+pub(super) fn handbook_points(config: &Value, finished: &BTreeSet<u32>) -> u32 {
     let eligible: BTreeSet<_> = config
         .get("task_list")
         .into_iter()
@@ -659,11 +664,7 @@ pub fn handbook_claim(ctx: &Ctx<'_>, commander: Commander, request: Cs22304) -> 
             drop_list: Vec::new(),
         });
     };
-    let Some(base_inventory) = snapshot
-        .payload(11003)
-        .zip(snapshot.payload(15001))
-        .and_then(|(r, i)| Inventory::from_login(r, i))
-    else {
+    let Some(base_inventory) = Inventory::starting(snapshot) else {
         return Some(Sc22305 {
             result: 1,
             drop_list: Vec::new(),

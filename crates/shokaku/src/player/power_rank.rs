@@ -39,7 +39,7 @@ fn rank_row(
     let state = ctx.player_state?;
     let player = Sc11003::decode(snapshot.frame(11003)?.payload.as_slice()).ok()?;
     state.read(Some(commander.0), |doc| {
-        let roster = Roster::new(snapshot, ctx.grant, doc).with_ship_index();
+        let roster = Roster::new(snapshot, ctx.grant, doc);
         let mut arena_rank = doc.exercise.rank.max(1);
         let mut character_name = None;
         let point = if matches!(kind, EDUCATE_ENDLESS_RANK_TYPE | EDUCATE_ATTR_RANK_TYPE) {

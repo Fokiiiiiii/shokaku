@@ -151,11 +151,22 @@ fn daily_s_rank_grants_rewards_records_attempt_and_completes_challenge_task() {
                 [1]
             );
             assert!(attempts.quick_stages.contains(&6000));
-            assert!(
-                doc.inventory
-                    .as_ref()
-                    .is_some_and(|ledger| !ledger.deltas.is_empty())
-            );
+            let kind = shokaku::inventory::ledger::DropKind::Item;
+            let initial = shokaku::inventory::ledger::Inventory::import_packets(
+                snapshot.payload(11003).unwrap(),
+                snapshot.payload(15001).unwrap(),
+            )
+            .unwrap()
+            .balance(kind.clone(), 15008);
+            let received: u64 = win
+                .drop_info
+                .iter()
+                .filter(|drop| drop.id == 15008 && drop.r#type == 2)
+                .map(|drop| u64::from(drop.number))
+                .sum();
+            assert!(received > 0);
+            let current = doc.inventory.as_ref().unwrap().current.as_ref().unwrap();
+            assert_eq!(current.balance(kind, 15008), initial + received);
         })
         .unwrap();
 }

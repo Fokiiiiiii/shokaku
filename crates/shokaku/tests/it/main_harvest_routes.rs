@@ -32,7 +32,7 @@ fn harvest_resource_uses_saved_guild_technology_capacity() {
     let snapshot = Snapshot::load(&snapshot_path, Region::Jp, 190001).unwrap();
     let profile = snapshot.authenticated_profile(190001).unwrap();
     let state_path = crate::support::temp_dir().join("harvest-guild-technology.json");
-    fs::write(
+    crate::support::state::write(
         &state_path,
         serde_json::json!({
             "region": "JP",
@@ -143,7 +143,7 @@ fn harvest_resource_transfers_to_level_capacity_and_persists() {
         std::process::id(),
         level
     ));
-    fs::write(
+    crate::support::state::write(
         &state_path,
         serde_json::json!({
             "region": "JP",
@@ -211,7 +211,8 @@ fn harvest_resource_transfers_to_level_capacity_and_persists() {
     );
     assert_eq!(read_frame(&mut auth).unwrap().unwrap().packet_id, 11004);
 
-    let state: serde_json::Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
+    let state: serde_json::Value =
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert!(state["inventory"]["deltas"].as_array().unwrap().len() >= 4);
     common::rejection_or_silence(
         &mut unauth,

@@ -17,14 +17,14 @@ fn world_meta_routes_respond_and_persist_world_star_claims() {
     let (server, state_path, _, _) = common::start(&path, &snapshot);
     drop(server);
     let mut document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     document["world"] = serde_json::json!({
         "map_id": 0, "enter_map_id": 0, "camp": 0, "action_power": 0, "action_power_extra": 0,
         "last_recover_timestamp": 0, "exchange_count": 0, "row": 0, "column": 0
     });
     document["world_meta"] = serde_json::json!({"meta_points": {"970701": 300}});
     document["commission_runs"] = serde_json::json!({"1": {"finish_time": 1, "ship_ids": []}});
-    std::fs::write(&state_path, document.to_string()).unwrap();
+    crate::support::state::write(&state_path, document.to_string()).unwrap();
     let (data, _) = common::grant_fixture(&[970701]);
     for (name, rows) in [
         (
@@ -184,13 +184,13 @@ fn world_meta_routes_respond_and_persist_world_star_claims() {
     );
 
     let document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(document["world_meta"]["world_claimed_stars"]["4"][0], 1);
     assert_eq!(
         document["world_meta"]["meta_claimed_targets"]["970701"],
         serde_json::json!([100, 300])
     );
-    assert!(document["support_shop"]["ships"][ship.id.to_string()].is_array());
+    assert!(document["ship_rows"][ship.id.to_string()]["body"].is_array());
     for skill_id in [800040, 800041, 800042] {
         common::send(
             &mut auth,
@@ -234,7 +234,7 @@ fn world_meta_routes_respond_and_persist_world_star_claims() {
     );
     drop((_server, auth));
     let mut doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     let base_count = Sc11003::decode(snapshot.payload(11003).unwrap())
         .unwrap()
         .collect_attack_count;
@@ -244,7 +244,7 @@ fn world_meta_routes_respond_and_persist_world_star_claims() {
     tactics["day_exp"] = 1800.into();
     tactics["double_exp"] = 900.into();
     tactics["switches_used"] = 1.into();
-    std::fs::write(&state_path, doc.to_string()).unwrap();
+    crate::support::state::write(&state_path, doc.to_string()).unwrap();
     let (server, _, mut auth) = common::launch(&path, &state_path, Some(&data));
     common::login(&mut auth);
     for (skill_id, result) in [(800041, 0), (800042, 1)] {

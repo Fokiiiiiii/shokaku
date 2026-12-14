@@ -150,8 +150,7 @@ pub fn story(ctx: &Ctx<'_>, commander: Commander, req: Cs11017) -> Option<Sc1101
         {
             return Ok(vec![]);
         }
-        let inventory =
-            Inventory::from_login(player, snapshot.payload(15001).ok_or(())?).ok_or(())?;
+        let inventory = Inventory::starting(snapshot).ok_or(())?;
         let drops = rewards
             .iter()
             .map(|reward| Drop {

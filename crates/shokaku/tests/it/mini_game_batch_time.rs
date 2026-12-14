@@ -17,13 +17,13 @@ fn mini_game_rank_uses_saved_display_and_score() {
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));
     let mut state: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     state["attire"] = serde_json::json!({"icon_frame": 123, "chat_frame": 456});
     state["mini_games"] = serde_json::json!({"hubs": {"3": {
         "available_cnt": 0, "used_cnt": 0, "ultimate": 0,
         "maxscores": [{"game_id": 7, "first": 100, "second": 12}]
     }}});
-    std::fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
     let (server, _, mut auth) = common::launch(&path, &state_path, None);
     common::login(&mut auth);
     common::send(&mut auth, 26111, 1, &Cs26111 { gameid: 7 }.encode_to_vec());
@@ -50,11 +50,11 @@ fn mini_game_operations_refresh_tickets_without_hub_request() {
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));
     let mut state: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     state["mini_games"] = serde_json::json!({"hub_day": 1, "hubs": {
         "3": {"available_cnt": 0, "used_cnt": 0, "ultimate": 0, "maxscores": []}
     }});
-    std::fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
     let data_path = state_path.with_extension("refresh");
     std::fs::create_dir_all(&data_path).unwrap();
     for (name, value) in [
@@ -159,7 +159,7 @@ fn mini_game_large_batch_and_time_persist() {
     common::send(&mut auth, 11800, 2, &Cs11800 { r#type: 0 }.encode_to_vec());
     assert_eq!(read_frame(&mut auth).unwrap().unwrap().packet_id, 11801);
     let state: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(state["mini_games"]["play_times"]["7"], 123);
     std::fs::remove_file(state_path).unwrap();
     std::fs::remove_dir_all(data_path).unwrap();
@@ -219,7 +219,7 @@ fn mini_game_stage_completion_grants_and_persists() {
         Sc26104::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice()).unwrap();
     assert_eq!(result.result, 1);
     let state: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(state["mini_games"]["hubs"]["3"]["used_cnt"], 1);
     assert!(
         state["inventory"]["deltas"]
@@ -243,9 +243,9 @@ fn mini_game_ultimate_grants_once_and_returns_updated_hub() {
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));
     let mut state: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     state["mini_games"] = serde_json::json!({"hubs":{"3":{"available_cnt":0,"used_cnt":1,"ultimate":0,"maxscores":[]}}});
-    std::fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
     let data_path = state_path.with_extension("ultimate");
     std::fs::create_dir_all(&data_path).unwrap();
     for (name, value) in [
@@ -283,7 +283,7 @@ fn mini_game_ultimate_grants_once_and_returns_updated_hub() {
         Sc26104::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice()).unwrap();
     assert_eq!(result.result, 1);
     let state: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(state["mini_games"]["hubs"]["3"]["ultimate"], 1);
     assert!(
         state["inventory"]["deltas"]

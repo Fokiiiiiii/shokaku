@@ -39,11 +39,117 @@ impl Packet for Submit {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Progress {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    record: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    order: Option<Vec<(u32, Vec<u32>)>>,
     entries: BTreeMap<u32, BTreeMap<u32, u32>>,
     #[serde(default)]
     finished: BTreeMap<u32, Vec<u32>>,
 }
 impl Progress {
+    pub(crate) fn imported(&self) -> bool {
+        self.order.is_some() || self.record.is_some()
+    }
+    pub(crate) fn import(&mut self, bytes: &[u8]) -> Option<()> {
+        let packet = Sc20201::decode(bytes).ok()?;
+        if packet.encode_to_vec() != bytes {
+            return self.import_record(bytes);
+        }
+        let mut next = self.clone();
+        let mut order = Vec::new();
+        let mut activities = BTreeSet::new();
+        for activity in packet.info {
+            if !activities.insert(activity.act_id) || activity.act_id == 0 {
+                return self.import_record(bytes);
+            }
+            let mut done = activity.finish_ids;
+            for id in next.finished.remove(&activity.act_id).unwrap_or_default() {
+                if !done.contains(&id) {
+                    done.push(id);
+                }
+            }
+            let entries = next.entries.entry(activity.act_id).or_default();
+            let mut ids = Vec::new();
+            let mut unique = BTreeSet::new();
+            for task in activity.tasks {
+                if !unique.insert(task.id) {
+                    return self.import_record(bytes);
+                }
+                if !done.contains(&task.id) {
+                    ids.push(task.id);
+                    entries.entry(task.id).or_insert(task.progress);
+                }
+            }
+            next.finished.insert(activity.act_id, done);
+            order.push((activity.act_id, ids));
+        }
+        next.order = Some(order);
+        if !next.valid() {
+            return self.import_record(bytes);
+        }
+        *self = next;
+        Some(())
+    }
+
+    fn import_record(&mut self, bytes: &[u8]) -> Option<()> {
+        let mut packet = Sc20201::decode(bytes).ok()?;
+        let changed = !self.entries.is_empty() || !self.finished.is_empty();
+        project_progress(&mut packet, self);
+        self.take_record_values(&packet);
+        self.order = None;
+        self.record = Some(if changed {
+            packet.encode_to_vec()
+        } else {
+            bytes.to_vec()
+        });
+        Some(())
+    }
+    fn take_record_values(&mut self, packet: &Sc20201) {
+        for row in &packet.info {
+            self.finished.remove(&row.act_id);
+            if let Some(tasks) = self.entries.get_mut(&row.act_id) {
+                for t in &row.tasks {
+                    tasks.remove(&t.id);
+                }
+            }
+        }
+        self.entries.retain(|_, v| !v.is_empty());
+    }
+    pub(crate) fn wire_packet(&self) -> Option<Vec<u8>> {
+        self.record
+            .clone()
+            .or_else(|| Some(self.packet()?.encode_to_vec()))
+    }
+    pub(crate) fn packet(&self) -> Option<Sc20201> {
+        if let Some(bytes) = &self.record {
+            return Sc20201::decode(bytes.as_slice()).ok();
+        }
+
+        let info = self
+            .order
+            .as_ref()?
+            .iter()
+            .map(|(act_id, ids)| {
+                let tasks = ids
+                    .iter()
+                    .map(|&id| {
+                        Some(ActTask {
+                            id,
+                            progress: *self.entries.get(act_id)?.get(&id)?,
+                        })
+                    })
+                    .collect::<Option<_>>()?;
+                Some(ActTaskInitList {
+                    act_id: *act_id,
+                    tasks,
+                    finish_ids: self.finished.get(act_id).cloned().unwrap_or_default(),
+                })
+            })
+            .collect::<Option<_>>()?;
+        Some(Sc20201 { info })
+    }
+
     pub fn valid(&self) -> bool {
         self.entries.len() <= 100_000
             && self
@@ -59,11 +165,34 @@ impl Progress {
     }
 
     pub(crate) fn complete(&mut self, activity: u32, task: u32) -> bool {
+        if let Some(bytes) = &mut self.record {
+            let Ok(mut packet) = Sc20201::decode(bytes.as_slice()) else {
+                return false;
+            };
+            let mut found = false;
+            for row in packet.info.iter_mut().filter(|r| r.act_id == activity) {
+                if row.finish_ids.contains(&task) {
+                    return false;
+                }
+                row.finish_ids.push(task);
+                row.tasks.retain(|t| t.id != task);
+                found = true;
+            }
+            if found {
+                *bytes = packet.encode_to_vec();
+                return true;
+            }
+        }
         let tasks = self.finished.entry(activity).or_default();
         if tasks.contains(&task) {
             return false;
         }
         tasks.push(task);
+        if let Some(order) = &mut self.order
+            && let Some((_, ids)) = order.iter_mut().find(|(id, _)| *id == activity)
+        {
+            ids.retain(|id| *id != task);
+        }
         true
     }
 }
@@ -97,24 +226,54 @@ pub(crate) fn login_tasks(
     snapshot: &Snapshot,
     data: &GameData,
     now: u32,
-    progress: Option<&Progress>,
+    doc: &crate::player::document::PlayerDocument,
 ) -> Option<Vec<u8>> {
-    let mut tasks = base_tasks(snapshot, data, now)?;
-    if let Some(progress) = progress {
+    let progress = doc.activity_task_progress.as_ref();
+    let mut tasks = base_tasks(snapshot, data, now, doc)?;
+    if let Some(progress) = progress.filter(|p| !p.imported()) {
         project_progress(&mut tasks, progress);
     }
     Some(tasks.encode_to_vec())
 }
 
-pub(crate) fn login_delta(payload: &[u8], data: &GameData) -> Option<Vec<u8>> {
-    let mut delta = Sc20204::decode(payload).ok()?;
-    delta.info.retain(|row| !is_cruise(data, row.act_id));
-    Some(delta.encode_to_vec())
+pub(crate) fn login_delta(payload: &[u8], initial: &[u8], data: &GameData) -> Option<Vec<u8>> {
+    let initial = Sc20201::decode(initial).ok()?;
+    let mut delta = crate::wire::WireMessage::parse(payload)?;
+    let before = delta.fields.len();
+    delta.fields.retain(|field| {
+        let Some(row) = (field.tag == 1)
+            .then(|| ActTaskList::decode(field.value.as_bytes()?).ok())
+            .flatten()
+        else {
+            return true;
+        };
+        !is_cruise(data, row.act_id)
+            || initial.info.iter().any(|activity| {
+                activity.act_id == row.act_id
+                    && row.tasks.iter().all(|task| activity.tasks.contains(task))
+            })
+    });
+    Some(if delta.fields.len() == before {
+        payload.to_vec()
+    } else {
+        delta.encode()
+    })
 }
 
-pub(super) fn base_tasks(snapshot: &Snapshot, data: &GameData, now: u32) -> Option<Sc20201> {
-    let mut tasks = Sc20201::decode(snapshot.payload(20201)?).ok()?;
-    let activities = Sc11200::decode(snapshot.payload(11200)?).ok()?;
+fn base_tasks(
+    snapshot: &Snapshot,
+    data: &GameData,
+    now: u32,
+    doc: &crate::player::document::PlayerDocument,
+) -> Option<Sc20201> {
+    let current = doc.activity_task_progress.as_ref().filter(|p| p.imported());
+    let mut tasks = match current {
+        Some(state) => state.packet()?,
+        None => Sc20201::decode(snapshot.payload(20201)?).ok()?,
+    };
+    let stored = doc.activity_packet();
+    let activities =
+        Sc11200::decode(stored.as_deref().or_else(|| snapshot.payload(11200))?).ok()?;
     let anchor = crate::login::monday_reference(snapshot.region());
     for activity in activities.activity_list {
         if activity.stop_time != 0 && activity.stop_time <= now {
@@ -151,6 +310,10 @@ pub(super) fn base_tasks(snapshot: &Snapshot, data: &GameData, now: u32) -> Opti
         } else {
             tasks.info.push(ActTaskInitList {
                 act_id: activity.id,
+                finish_ids: current
+                    .and_then(|p| p.finished.get(&activity.id))
+                    .cloned()
+                    .unwrap_or_default(),
                 ..Default::default()
             });
             tasks.info.last_mut()?
@@ -163,11 +326,25 @@ pub(super) fn base_tasks(snapshot: &Snapshot, data: &GameData, now: u32) -> Opti
         {
             ids.remove(&id);
         }
-        entry
-            .tasks
-            .extend(ids.into_iter().map(|id| ActTask { id, progress: 0 }));
+        entry.tasks.extend(ids.into_iter().map(|id| {
+            ActTask {
+                id,
+                progress: current
+                    .and_then(|p| p.entries.get(&activity.id)?.get(&id))
+                    .copied()
+                    .unwrap_or(0),
+            }
+        }));
     }
     Some(tasks)
+}
+
+pub(super) fn available_tasks(ctx: &Ctx<'_>, commander: Commander) -> Option<Sc20201> {
+    let snapshot = ctx.snapshot?;
+    let data = ctx.gamedata?;
+    ctx.player_state?.read(Some(commander.0), |doc| {
+        base_tasks(snapshot, data, ctx.clock.unix_seconds(), doc)
+    })?
 }
 fn apply(
     state: &mut Progress,
@@ -205,6 +382,12 @@ fn apply(
             _ => return Err(()),
         };
         entries.insert(task.id, value);
+    }
+    if let Some(bytes) = state.record.take() {
+        let mut packet = Sc20201::decode(bytes.as_slice()).map_err(|_| ())?;
+        project_progress(&mut packet, state);
+        state.take_record_values(&packet);
+        state.record = Some(packet.encode_to_vec());
     }
     if !state.valid() {
         return Err(());
@@ -340,7 +523,7 @@ pub(crate) fn task_open(ctx: &Ctx<'_>, activity: u32, task: u32) -> bool {
 
 pub fn update(ctx: &Ctx<'_>, commander: Commander, request: Cs20209) -> Option<Sc20210> {
     let data = ctx.gamedata?;
-    let base = base_tasks(ctx.snapshot?, data, ctx.clock.unix_seconds())?;
+    let base = available_tasks(ctx, commander)?;
     if request
         .progressinfo
         .iter()
@@ -413,8 +596,7 @@ pub(super) fn grant_cruise_points(
             .iter()
             .filter(|drop| drop.r#type == 8 && drop.id == id)
         {
-            let points = doc.shop_activity_points.entry(activity).or_default();
-            *points = points.checked_add(drop.number).ok_or(())?;
+            doc.credit_activity(activity, drop.number).ok_or(())?;
         }
     }
     Ok(())
@@ -447,10 +629,15 @@ fn submit_avatar(
         "activity_event_avatarframe",
         row_number(config, "config_id"),
     )?;
-    let base = Sc20201::decode(snapshot.payload(20201)?).ok()?;
+    let base = ctx.player_state?.read(Some(commander.0), |doc| {
+        doc.activity_task_progress
+            .as_ref()
+            .and_then(Progress::packet)
+            .or_else(|| Sc20201::decode(snapshot.payload(20201)?).ok())
+    })??;
     let base = base.info.iter().find(|row| row.act_id == request.act_id);
     let updated = ctx.player_state?.write(Some(commander.0), |doc| {
-        let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, doc).with_ship_index();
+        let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, doc);
         let mut total = 0u32;
         let mut state = doc.activity_task_progress.clone().unwrap_or_default();
         for &id in &request.task_ids {
@@ -505,8 +692,7 @@ fn submit_avatar(
             .ok_or(())?;
             total = total.checked_add(award).ok_or(())?;
         }
-        let points = doc.shop_activity_points.entry(request.act_id).or_default();
-        *points = points.checked_add(total).ok_or(())?;
+        doc.credit_activity(request.act_id, total).ok_or(())?;
         doc.activity_task_progress = Some(state);
         Ok(())
     })?;
@@ -539,9 +725,8 @@ pub fn submit(ctx: &Ctx<'_>, commander: Commander, request: Cs20205) -> Option<R
             award_list: vec![],
         }));
     }
-    let base = base_tasks(ctx.snapshot?, data, ctx.clock.unix_seconds())?;
-    let inventory =
-        Inventory::from_login(ctx.snapshot?.payload(11003)?, ctx.snapshot?.payload(15001)?)?;
+    let base = available_tasks(ctx, commander)?;
+    let inventory = Inventory::starting(ctx.snapshot?)?;
     let Some(activity) = base
         .info
         .iter()

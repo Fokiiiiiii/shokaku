@@ -29,9 +29,9 @@ fn island_ship_invite_survives_restart_and_rejects_repeat() {
     drop(server);
     island.island.public_data.ship_sys.invite_list.push(10703);
     let mut document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     document["island"]["snapshot"] = serde_json::to_value(island.encode_to_vec()).unwrap();
-    std::fs::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
     let data = common::gamedata_dir();
     std::fs::write(data.join("island_chara_template.json"), r#"{"10703":{"power":100,"upgrade_level":[10,4],"upgrade_material":[[[7,2]]],"upgrade_power":[0,10]}}"#).unwrap();
     for attempt in 0..2 {
@@ -84,9 +84,9 @@ fn island_ship_invite_survives_restart_and_rejects_repeat() {
         .item_list
         .push(PbIslandItem { id: 100101, num: 2 });
     let mut document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     document["island"]["snapshot"] = serde_json::to_value(island.encode_to_vec()).unwrap();
-    std::fs::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
 
     let (server, _, mut auth) = common::launch(&path, &state_path, Some(&data));
     common::login(&mut auth);

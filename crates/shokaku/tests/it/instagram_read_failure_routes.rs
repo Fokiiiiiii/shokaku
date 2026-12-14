@@ -16,6 +16,7 @@ fn chat_read_reports_persistence_failure() {
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, unauth, mut auth) = common::start(&path, &snapshot);
     common::login(&mut auth);
+    let state_path = shokaku::player::database::path(&state_path);
     std::fs::remove_file(&state_path).unwrap();
     std::fs::create_dir(&state_path).unwrap();
     common::send(&mut auth, 11720, 10, &Cs11720::default().encode_to_vec());

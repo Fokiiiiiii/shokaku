@@ -64,9 +64,7 @@ fn inventory(
     _doc: &crate::player::document::PlayerDocument,
 ) -> Option<Inventory> {
     let snapshot = ctx.snapshot?;
-    let resources = snapshot.frame(11003)?.payload.as_slice();
-    let items = snapshot.frame(15001)?.payload.as_slice();
-    let base = Inventory::from_login(resources, items)?;
+    let base = Inventory::starting(snapshot)?;
     let _ = commander;
     Some(base)
 }

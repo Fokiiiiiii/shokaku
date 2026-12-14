@@ -92,7 +92,7 @@ fn guild_weekly_technology_packets_follow_lua_flow() {
         Sc62016::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice()).unwrap();
     assert_eq!(upgrade.result, 0);
     let stored: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     let inventory: shokaku::inventory::ledger::Ledger =
         serde_json::from_value(stored["inventory"].clone()).unwrap();
     for (id, amount) in [(1, -150), (8, -75)] {
@@ -145,7 +145,7 @@ fn guild_weekly_technology_packets_follow_lua_flow() {
 
     drop((server, auth));
     let stored: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(stored["guild_weekly_technology"]["weekly_task_id"], 1);
     assert_eq!(
         stored["guild_weekly_technology"]["active_technology_id"],

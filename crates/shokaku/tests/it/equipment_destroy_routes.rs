@@ -59,9 +59,9 @@ fn equipment_destroy_awards_and_rejects_invalid_requests_atomically() {
         0
     );
     let doc: shokaku::player::document::PlayerDocument =
-        serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state).unwrap()).unwrap();
     assert_eq!(doc.equipment.as_ref().unwrap().counts[&500], 1);
-    let original = Inventory::from_login(
+    let original = Inventory::import_packets(
         snapshot.payload(11003).unwrap(),
         snapshot.payload(15001).unwrap(),
     )

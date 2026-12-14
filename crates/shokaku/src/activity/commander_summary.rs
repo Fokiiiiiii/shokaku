@@ -247,8 +247,18 @@ pub fn summary(ctx: &Ctx<'_>, commander: Commander, req: proto::Cs26021) -> Opti
         ship_num_120: ships.iter().filter(|ship| ship.level >= 120).count() as u32,
         ship_num_125: ships.iter().filter(|ship| ship.level >= 125).count() as u32,
         love200_num: ships.iter().filter(|ship| ship.intimacy >= 20_000).count() as u32,
-        skin_num: document.ship_skins.len() as u32,
-        skin_ship_num: document.ship_skins.len() as u32,
+        skin_num: (document.ship_skins.len()
+            + document
+                .ship_rows
+                .values()
+                .filter(|r| r.skin_changed)
+                .count()) as u32,
+        skin_ship_num: (document.ship_skins.len()
+            + document
+                .ship_rows
+                .values()
+                .filter(|r| r.skin_changed)
+                .count()) as u32,
     })
 }
 

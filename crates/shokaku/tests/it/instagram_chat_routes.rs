@@ -16,9 +16,9 @@ fn chat_read_persists_across_restart() {
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((unauth, auth, server));
     let mut document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     document["instagram_chat"] = serde_json::json!({"groups":{"100":{"skin_id":0,"favorite":true,"current_topic":10,"topics":{"10":{"operation_time":123,"read":false,"replies":[[1,2]]},"11":{"operation_time":124,"read":false,"replies":[]}}}}});
-    std::fs::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
     let (server, _unauth, mut auth) = common::launch(&path, &state_path, None);
     common::login(&mut auth);
     common::send(&mut auth, 11710, 9, &Cs11710 { r#type: 0 }.encode_to_vec());

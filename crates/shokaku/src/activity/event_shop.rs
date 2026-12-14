@@ -24,9 +24,9 @@ pub struct ShopState {
     #[serde(default)]
     selected: BTreeMap<u32, BTreeMap<u32, Vec<u32>>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    build_tickets: BTreeMap<u32, i64>,
+    pub(super) build_tickets: BTreeMap<u32, i64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    virtual_items: BTreeMap<u32, u32>,
+    pub(super) virtual_items: BTreeMap<u32, u32>,
 }
 
 impl ShopState {
@@ -113,6 +113,9 @@ pub(crate) fn grant_island_virtual_item(
     }
     let activity_id = val(item, "link_id");
     if let Some((_, info, _)) = activity(ctx, activity_id) {
+        if doc.activity_rows.contains_key(&info.id) {
+            return doc.change_activity_amount(info.id, i64::from(count));
+        }
         doc.activity_shop_purchases
             .get_or_insert_with(ShopState::default)
             .add_virtual_item(&info, count)?;
@@ -139,6 +142,9 @@ pub(crate) fn spend_build_tickets(
     info: &Activityinfo,
     count: u32,
 ) -> Option<()> {
+    if doc.activity_rows.contains_key(&info.id) {
+        return doc.change_activity_amount(info.id, -i64::from(count));
+    }
     doc.activity_shop_purchases
         .get_or_insert_with(ShopState::default)
         .adjust_tickets(info, -i64::from(count))
@@ -390,7 +396,7 @@ pub fn shop_buy(
     let limit = val(config, "goods_purchase_limit");
     let state = ctx.player_state?;
     let snapshot = ctx.snapshot?;
-    let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
+    let inventory = Inventory::starting(snapshot)?;
     let wrote = state.write(Some(commander.0), |doc| {
         let mut shop = doc.activity_shop_purchases.clone().unwrap_or_default();
         if goods_type == 4 && already_selected(&shop, req.act_id, req.goodsid, &req.selected) {
@@ -484,10 +490,7 @@ pub fn shop_buy(
                             ctx.clock.unix_seconds(),
                         )
                         .ok_or(())?;
-                        doc.support_shop
-                            .get_or_insert_with(Default::default)
-                            .ships
-                            .insert(ship.id, ship.encode_to_vec());
+                        doc.insert_reward_ship(ship.id, ship.encode_to_vec());
                         ships.push(ship);
                     }
                 }
@@ -500,8 +503,13 @@ pub fn shop_buy(
                     if val(row, "virtual_type") != 22 || kind != TYPE_BUILD_FREE {
                         return Err(());
                     }
-                    shop.adjust_tickets(&info, i64::try_from(drop.count).map_err(|_| ())?)
-                        .ok_or(())?;
+                    let delta = i64::try_from(drop.count).map_err(|_| ())?;
+                    if doc.activity_rows.contains_key(&info.id) {
+                        doc.change_activity_amount(info.id, delta)
+                    } else {
+                        shop.adjust_tickets(&info, delta)
+                    }
+                    .ok_or(())?;
                 }
                 DropKind::Unsupported(_) => return Err(()),
             }

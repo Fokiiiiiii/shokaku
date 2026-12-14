@@ -201,10 +201,7 @@ pub fn energy(ctx: &Ctx<'_>, commander: Commander, req: Cs63303) -> Option<Sc633
         return Some(Sc63304 { result: INVALID });
     }
     let snapshot = ctx.snapshot?;
-    let inventory = Inventory::from_login(
-        &snapshot.frame(11003)?.payload,
-        &snapshot.frame(15001)?.payload,
-    )?;
+    let inventory = Inventory::starting(snapshot)?;
     let costs = [
         (gold > 0).then_some(Cost {
             kind: DropKind::Resource,
@@ -247,7 +244,8 @@ pub fn energy(ctx: &Ctx<'_>, commander: Commander, req: Cs63303) -> Option<Sc633
             .max_level
             .unwrap_or(ship.max_level)
             .max(ship.max_level);
-        doc.meta_ship_updates.insert(ship.id, ship.encode_to_vec());
+        doc.write_meta_ship(ship.id, ship.encode_to_vec())
+            .ok_or(())?;
         Ok::<_, ()>(())
     })?;
     Some(Sc63304 {
@@ -512,8 +510,10 @@ pub fn level_up(ctx: &Ctx<'_>, commander: Commander, req: Cs63309) -> Option<Sc6
         state.reset_day(day(ctx));
         state.skill_exp.insert(req.skill_id, 0);
         state.task_counts.remove(&req.skill_id);
-        doc.meta_ship_updates.insert(ship.id, ship.encode_to_vec());
-        Ok::<_, ()>(META_SKILL_SWITCHES_PER_DAY.saturating_sub(state.switches_used))
+        let switches = META_SKILL_SWITCHES_PER_DAY.saturating_sub(state.switches_used);
+        doc.write_meta_ship(ship.id, ship.encode_to_vec())
+            .ok_or(())?;
+        Ok::<_, ()>(switches)
     })?;
     Some(Sc63310 {
         result: if result.is_ok() { 0 } else { INVALID },
@@ -562,10 +562,7 @@ pub fn unlock(ctx: &Ctx<'_>, commander: Commander, req: Cs63311) -> Option<Sc633
         return Some(Sc63312 { result: INVALID });
     }
     let snapshot = ctx.snapshot?;
-    let inventory = Inventory::from_login(
-        &snapshot.frame(11003)?.payload,
-        &snapshot.frame(15001)?.payload,
-    )?;
+    let inventory = Inventory::starting(snapshot)?;
     ship.skill_id_list
         .retain(|skill| skill.skill_id != req.skill_id);
     ship.skill_id_list.push(crate::proto::Shipskill {
@@ -591,7 +588,8 @@ pub fn unlock(ctx: &Ctx<'_>, commander: Commander, req: Cs63311) -> Option<Sc633
         if state.selected_skill == 0 {
             state.selected_skill = req.skill_id;
         }
-        doc.meta_ship_updates.insert(ship.id, ship.encode_to_vec());
+        doc.write_meta_ship(ship.id, ship.encode_to_vec())
+            .ok_or(())?;
         Ok::<_, ()>(())
     })?;
     Some(Sc63312 {
@@ -740,10 +738,7 @@ pub fn quick_tactics(ctx: &Ctx<'_>, commander: Commander, req: Cs63319) -> Optio
         });
     };
     let snapshot = ctx.snapshot?;
-    let inventory = Inventory::from_login(
-        &snapshot.frame(11003)?.payload,
-        &snapshot.frame(15001)?.payload,
-    )?;
+    let inventory = Inventory::starting(snapshot)?;
     let mut costs = Vec::new();
     let mut added_exp = 0u32;
     for book in selected_books(&req) {
@@ -812,7 +807,7 @@ pub fn quick_tactics(ctx: &Ctx<'_>, commander: Commander, req: Cs63319) -> Optio
         let state = doc.meta_tactics.entry(req.ship_id).or_default();
         state.skill_exp.insert(req.skill_id, exp);
         state.reset_day(today);
-        doc.meta_ship_updates.insert(req.ship_id, ship_bytes);
+        doc.write_meta_ship(req.ship_id, ship_bytes).ok_or(())?;
         Ok::<_, ()>(())
     })?;
     Some(Sc63320 {

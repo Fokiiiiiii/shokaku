@@ -4,12 +4,8 @@ use shokaku_core::wire::WireMessage;
 
 impl Projection<'_> {
     pub(super) fn friends(&self, mut payload: Vec<u8>) -> Option<Vec<u8>> {
-        let doc = self.doc;
         let snapshot = self.snapshot;
         let gm_enabled = self.gm_enabled;
-        if let Some(state) = &doc.friend_social {
-            payload = crate::social::friend_social::project(&payload, state)?;
-        }
         if gm_enabled {
             payload = crate::gm::friend::project(&payload, snapshot.region())?;
         }
@@ -20,24 +16,7 @@ impl Projection<'_> {
         let doc = self.doc;
         let now = self.now;
         if let Some(state) = &doc.meowfficer {
-            let message = crate::proto::Sc25001 {
-                commanders: state
-                    .commanders
-                    .iter()
-                    .map(|(id, cat)| crate::meowfficer::overview::commander_info(*id, cat))
-                    .collect(),
-                r#box: state
-                    .boxes
-                    .iter()
-                    .map(crate::meowfficer::overview::box_info)
-                    .collect(),
-                usage_count: state.usage_count,
-                presets: state
-                    .presets
-                    .iter()
-                    .map(crate::meowfficer::overview::preset_info)
-                    .collect(),
-            };
+            let message = crate::meowfficer::overview::login_packet(state);
             payload = prost::Message::encode_to_vec(&message);
         }
         if let Some(economy) = &doc.meowfficer_economy {
@@ -106,23 +85,6 @@ impl Projection<'_> {
             now,
             snapshot.region,
         )?;
-        Some(payload)
-    }
-
-    pub(super) fn mail_count(&self, mut payload: Vec<u8>) -> Option<Vec<u8>> {
-        let doc = self.doc;
-        if let Some(mailbox) = &doc.mailbox {
-            payload = mailbox.counts().encode_to_vec();
-        }
-        Some(payload)
-    }
-
-    pub(super) fn compensation(&self, mut payload: Vec<u8>) -> Option<Vec<u8>> {
-        let doc = self.doc;
-        let now = self.now;
-        if let Some(state) = &doc.compensation {
-            payload = crate::mail::compensation::login_notification(state, now)?.encode_to_vec();
-        }
         Some(payload)
     }
 }

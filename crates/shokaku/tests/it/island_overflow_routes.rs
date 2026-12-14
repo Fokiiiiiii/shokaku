@@ -30,9 +30,9 @@ fn island_overflow_transfer_persists_across_reconnect() {
     island.island.private_data.as_mut().unwrap().item_list_cache =
         vec![PbIslandItem { id: 42, num: 5 }];
     let mut document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     document["island"]["snapshot"] = serde_json::to_value(island.encode_to_vec()).unwrap();
-    std::fs::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
     let data = common::gamedata_dir();
     std::fs::write(
         data.join("island_storage_level.json"),

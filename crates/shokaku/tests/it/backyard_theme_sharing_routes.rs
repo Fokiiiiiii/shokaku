@@ -16,7 +16,7 @@ fn theme_sharing_routes_publish_and_collect_persisted_themes() {
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));
     let mut doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     let own = Dormtheme {
         id: "1900011".into(),
         name: "Own".into(),
@@ -33,7 +33,7 @@ fn theme_sharing_routes_publish_and_collect_persisted_themes() {
         ..Default::default()
     };
     doc["theme_lists"] = serde_json::json!({"custom": {"1900011": own.encode_to_vec(), "other": other.encode_to_vec()}, "collected": {}});
-    std::fs::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
     let (server, unauth, mut auth) = common::launch(&path, &state_path, None);
     common::login(&mut auth);
 
@@ -63,7 +63,7 @@ fn theme_sharing_routes_publish_and_collect_persisted_themes() {
     assert_eq!(frame.packet_id, 19120);
     assert_eq!(Sc19120::decode(frame.payload.as_slice()).unwrap().result, 0);
     let doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     let bytes: Vec<u8> =
         serde_json::from_value(doc["theme_lists"]["custom"]["1900011"].clone()).unwrap();
     assert!(Dormtheme::decode(bytes.as_slice()).unwrap().upload_time > 0);

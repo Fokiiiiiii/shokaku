@@ -1,13 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use prost::Message;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
     inventory::ledger::{self as inventory, Cost, DropKind, Inventory},
     network::router::{Commander, Ctx},
-    proto::{self, Cs12006, Cs12008, Sc12007, Sc12009},
+    proto::{Cs12006, Cs12008, Sc12007, Sc12009},
 };
 
 const QUICK_FINISH_ITEM_ID: u32 = 15003;
@@ -42,12 +41,11 @@ impl ShipEquipmentState {
 
 fn base_equipment(ctx: &Ctx<'_>) -> Option<Inventory> {
     let snapshot = ctx.snapshot?;
-    let resources =
-        inventory::Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
+    let resources = inventory::Inventory::starting(snapshot)?;
     Some(resources)
 }
 
-fn equipment_slots(bytes: &[u8]) -> Option<BTreeMap<u32, EquippedItem>> {
+pub(crate) fn equipment_slots(bytes: &[u8]) -> Option<BTreeMap<u32, EquippedItem>> {
     let ship = crate::wire::WireMessage::parse(bytes)?;
     ship.repeated(5)
         .filter_map(|field| field.as_bytes())
@@ -193,9 +191,10 @@ pub fn route_equip(ctx: &Ctx<'_>, commander: Commander, request: Cs12006) -> Opt
         {
             return Err(());
         }
-        let payload = crate::login::projection::equipment(snapshot.payload(14001).ok_or(())?, doc)
-            .ok_or(())?;
-        let mut counts = crate::equipment::upgrade::base_counts(&payload).ok_or(())?;
+        let mut counts = doc
+            .bag_counts(snapshot.payload(14001).ok_or(())?)
+            .ok_or(())?
+            .into_owned();
         let new_count = counts.get(&request.equip_id).copied().unwrap_or_default();
         if request.equip_id != 0 && new_count == 0 {
             return Err(());
@@ -203,7 +202,7 @@ pub fn route_equip(ctx: &Ctx<'_>, commander: Commander, request: Cs12006) -> Opt
         if request.equip_id == 0 && slot.id != 0 {
             let capacity = ctx
                 .snapshot
-                .and_then(|snapshot| snapshot.equipment_capacity())
+                .and_then(|snapshot| doc.bag_capacity(snapshot))
                 .map(u64::from)
                 .filter(|capacity| *capacity > 0)
                 .unwrap_or(u64::MAX);
@@ -226,28 +225,13 @@ pub fn route_equip(ctx: &Ctx<'_>, commander: Commander, request: Cs12006) -> Opt
                 skin_id: slot.skin_id,
             },
         );
-        let equipment = doc
-            .ship_equipment_build
-            .get_or_insert_with(ShipEquipmentState::default);
-        equipment
-            .ships
-            .entry(request.ship_id)
-            .or_default()
-            .insert(request.pos, slots[&request.pos]);
-        if let Some(upgrades) = doc.ship_equipment_upgrades.get_mut(&request.ship_id) {
-            upgrades.remove(&request.pos);
-            if upgrades.is_empty() {
-                doc.ship_equipment_upgrades.remove(&request.ship_id);
-            }
-        }
-        let bag = doc
-            .equipment
-            .get_or_insert_with(crate::equipment::upgrade::EquipmentState::default);
+        doc.set_ship_slot(request.ship_id, request.pos, slots[&request.pos])
+            .ok_or(())?;
         for id in [request.equip_id, slot.id]
             .into_iter()
             .filter(|id| *id != 0)
         {
-            bag.counts.insert(id, counts[&id]);
+            doc.equipment_mut().counts.insert(id, counts[&id]);
             doc.equipment_inventory_deltas.remove(&id);
         }
         Ok::<_, ()>(())
@@ -305,29 +289,9 @@ pub fn route_quick_finish(
         return Some(response);
     };
     let now = ctx.clock.unix_seconds();
-    let Some(snapshot_builds) = ctx
-        .snapshot
-        .and_then(|snapshot| snapshot.frame(12024))
-        .and_then(|frame| proto::Sc12024::decode(frame.payload.as_slice()).ok())
-        .map(|message| message.worklist_list)
-    else {
-        return Some(response);
-    };
+    let snapshot = ctx.snapshot?;
     let result = state.write(Some(commander.0), |doc| {
-        let mut queue =
-            doc.ship_build_queue
-                .clone()
-                .unwrap_or_else(|| crate::ship::build_retire::BuildQueue {
-                    entries: snapshot_builds
-                        .iter()
-                        .map(|build| crate::ship::build_retire::BuildEntry {
-                            pool_id: build.build_id,
-                            template_id: 1,
-                            duration: build.time,
-                            finish_time: build.finish_time,
-                        })
-                        .collect(),
-                });
+        let mut queue = crate::ship::build_retire::BuildQueue::current(doc, snapshot).ok_or(())?;
         let mut positions = BTreeSet::new();
         let mut finish = Vec::new();
         for pos in request.pos_list {
@@ -366,6 +330,9 @@ pub fn route_quick_finish(
             queue.entries[index].finish_time = start.saturating_add(duration);
         }
         doc.ship_build_queue = Some(queue);
+        if let Some(counters) = &mut doc.build_counters {
+            counters.slots = 2;
+        }
         doc.inventory = Some(ledger);
         Ok::<_, ()>(finish)
     })?;

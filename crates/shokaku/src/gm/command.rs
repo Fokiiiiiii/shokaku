@@ -414,9 +414,19 @@ pub(crate) fn execute(ctx: &Ctx<'_>, commander: Commander, text: &str) -> Reply<
     if (verb != "add" && !send_mail) || args.is_empty() {
         return response(1, invalid(ctx));
     }
+    let (args, perfect) = match (target, args.rsplit_once(' ')) {
+        (Target::Ship, Some((rest, word)))
+            if word.eq_ignore_ascii_case("max") && !rest.trim().is_empty() =>
+        {
+            (rest.trim(), true)
+        }
+        _ => (args, false),
+    };
     if args.eq_ignore_ascii_case("all") {
         match target {
-            Target::Ship => return change(ctx, commander, |doc| grant_ships(ctx, doc, None)),
+            Target::Ship => {
+                return change(ctx, commander, |doc| grant_ships(ctx, doc, None, perfect));
+            }
             Target::Skin => return change(ctx, commander, |doc| grant_skins(ctx, doc, None)),
             _ => {}
         }
@@ -453,7 +463,7 @@ pub(crate) fn execute(ctx: &Ctx<'_>, commander: Commander, text: &str) -> Reply<
         }
     };
     change(ctx, commander, |doc| match target {
-        Target::Ship => grant_ships(ctx, doc, Some(id)),
+        Target::Ship => grant_ships(ctx, doc, Some(id), perfect),
         Target::Skin => grant_skins(ctx, doc, Some(id)),
         Target::Item if send_mail => {
             let item = data.item(id).ok_or_else(|| invalid(ctx))?;
@@ -535,9 +545,7 @@ pub(crate) fn update_inventory(
     set: bool,
 ) -> Result<Reply<Sc11101>, &'static str> {
     let snapshot = ctx.snapshot.ok_or_else(|| unavailable(ctx))?;
-    let player = snapshot.payload(11003).ok_or_else(|| unavailable(ctx))?;
-    let bag = snapshot.payload(15001).ok_or_else(|| unavailable(ctx))?;
-    let base = Inventory::from_login(player, bag).ok_or_else(|| unavailable(ctx))?;
+    let base = Inventory::starting(snapshot).ok_or_else(|| unavailable(ctx))?;
     let ledger = doc.inventory.clone().unwrap_or_default();
     let ledger = if set {
         base.set_count(&ledger, kind.clone(), id, count)
@@ -567,6 +575,7 @@ pub(crate) fn update_inventory(
         response(0, format!("{}: {id} ×{count} (→ {total})", granted(ctx)))
     };
     let reply = if kind == DropKind::Resource {
+        let player = snapshot.payload(11003).ok_or_else(|| unavailable(ctx))?;
         let payload =
             inventory::project_resources(player, &effective).ok_or_else(|| unavailable(ctx))?;
         let player = Sc11003::decode(payload.as_slice()).map_err(|_| unavailable(ctx))?;
@@ -579,7 +588,11 @@ pub(crate) fn update_inventory(
         }
         reply.with_push(11004, &Sc11004 { resource_list })
     } else {
-        let payload = inventory::project_items(bag, &effective).ok_or_else(|| unavailable(ctx))?;
+        let payload = inventory::project_items(
+            snapshot.payload(15001).ok_or_else(|| unavailable(ctx))?,
+            &effective,
+        )
+        .ok_or_else(|| unavailable(ctx))?;
         with_payload(reply, 15001, payload)
     };
     doc.inventory = Some(ledger);
@@ -590,6 +603,7 @@ pub(crate) fn grant_ships(
     ctx: &Ctx<'_>,
     doc: &mut PlayerDocument,
     id: Option<u32>,
+    perfect: bool,
 ) -> Result<Reply<Sc11101>, &'static str> {
     let data = game_data(ctx)?;
     let snapshot = ctx.snapshot.ok_or_else(|| unavailable(ctx))?;
@@ -656,30 +670,42 @@ pub(crate) fn grant_ships(
             mode: SkinMode::None,
             ..SkinSelection::default()
         },
-        level: Maximum::Value(1),
-        intimacy: Maximum::Value(5000),
-        oath: false,
-        retrofit: Retrofit::None,
-        strength: Retrofit::None,
         id_offset,
         create_time: ctx.clock.unix_seconds(),
-        ..GrantConfig::default()
+        ..if perfect {
+            GrantConfig::default()
+        } else {
+            GrantConfig {
+                level: Maximum::Value(1),
+                intimacy: Maximum::Value(5000),
+                oath: false,
+                retrofit: Retrofit::None,
+                strength: Retrofit::None,
+                ..GrantConfig::default()
+            }
+        }
     };
-    let plan = ship_grant::build_base(data, &config, exact).map_err(|_| unavailable(ctx))?;
-    let gm = doc.gm.get_or_insert_with(GmProgress::default);
-    if gm.ships.len() + plan.ships.len() > SHIP_LIMIT {
+    let plan = if perfect {
+        ship_grant::build_one_or_all(data, &config, exact)
+    } else {
+        ship_grant::build_base(data, &config, exact)
+    }
+    .map_err(|_| unavailable(ctx))?;
+    if doc.gm_ships().count() + plan.ships.len() > SHIP_LIMIT {
         return Err(unavailable(ctx));
     }
     let mut ships = plan.ships;
     for ship in &mut ships {
-        ship.max_level = data
-            .ship_template(ship.template_id)
-            .and_then(|row| row.max_level)
-            .unwrap_or(70);
-        for skill in &mut ship.skill_id_list {
-            skill.skill_lv = 1;
+        if !perfect {
+            ship.max_level = data
+                .ship_template(ship.template_id)
+                .and_then(|row| row.max_level)
+                .unwrap_or(70);
+            for skill in &mut ship.skill_id_list {
+                skill.skill_lv = 1;
+            }
         }
-        gm.ships.insert(ship.id, ship.encode_to_vec());
+        doc.insert_gm_ship(ship.id, ship.encode_to_vec());
     }
     let label = if let [ship] = ships.as_slice() {
         let stats = data
@@ -855,12 +881,8 @@ pub(crate) fn project_skins(payload: &[u8], ids: &BTreeSet<u32>) -> Option<Vec<u
 }
 
 pub(crate) fn ship_frames(doc: &PlayerDocument, roster: &Roster<'_>) -> Option<Vec<Frame>> {
-    let Some(gm) = &doc.gm else {
-        return Some(Vec::new());
-    };
-    let ships = gm
-        .ships
-        .iter()
+    let ships = doc
+        .gm_ships()
         .filter(|(id, _)| roster.owned_ids().contains(id))
         .map(|(_, bytes)| Shipinfo::decode(bytes.as_slice()).ok())
         .collect::<Option<Vec<_>>>()?;

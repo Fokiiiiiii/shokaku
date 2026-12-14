@@ -16,12 +16,175 @@ use std::collections::BTreeMap;
 #[serde(deny_unknown_fields)]
 pub struct MonthShopState {
     pub counts: BTreeMap<u32, BTreeMap<u32, u32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    calendar: Option<Calendar>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Calendar {
+    month: u32,
+    monthly: [Vec<(u32, u32)>; 2],
+    normal_order: Vec<u32>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    extra: BTreeMap<usize, u32>,
 }
 
 impl MonthShopState {
-    pub fn valid(&self) -> bool {
-        self.counts.len() <= 256 && self.counts.values().all(|rows| rows.len() <= 4096)
+    pub(crate) fn import(&mut self, payload: &[u8]) -> Option<()> {
+        let packet = proto::Sc16200::decode(payload).ok()?;
+        let pairs = |v: Vec<proto::Shopinfo>| {
+            v.into_iter()
+                .map(|r| (r.shop_id, r.pay_count))
+                .collect::<Vec<_>>()
+        };
+        let normal = pairs(packet.normal_shop_list);
+        let mut seen = std::collections::BTreeSet::new();
+        let calendar = Calendar {
+            month: packet.month,
+            monthly: [pairs(packet.core_shop_list), pairs(packet.blue_shop_list)],
+            normal_order: normal.iter().map(|(id, _)| *id).collect(),
+            extra: normal
+                .iter()
+                .enumerate()
+                .filter_map(|(i, (id, n))| (!seen.insert(*id)).then_some((i, *n)))
+                .collect(),
+        };
+        let mut counts = self.counts.clone();
+        for (key, group) in &mut counts {
+            let kind = key % 10;
+            if *key >= 10 && matches!(kind, 1 | 2) && (key / 10 - 1) % 12 + 1 == calendar.month {
+                let mut distinct = std::collections::BTreeSet::new();
+                for &(id, count) in &calendar.monthly[(kind - 1) as usize] {
+                    if !distinct.insert(id) {
+                        continue;
+                    }
+                    let n = group.entry(id).or_default();
+                    *n = n.checked_add(count)?;
+                }
+            }
+        }
+        let group = counts.entry(3).or_default();
+        let mut distinct = std::collections::BTreeSet::new();
+        for (id, count) in normal {
+            if !distinct.insert(id) {
+                continue;
+            }
+            let n = group.entry(id).or_default();
+            *n = n.checked_add(count)?;
+        }
+        self.counts = counts;
+        self.calendar = Some(calendar);
+        Some(())
     }
+
+    pub(crate) fn current(&self) -> bool {
+        self.calendar.is_some()
+    }
+
+    pub(crate) fn login_month(&self, month: u32, captured: Option<u32>) -> u32 {
+        captured
+            .filter(|captured| {
+                self.calendar.as_ref().is_some_and(|calendar| {
+                    calendar.month == captured % 12 + 1
+                        && calendar.monthly.iter().any(|list| !list.is_empty())
+                }) && [1, 2]
+                    .iter()
+                    .all(|kind| !self.counts.contains_key(&((month + 1) * 10 + kind)))
+            })
+            .unwrap_or(month)
+    }
+
+    fn seed_month(&mut self, month: u32, kind: u32, key: u32) {
+        if let Some(calendar) = &self.calendar
+            && calendar.month == month % 12 + 1
+            && matches!(kind, 1 | 2)
+        {
+            self.counts.entry(key).or_insert_with(|| {
+                calendar.monthly[(kind - 1) as usize]
+                    .iter()
+                    .rev()
+                    .copied()
+                    .collect()
+            });
+        }
+    }
+
+    pub(crate) fn packet(&self, month: u32) -> Option<proto::Sc16200> {
+        let calendar = self.calendar.as_ref()?;
+        let monthly = |kind: u32| {
+            let initial = if calendar.month == month % 12 + 1 {
+                &calendar.monthly[(kind - 1) as usize][..]
+            } else {
+                &[]
+            };
+            let key = (month + 1) * 10 + kind;
+            let Some(rows) = self.counts.get(&key) else {
+                return initial
+                    .iter()
+                    .map(|&(shop_id, pay_count)| proto::Shopinfo { shop_id, pay_count })
+                    .collect();
+            };
+            shop_list(initial.iter().copied(), rows)
+        };
+        Some(proto::Sc16200 {
+            month: month % 12 + 1,
+            core_shop_list: monthly(1),
+            blue_shop_list: monthly(2),
+            normal_shop_list: shop_list(
+                calendar
+                    .normal_order
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &id)| (id, calendar.extra.get(&i).copied().unwrap_or(0))),
+                self.counts.get(&3)?,
+            ),
+        })
+    }
+    pub fn valid(&self) -> bool {
+        self.counts.len() <= 256 + usize::from(self.calendar.is_some())
+            && self.counts.iter().all(|(&key, rows)| {
+                let initial = self.calendar.as_ref().map_or(0, |calendar| {
+                    if key == 3 {
+                        calendar.normal_order.len()
+                    } else if key >= 10
+                        && matches!(key % 10, 1 | 2)
+                        && (key / 10 - 1) % 12 + 1 == calendar.month
+                    {
+                        calendar.monthly[(key % 10 - 1) as usize].len()
+                    } else {
+                        0
+                    }
+                });
+                rows.len().saturating_sub(initial) <= 4096
+            })
+    }
+}
+
+fn shop_list(
+    order: impl Iterator<Item = (u32, u32)>,
+    rows: &BTreeMap<u32, u32>,
+) -> Vec<proto::Shopinfo> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut result = Vec::new();
+    for (id, duplicate) in order {
+        let n = if seen.insert(id) {
+            rows.get(&id).copied()
+        } else {
+            Some(duplicate)
+        };
+        if let Some(pay_count) = n {
+            result.push(proto::Shopinfo {
+                shop_id: id,
+                pay_count,
+            });
+        }
+    }
+    result.extend(
+        rows.iter()
+            .filter(|(id, _)| !seen.contains(id))
+            .map(|(&shop_id, &pay_count)| proto::Shopinfo { shop_id, pay_count }),
+    );
+    result
 }
 
 pub struct ActivityPurchase;
@@ -70,8 +233,7 @@ pub fn activity_purchase(
     };
     let now = ctx.clock.unix_seconds();
     let snapshot = ctx.snapshot?;
-    let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
-    let original = <proto::Sc16200 as prost::Message>::decode(snapshot.payload(16200)?).ok()?;
+    let inventory = Inventory::starting(snapshot)?;
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let month = crate::minigame::game_room_settlement::month(now, &doc.region);
         let (table, id, field) = match req.r#type {
@@ -107,27 +269,18 @@ pub fn activity_purchase(
             (month + 1) * 10 + req.r#type
         };
         let mut state = doc.month_shop.clone().unwrap_or_default();
+        if !state.current() {
+            state.import(snapshot.payload(16200).ok_or(())?).ok_or(())?;
+        }
+        state.seed_month(month, req.r#type, key);
         let bought = state
             .counts
             .entry(key)
             .or_default()
             .entry(req.id)
             .or_default();
-        let baseline_rows: &[proto::Shopinfo] = match req.r#type {
-            1 if original.month == month % 12 + 1 => &original.core_shop_list,
-            2 if original.month == month % 12 + 1 => &original.blue_shop_list,
-            3 => &original.normal_shop_list,
-            _ => &[],
-        };
-        let baseline = baseline_rows
-            .iter()
-            .find(|row| row.shop_id == req.id)
-            .map_or(0, |row| row.pay_count);
         let limit = number(goods, "num_limit");
-        if req.r#type != 4
-            && limit != 0
-            && baseline.saturating_add(*bought).saturating_add(req.count) > limit
-        {
+        if req.r#type != 4 && limit != 0 && bought.saturating_add(req.count) > limit {
             return Err(());
         }
         let cost_kind = DropKind::from_lua(number(goods, "resource_category"));
@@ -176,15 +329,9 @@ pub fn activity_purchase(
             number: reward_count,
         };
         let existing_ship_ids = doc
-            .support_shop
-            .as_ref()
-            .map(|shop| {
-                shop.ships
-                    .keys()
-                    .copied()
-                    .collect::<std::collections::BTreeSet<_>>()
-            })
-            .unwrap_or_default();
+            .reward_ships()
+            .map(|(id, _)| *id)
+            .collect::<std::collections::BTreeSet<_>>();
         let ledger = super::normal::grant_rewards(
             ctx,
             doc,
@@ -202,10 +349,8 @@ pub fn activity_purchase(
         doc.inventory = Some(ledger);
         doc.month_shop = Some(state);
         let ships = doc
-            .support_shop
-            .as_ref()
-            .into_iter()
-            .flat_map(|shop| shop.ships.values())
+            .reward_ships()
+            .map(|(_, body)| body)
             .map(|bytes| proto::Shipinfo::decode(bytes.as_slice()).map_err(|_| ()))
             .collect::<Result<Vec<_>, _>>()?;
         let ships: Vec<proto::Shipinfo> = ships
@@ -233,8 +378,11 @@ pub fn project_month_shop(
     region: &str,
 ) -> Option<Vec<u8>> {
     use prost::Message;
-    let mut message = proto::Sc16200::decode(payload).ok()?;
     let month = crate::minigame::game_room_settlement::month(now, region);
+    if let Some(state) = state.filter(|state| state.current()) {
+        return Some(state.packet(month)?.encode_to_vec());
+    }
+    let mut message = proto::Sc16200::decode(payload).ok()?;
     if message.month != month % 12 + 1 {
         message.core_shop_list.clear();
         message.blue_shop_list.clear();
@@ -275,6 +423,44 @@ mod tests {
         assert_eq!(shop.month, 2);
         assert!(shop.core_shop_list.is_empty());
         assert!(shop.blue_shop_list.is_empty());
+    }
+
+    #[test]
+    fn imported_month_retains_purchases_until_current_month_has_its_own() {
+        let captured = crate::minigame::game_room_settlement::month(0, "JP");
+        let next = captured + 1;
+        let mut state = MonthShopState {
+            counts: BTreeMap::from([((captured + 1) * 10 + 1, BTreeMap::from([(501, 2)]))]),
+            ..Default::default()
+        };
+        let baseline = proto::Sc16200 {
+            month: captured % 12 + 1,
+            core_shop_list: vec![proto::Shopinfo {
+                shop_id: 501,
+                pay_count: 1,
+            }],
+            ..Default::default()
+        };
+        state.import(&baseline.encode_to_vec()).unwrap();
+        let projected = state
+            .packet(state.login_month(next, Some(captured)))
+            .unwrap();
+        assert_eq!(projected.month, baseline.month);
+        assert_eq!(projected.core_shop_list[0].pay_count, 3);
+        state
+            .counts
+            .insert((next + 1) * 10 + 1, BTreeMap::from([(502, 1)]));
+        let projected = state
+            .packet(state.login_month(next, Some(captured)))
+            .unwrap();
+        assert_eq!(projected.month, next % 12 + 1);
+        assert_eq!(
+            projected.core_shop_list,
+            [proto::Shopinfo {
+                shop_id: 502,
+                pay_count: 1
+            }]
+        );
     }
 
     static CLOCK: crate::network::router::FixedClock = crate::network::router::FixedClock(0);
@@ -378,11 +564,7 @@ mod tests {
             snapshot.owned_ship_ids(),
         )
         .unwrap();
-        let base = Inventory::from_login(
-            snapshot.payload(11003).unwrap(),
-            snapshot.payload(15001).unwrap(),
-        )
-        .unwrap();
+        let base = Inventory::starting(&snapshot).unwrap();
         assert!(
             state
                 .write(Some(190001), |doc| {
@@ -426,11 +608,7 @@ mod tests {
             1
         );
         let saved = state.read(Some(190001), |doc| doc.clone()).unwrap();
-        let base = Inventory::from_login(
-            snapshot.payload(11003).unwrap(),
-            snapshot.payload(15001).unwrap(),
-        )
-        .unwrap();
+        let base = Inventory::starting(&snapshot).unwrap();
         let effective = base.effective(saved.inventory.as_ref().unwrap());
         assert_eq!(
             effective.balance(DropKind::Resource, resource),

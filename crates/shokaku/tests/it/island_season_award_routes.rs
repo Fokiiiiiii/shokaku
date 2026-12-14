@@ -32,9 +32,9 @@ fn island_season_award_survives_restart() {
     drop(server);
     island.island.private_data.as_mut().unwrap().season.pt = 200;
     let mut doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     doc["island"]["snapshot"] = serde_json::to_value(island.encode_to_vec()).unwrap();
-    std::fs::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
     let data = common::gamedata_dir();
     std::fs::write(data.join("island_season.json"), r#"{"5":{"time":"always","shop_id":[],"target":[100,200],"ptaward_display":[[41,1,2],[45,2,3]]}}"#).unwrap();
     for attempt in 0..2 {

@@ -102,7 +102,7 @@ pub(crate) fn clear(
         chapter.kill_boss_count = chapter.kill_boss_count.max(number(row, "num_1"));
         chapter.kill_enemy_count = chapter.kill_enemy_count.max(number(row, "num_2"));
         chapter.take_box_count = chapter.take_box_count.max(number(row, "num_3"));
-        doc.chapter_progress.insert(id, chapter.encode_to_vec());
+        crate::chapter::rows::save(doc, id, chapter.encode_to_vec());
         message.chapter_list.push(chapter);
     }
     let label = gm::localized(ctx, ["クリア", "Cleared", "已通关", "已通關", "클리어"]);

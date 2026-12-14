@@ -153,21 +153,15 @@ fn transfer(
             changes.insert((DropKind::Resource, id), amount);
         }
     }
-    let mut deltas = BTreeMap::<(DropKind, u32), i64>::new();
-    for delta in &ledger.deltas {
-        let total = deltas.entry((delta.kind.clone(), delta.id)).or_default();
-        *total = total.checked_add(delta.amount)?;
-    }
-    for ((kind, id), amount) in changes {
-        let total = deltas.entry((kind, id)).or_default();
-        *total = total.checked_add(amount)?;
-    }
-    let next = Ledger {
-        deltas: deltas
+    let next = crate::inventory::ledger::merge_changes(
+        inventory,
+        ledger,
+        changes
             .into_iter()
-            .filter_map(|((kind, id), amount)| (amount != 0).then_some(Delta { kind, id, amount }))
+            .map(|((kind, id), amount)| Delta { kind, id, amount })
             .collect(),
-    };
+    )
+    .ok()?;
     let next_inventory = inventory.effective(&next);
     for id in [
         RESOURCE_GOLD,
@@ -185,7 +179,7 @@ fn transfer(
 }
 
 fn inventory(ctx: &Ctx<'_>) -> Option<Inventory> {
-    Inventory::from_login(ctx.snapshot?.payload(11003)?, ctx.snapshot?.payload(15001)?)
+    Inventory::starting(ctx.snapshot?)
 }
 
 fn apply_transfer(
@@ -267,7 +261,8 @@ mod tests {
                 num: 200,
             },
         ]);
-        Inventory::from_login(&player.encode_to_vec(), &Sc15001::default().encode_to_vec()).unwrap()
+        Inventory::import_packets(&player.encode_to_vec(), &Sc15001::default().encode_to_vec())
+            .unwrap()
     }
 
     #[test]

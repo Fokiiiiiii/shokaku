@@ -34,7 +34,7 @@ fn dorm3d_ins_jp_post_reply_accepts_configured_choice_and_persists() {
         }],
         ..Default::default()
     };
-    fs::write(
+    crate::support::state::write(
         &state,
         serde_json::json!({
             "region":"JP", "account_id":190001, "commander_id":profile.commander_id,
@@ -118,7 +118,7 @@ fn dorm3d_ins_jp_chat_reply_accepts_new_jersey_choice_and_persists() {
         }],
         ..Default::default()
     };
-    fs::write(
+    crate::support::state::write(
         &state,
         serde_json::json!({
             "region":"JP", "account_id":190001, "commander_id":profile.commander_id,
@@ -193,7 +193,7 @@ fn dorm3d_ins_marks_are_atomic_and_persist() {
         }],
         ..Default::default()
     };
-    fs::write(&state_path, serde_json::json!({
+    crate::support::state::write(&state_path, serde_json::json!({
         "region":"JP", "account_id":190001, "commander_id":profile.commander_id,
         "exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]},
         "guild_membership":"not_joined", "dorm3d":{"ins":{"20220":ins.encode_to_vec()}}

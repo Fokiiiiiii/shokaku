@@ -82,20 +82,16 @@ pub fn purchase(
     };
     let snapshot = ctx.snapshot?;
     let player = proto::Sc11003::decode(snapshot.payload(11003)?).ok()?;
-    let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
+    let inventory = Inventory::starting(snapshot)?;
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
-        let old = doc.support_shop.as_ref().map(|shop| {
-            shop.ships
-                .keys()
-                .copied()
-                .collect::<std::collections::BTreeSet<_>>()
-        });
+        let old = doc
+            .reward_ships()
+            .map(|(id, _)| *id)
+            .collect::<std::collections::BTreeSet<_>>();
         let drops = transact(ctx, doc, &player, &inventory, goods, &req)?;
         let ships = doc
-            .support_shop
-            .iter()
-            .flat_map(|shop| &shop.ships)
-            .filter(|(id, _)| old.as_ref().is_none_or(|old| !old.contains(id)))
+            .reward_ships()
+            .filter(|(id, _)| !old.contains(id))
             .map(|(_, bytes)| proto::Shipinfo::decode(bytes.as_slice()).map_err(|_| INVALID))
             .collect::<Result<Vec<_>, _>>()?;
         Ok((drops, ships))
@@ -585,13 +581,12 @@ pub(super) fn grant_rewards(
                     .max()
                     .unwrap_or(0)
                     .max(data.ship_template(id).ok_or(UNSUPPORTED)?.group_type);
-                let support = doc.support_shop.get_or_insert_with(Default::default);
                 for _ in 0..count.min(100) {
                     next = next.checked_add(1).ok_or(INVALID)?;
                     let ship =
                         super::protocols::build_ship(data, id, next, ctx.clock.unix_seconds())
                             .ok_or(UNSUPPORTED)?;
-                    support.ships.insert(ship.id, ship.encode_to_vec());
+                    doc.insert_reward_ship(ship.id, ship.encode_to_vec());
                 }
                 if count > 100 {
                     return Err(LIMIT);
@@ -631,13 +626,9 @@ pub(super) fn grant_rewards(
                     return Err(LIMIT);
                 }
             }
-            9 => {
-                let delta = doc.equipment_skin_deltas.entry(id).or_default();
-                *delta = delta.checked_add(i64::from(count)).ok_or(INVALID)?;
-            }
-            25 => {
-                let delta = doc.equipment_skin_deltas.entry(id).or_default();
-                *delta = delta.checked_add(i64::from(count)).ok_or(INVALID)?;
+            9 | 25 => {
+                crate::ship::dockyard::adjust_equip_skin(doc, id, i64::from(count))
+                    .ok_or(INVALID)?;
             }
             8 => {
                 let activity = data
@@ -659,8 +650,7 @@ pub(super) fn grant_rewards(
                 if amount(&activity["virtual_type"]) != 101 {
                     return Err(UNSUPPORTED);
                 }
-                let points = doc.shop_activity_points.entry(activity_id).or_default();
-                *points = points.checked_add(count).ok_or(INVALID)?;
+                doc.credit_activity(activity_id, count).ok_or(INVALID)?;
             }
             12 => {
                 let world = doc
@@ -691,6 +681,11 @@ pub(super) fn grant_rewards(
 }
 
 pub(super) fn owned_equipment_skin(ctx: &Ctx<'_>, doc: &PlayerDocument, id: u32) -> u64 {
+    if doc.equipment_skin_order.is_some() {
+        return crate::inventory::equipment_skins::count(doc, id)
+            .unwrap_or(0)
+            .into();
+    }
     let base = ctx
         .snapshot
         .and_then(|snapshot| snapshot.payload(14101))
@@ -727,11 +722,19 @@ pub(super) fn quota_owned_count(
             if equip_ids.is_empty() {
                 return None;
             }
-            let baseline = ctx
-                .snapshot?
-                .payload(14001)
-                .and_then(|payload| proto::Sc14001::decode(payload).ok())?;
-            let mut count = 0u64;
+            let mut count = doc.quota_equipment_on_ships(&equip_ids)?;
+            if doc.equipment_layout.is_some() {
+                let bag = &doc.equipment.as_ref()?.counts;
+                return Some(
+                    count
+                        + equip_ids
+                            .iter()
+                            .filter_map(|id| bag.get(id))
+                            .map(|&n| u64::from(n))
+                            .sum::<u64>(),
+                );
+            }
+            let baseline = proto::Sc14001::decode(ctx.snapshot?.payload(14001)?).ok()?;
             for equip_id in equip_ids {
                 let override_count = doc
                     .equipment
@@ -755,13 +758,6 @@ pub(super) fn quota_owned_count(
                     equipment_skin_count(i64::from(base), delta)
                 };
                 count = count.saturating_add(owned);
-                count = count.saturating_add(
-                    doc.ship_equipment
-                        .values()
-                        .flat_map(|slots| slots.values())
-                        .filter(|&&equipped| equipped == equip_id)
-                        .count() as u64,
-                );
             }
             Some(count)
         }
@@ -1033,7 +1029,8 @@ mod tests {
             clock: &FixedClock(1_795_854_300),
         };
         let resources = snapshot.payload(11003).unwrap();
-        let inventory = Inventory::from_login(resources, snapshot.payload(15001).unwrap()).unwrap();
+        let inventory =
+            Inventory::import_packets(resources, snapshot.payload(15001).unwrap()).unwrap();
         let player = proto::Sc11003::decode(resources).unwrap();
         let mut doc = baseline.clone();
         let before = inventory.effective(&doc.inventory.clone().unwrap_or_default());
@@ -1140,11 +1137,7 @@ mod regular_shop_purchase_tests {
         std::fs::write(&path, r#"{"region":"JP","account_id":190001,"commander_id":190001,"exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]},"guild_membership":"not_joined"}"#).unwrap();
         let state = open();
         let commander = Commander(190001);
-        let inventory = Inventory::from_login(
-            snapshot.payload(11003).unwrap(),
-            snapshot.payload(15001).unwrap(),
-        )
-        .unwrap();
+        let inventory = Inventory::starting(&snapshot).unwrap();
         let before = proto::Sc19001::decode(snapshot.payload(19001).unwrap()).unwrap();
         let starting_ledger = inventory
             .grant(

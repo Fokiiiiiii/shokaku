@@ -137,7 +137,6 @@ pub(super) fn accept(
             .or_else(|| profile.character.first().map(|character| character.key))
             .ok_or(22u32)?;
         let ship = Roster::new(snapshot, ctx.grant, doc)
-            .with_ship_index()
             .ship(ship_id)
             .ok_or(22u32)?;
         let group = data

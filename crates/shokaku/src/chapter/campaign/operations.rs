@@ -95,6 +95,12 @@ impl Packet for ChapterOp {
     const RESPONSE: u16 = 13104;
     type Request = OpRequest;
     type Response = OpResponse;
+    fn failure_response() -> Option<Self::Response> {
+        Some(OpResponse {
+            result: 1,
+            ..Default::default()
+        })
+    }
 }
 
 pub fn operation(ctx: &Ctx<'_>, commander: Commander, request: OpRequest) -> Option<OpResponse> {

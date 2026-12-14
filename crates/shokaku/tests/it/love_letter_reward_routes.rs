@@ -16,9 +16,9 @@ fn love_letter_reward_route_grants_once_and_restores_state() {
     let (server, state_path, _, _) = common::start(&path, &snapshot);
     drop(server);
     let mut doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     doc["love_letter"] = serde_json::json!({"medals":{"42":{"exp":1000,"level":5}},"letters":{},"converted_letters":{},"converted":[],"rewarded":[]});
-    std::fs::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
     let data = common::gamedata_dir();
     std::fs::write(data.join("lover_reward.json"), r#"{"101":{"total_level":5,"show_reward":{"1":{"1":2,"2":15006,"3":1}}},"102":{"total_level":10,"show_reward":[[2,15006,1]]}}"#).unwrap();
     let (server, mut unauth, mut client) = common::launch(&path, &state_path, Some(&data));
@@ -55,7 +55,7 @@ fn love_letter_reward_route_grants_once_and_restores_state() {
         [101]
     );
     let saved: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(saved["inventory"]["deltas"][0]["id"], 15006);
     assert_eq!(saved["inventory"]["deltas"][0]["amount"], 1);
     drop(server);

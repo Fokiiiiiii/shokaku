@@ -61,13 +61,13 @@ fn equipment_compose_spends_material_and_persists() {
     )
     .unwrap();
     let mut doc: shokaku::player::document::PlayerDocument =
-        serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
-    doc.equipment_inventory_deltas.insert(501, 1);
+        serde_json::from_slice(&crate::support::state::read(&state).unwrap()).unwrap();
+    doc.equipment.as_mut().unwrap().counts.insert(501, 1);
     doc.normal_shop = Some(shokaku::shop::normal::NormalShopState {
         capacities: [(11, 1)].into(),
         ..Default::default()
     });
-    fs::write(&state, serde_json::to_vec(&doc).unwrap()).unwrap();
+    crate::support::state::write(&state, serde_json::to_vec(&doc).unwrap()).unwrap();
     let (_server, mut unauth, mut auth) = common::launch(&fixture, &state, Some(&dir));
     let req = Cs14006 { id: 10, num: 2 }.encode_to_vec();
     common::rejection_or_silence(&mut unauth, 14006, &req);
@@ -92,9 +92,9 @@ fn equipment_compose_spends_material_and_persists() {
         0
     );
     let doc: shokaku::player::document::PlayerDocument =
-        serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state).unwrap()).unwrap();
     assert_eq!(doc.equipment.as_ref().unwrap().counts[&500], 2);
-    let inv = Inventory::from_login(
+    let inv = Inventory::import_packets(
         snapshot.payload(11003).unwrap(),
         snapshot.payload(15001).unwrap(),
     )

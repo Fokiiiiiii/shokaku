@@ -316,7 +316,7 @@ fn random_index(limit: usize) -> usize {
 pub fn feed_route(ctx: &Ctx<'_>, commander: Commander, request: Cs25008) -> Option<Sc25009> {
     let snapshot = ctx.snapshot?;
     let base = base_state(ctx)?;
-    let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
+    let inventory = Inventory::starting(snapshot)?;
     let login_fleets = snapshot.fleet_groups();
     let now = ctx.clock.unix_seconds();
     let result = ctx.player_state?.write(Some(commander.0), |doc| {

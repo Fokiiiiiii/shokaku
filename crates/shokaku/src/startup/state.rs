@@ -1,4 +1,4 @@
-use super::{account::Accounts, region_code};
+use super::account::Accounts;
 use shokaku::{
     login::{Region, snapshot::Snapshot},
     player::{gamedata::GameData, state::PlayerState},
@@ -43,24 +43,20 @@ pub(super) fn load(
                 })?;
                 let doc = shokaku::player::document::PlayerDocument::default();
                 let roster = shokaku::login::roster::Roster::new(snapshot, grant, &doc);
-                shokaku::player::state::PlayerState::load_with_fleets(
+                shokaku::player::state::PlayerState::load_prepared(
                     path,
                     region,
                     profile,
                     roster.owned_ids(),
                     snapshot.fleet_groups().as_deref(),
+                    Some(snapshot),
+                    |doc| {
+                        doc.configure_account(grant, gamedata)?;
+                        validate_snapshot(snapshot, account_id, doc, grant, gamedata)
+                    },
                 )
             } else {
                 let path = std::path::Path::new(path);
-                if !path.exists() {
-                    let doc = shokaku::player::document::PlayerDocument {
-                        region: region_code(region).into(),
-                        account_id,
-                        commander_id: account_id,
-                        ..Default::default()
-                    };
-                    shokaku::player::store::initialize(path, &doc)?;
-                }
                 let profile = shokaku::player::commander_lookup::AuthenticatedProfile {
                     account_id,
                     commander_id: account_id,
@@ -78,51 +74,46 @@ pub(super) fn load(
     if let Some(state) = player_state.as_mut() {
         state.set_peer_state_paths(peer_state_paths);
     }
-    if let Some(snapshot) = snapshot {
-        validate_snapshot(
+    match (snapshot, player_state.as_ref()) {
+        (Some(snapshot), None) => validate_snapshot(
             snapshot,
-            *account_id,
-            player_state.as_ref(),
+            account_id.unwrap(),
+            &Default::default(),
             grant,
             gamedata,
-        )?;
-    } else if let Some(state) = player_state.as_ref() {
-        validate_created_account(state, *account_id, region, grant, gamedata)?;
+        )?,
+        (None, Some(state)) => {
+            validate_created_account(state, *account_id, region, grant, gamedata)?
+        }
+        _ => {}
     }
     Ok(player_state)
 }
 
 fn validate_snapshot(
     snapshot: &Snapshot,
-    account_id: Option<u32>,
-    player_state: Option<&PlayerState>,
+    id: u32,
+    doc: &shokaku::player::document::PlayerDocument,
     grant: Option<&GrantPlan>,
     gamedata: Option<&GameData>,
 ) -> io::Result<()> {
-    let id = account_id.unwrap();
     let request = shokaku::protocol::Frame {
         marker: 0,
         packet_id: 11001,
         packet_index: 0,
         payload: vec![8, 0],
     };
-    let can_project = |doc: &shokaku::player::document::PlayerDocument| {
-        shokaku::login::projection::project_with_data(
-            snapshot,
-            id,
-            &request,
-            doc,
-            1_700_000_000,
-            grant,
-            &shokaku::player::rename::RenameRules::from_gamedata(gamedata),
-            gamedata,
-        )
-        .is_some()
-    };
-    let valid = match player_state {
-        Some(state) => state.read(Some(id), can_project).unwrap_or(false),
-        None => can_project(&shokaku::player::document::PlayerDocument::default()),
-    };
+    let valid = shokaku::login::projection::sync(
+        snapshot,
+        id,
+        &request,
+        doc,
+        1_700_000_000,
+        grant,
+        &shokaku::player::rename::RenameRules::from_gamedata(gamedata),
+        gamedata,
+    )
+    .is_some();
     if !valid {
         return Err(io::Error::new(
             ErrorKind::InvalidData,
@@ -145,16 +136,7 @@ fn validate_created_account(
             let Some(creation) = doc.account_creation.as_ref() else {
                 return true;
             };
-            let account = shokaku::login::new_account::NewAccount {
-                name: creation.name.clone(),
-                ship_id: creation.ship_id,
-                account_id: creation.id,
-                now: creation.created_at,
-            };
-            let snapshot = match gamedata {
-                Some(data) => shokaku::login::new_account::generate_created(account, data, region),
-                None => shokaku::login::new_account::generate_created_without_data(account, region),
-            };
+            let snapshot = creation.snapshot(region, gamedata);
             let request = shokaku::protocol::Frame {
                 marker: 0,
                 packet_id: 11001,
@@ -162,7 +144,7 @@ fn validate_created_account(
                 payload: vec![8, 0],
             };
             snapshot.as_ref().is_some_and(|snapshot| {
-                shokaku::login::projection::project_with_data(
+                shokaku::login::projection::sync(
                     snapshot,
                     id,
                     &request,

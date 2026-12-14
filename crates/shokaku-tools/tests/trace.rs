@@ -57,3 +57,41 @@ fn reports_unknown_ids_and_invalid_inputs() {
         assert!(!output.stderr.is_empty());
     }
 }
+
+#[test]
+fn dumps_all_player_tables_without_writing_the_database() {
+    use std::{
+        fs,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+    let path = std::env::temp_dir().join(format!(
+        "shokaku-dump-{}-{}.redb",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let args = ["dump-redb", path.to_str().unwrap()];
+    assert!(!run(&args, &[]).status.success());
+    assert!(!path.exists());
+    shokaku::player::store::initialize(
+        &path,
+        &serde_json::json!({
+            "chat_room_id":37,
+            "inventory":{"current":{"resources":{},"items":{"51":7}}}
+        }),
+    )
+    .unwrap();
+    let before = fs::read(&path).unwrap();
+    let output = run(&args, &[]);
+    assert!(output.status.success());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
+        serde_json::json!({
+            "db_meta":{"format":1},"resources_current":{},"items_current":{"51":7},"chat_room_id":{"value":37}
+        })
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+    fs::remove_file(path).unwrap();
+}

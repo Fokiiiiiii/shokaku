@@ -186,7 +186,7 @@ fn settle(
 pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs26126) -> Option<Sc26127> {
     let snapshot = ctx.snapshot?;
     let data = ctx.gamedata?;
-    let inv = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
+    let inv = Inventory::starting(snapshot)?;
     let initial = snapshot.payload(26120)?;
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let room = data.game_room(request.roomid).ok_or(())?;
@@ -259,7 +259,8 @@ mod tests {
             ],
             ..Default::default()
         };
-        Inventory::from_login(&player.encode_to_vec(), &Sc15001::default().encode_to_vec()).unwrap()
+        Inventory::import_packets(&player.encode_to_vec(), &Sc15001::default().encode_to_vec())
+            .unwrap()
     }
     #[test]
     fn settlement_tiers_limits_and_atomic_resources() {

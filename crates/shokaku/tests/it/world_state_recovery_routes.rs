@@ -18,7 +18,7 @@ fn world_state_recovers_and_restores_fleets_then_moves_without_spending_power() 
     let (server, state_path, _, _) = common::start(&path, &snapshot);
     drop(server);
     let mut document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -29,7 +29,7 @@ fn world_state_recovers_and_restores_fleets_then_moves_without_spending_power() 
         "exchange_count": 0, "row": 4, "column": 4, "ship_ids": [10],
         "world_fleets": {"1": [10]}, "global_flags": [1, 0, 1]
     });
-    std::fs::write(&state_path, document.to_string()).unwrap();
+    crate::support::state::write(&state_path, document.to_string()).unwrap();
     let (server, _, mut auth) = common::launch(&path, &state_path, None);
     common::login(&mut auth);
     common::send(&mut auth, 33000, 1, &Cs33000 { r#type: 0 }.encode_to_vec());
@@ -60,7 +60,7 @@ fn world_state_recovers_and_restores_fleets_then_moves_without_spending_power() 
     );
     drop(server);
     let document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(document["world"]["column"], 5);
     assert_eq!(document["world"]["action_power"], 102);
     assert_eq!(document["world"]["action_power_extra"], 10);
@@ -78,13 +78,13 @@ fn world_discovery_and_round_survive_relogin() {
     let (server, state_path, _, _) = common::start(&path, &snapshot);
     drop(server);
     let mut document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     document["world"] = serde_json::json!({
         "map_id": 5, "enter_map_id": 2, "camp": 1, "action_power": 100,
         "action_power_extra": 0, "last_recover_timestamp": 0,
         "exchange_count": 0, "row": 4, "column": 4, "ship_ids": [10]
     });
-    std::fs::write(&state_path, document.to_string()).unwrap();
+    crate::support::state::write(&state_path, document.to_string()).unwrap();
     let (server, _, mut auth) = common::launch(&path, &state_path, None);
     common::login(&mut auth);
     for (index, act, pos_list) in [

@@ -89,8 +89,7 @@ pub(super) fn meta(
     if req.cmd != 1 || number(&goods["activity"]) != Some(info.id) {
         return Err(());
     }
-    let roster = crate::login::roster::Roster::new(ctx.snapshot.ok_or(())?, ctx.grant, doc)
-        .with_ship_index();
+    let roster = crate::login::roster::Roster::new(ctx.snapshot.ok_or(())?, ctx.grant, doc);
     let groups = roster
         .owned_ship_templates()
         .into_iter()
@@ -234,11 +233,7 @@ mod tests {
         )
         .unwrap();
         let profile = snapshot.authenticated_profile(account_id).unwrap();
-        let inv = Inventory::from_login(
-            snapshot.payload(11003).unwrap(),
-            snapshot.payload(15001).unwrap(),
-        )
-        .unwrap();
+        let inv = Inventory::starting(&snapshot).unwrap();
         let ledger = inv
             .grant(
                 &Default::default(),
@@ -469,7 +464,10 @@ mod tests {
             assert!(!pack.drop_list.iter().any(|award| award.id == 86212));
         }
 
-        let saved: PlayerDocument = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let saved: PlayerDocument = serde_json::from_value(serde_json::Value::Object(
+            crate::player::database::inspect(&path).unwrap().unwrap(),
+        ))
+        .unwrap();
         let balance = inv.effective(saved.inventory.as_ref().unwrap());
         assert_eq!(
             balance.balance(DropKind::Item, 21000),
@@ -509,7 +507,8 @@ mod tests {
         assert_eq!(login.activity_list[1].data1_list, [12011]);
         assert_eq!(login.activity_list[1].data2_list, [2]);
         std::fs::remove_file(path).unwrap();
-        std::fs::remove_file(dir.join("player.json.lock")).unwrap();
+        std::fs::remove_file(dir.join("player.redb")).unwrap();
+        std::fs::remove_file(dir.join("player.redb.lock")).unwrap();
         std::fs::remove_dir(dir).unwrap();
     }
 

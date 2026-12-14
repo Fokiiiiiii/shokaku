@@ -45,9 +45,9 @@ fn expired_ticket_removal_persists_and_rejects_invalid_requests() {
     drop(auth);
     drop(server);
     let mut state: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     state["island"]["snapshot"] = serde_json::to_value(island.encode_to_vec()).unwrap();
-    std::fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
     let (server, _, mut auth) = common::launch(&path, &state_path, None);
     common::login(&mut auth);
     common::rejection_or_silence(&mut auth, 21425, &[10, 2, 8, 1]);

@@ -115,10 +115,7 @@ fn remaining_group(mailbox: Option<&Mailbox>, bag: &Sc15001, item: u32, group: u
 fn snapshot_inventory(ctx: &Ctx<'_>) -> Option<(Inventory, Sc15001)> {
     let snapshot = ctx.snapshot?;
     let bag = snapshot.payload(15001)?;
-    Some((
-        Inventory::from_login(snapshot.payload(11003)?, bag)?,
-        Sc15001::decode(bag).ok()?,
-    ))
+    Some((Inventory::starting(snapshot)?, Sc15001::decode(bag).ok()?))
 }
 
 fn owned(
@@ -132,7 +129,11 @@ fn owned(
     base.effective(&doc.inventory.clone().unwrap_or_default())
         .balance(DropKind::Item, item)
         > 0
-        && (!grouped || remaining_group(doc.mailbox.as_ref(), bag, item, group) > 0)
+        && (!grouped
+            || doc
+                .letter_count(item, group)
+                .unwrap_or_else(|| remaining_group(doc.mailbox.as_ref(), bag, item, group))
+                > 0)
 }
 
 fn repaired_content(data: &GameData, letter_id: Option<u32>) -> Result<String, u32> {
@@ -328,8 +329,9 @@ mod tests {
             ],
             ..Default::default()
         };
-        let base = Inventory::from_login(&Sc11003::default().encode_to_vec(), &bag.encode_to_vec())
-            .unwrap();
+        let base =
+            Inventory::import_packets(&Sc11003::default().encode_to_vec(), &bag.encode_to_vec())
+                .unwrap();
         let mut doc = PlayerDocument::default();
         assert!(!owned(&doc, &base, &bag, 44001, 300, true));
         store_repair(

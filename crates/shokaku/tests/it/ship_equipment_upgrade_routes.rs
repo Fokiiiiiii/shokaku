@@ -95,9 +95,9 @@ fn ship_equipment_upgrade_spends_and_survives_login() {
         0
     );
     let document: shokaku::player::document::PlayerDocument =
-        serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
-    assert_eq!(document.ship_equipment_upgrades[&ship_id][&1], 502);
-    let inventory = shokaku::inventory::ledger::Inventory::from_login(
+        crate::support::state::current(&state).unwrap();
+    assert_eq!(document.saved_ship_slots(ship_id).unwrap()[&1].id, 502);
+    let inventory = shokaku::inventory::ledger::Inventory::import_packets(
         snapshot.payload(11003).unwrap(),
         snapshot.payload(15001).unwrap(),
     )

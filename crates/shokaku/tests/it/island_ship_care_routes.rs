@@ -33,9 +33,9 @@ fn island_use_item_consumes_only_owned_gifts_and_saves_the_remaining_count() {
         PbIslandItem { id: 14, num: 1 },
     ];
     let mut doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     doc["island"]["snapshot"] = serde_json::to_value(island.encode_to_vec()).unwrap();
-    std::fs::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
     let data = common::gamedata_dir();
     std::fs::write(
         data.join("island_item_data_template.json"),
@@ -64,7 +64,7 @@ fn island_use_item_consumes_only_owned_gifts_and_saves_the_remaining_count() {
     }
     drop((auth, server));
     let doc: shokaku::player::document::PlayerDocument =
-        serde_json::from_slice(&std::fs::read(state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(state_path).unwrap()).unwrap();
     let saved = Sc21201::decode(doc.island.unwrap().snapshot.as_slice()).unwrap();
     assert_eq!(
         saved.island.private_data.unwrap().item_list,
@@ -114,9 +114,9 @@ fn island_ship_care_routes_persist() {
         PbIslandItem { id: 14, num: 2 },
     ];
     let mut doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     doc["island"]["snapshot"] = serde_json::to_value(island.encode_to_vec()).unwrap();
-    std::fs::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
     let data = common::gamedata_dir();
     std::fs::write(data.join("island_chara_template.json"), r#"{"7":{"power":100,"upgrade_level":[2,4],"upgrade_material":[],"upgrade_power":[0],"att_item":[[11]],"extra_max":[[1,[10,20]]],"skill_id":1,"skill_unlock":1,"gift_id":[13]}}"#).unwrap();
     std::fs::write(data.join("island_item_data_template.json"), r#"{"11":{"type":1,"group_max":0,"rarity":1,"usage_arg":"4"},"12":{"type":5,"group_max":0,"rarity":1,"usage_arg":"100"},"13":{"type":1,"group_max":0,"rarity":1,"usage":"usage_island_gift","usage_arg":[[10,[]],[30,[9]]]},"14":{"type":1,"group_max":0,"rarity":1}}"#).unwrap();

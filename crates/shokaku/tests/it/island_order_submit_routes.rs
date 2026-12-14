@@ -44,7 +44,7 @@ fn island_order_submit_replace_and_urgent_routes_persist() {
     let snapshot =
         Sc21201::decode(read_frame(&mut auth).unwrap().unwrap().payload.as_slice()).unwrap();
     let mut document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     let mut island = snapshot;
     let private = island.island.private_data.as_mut().unwrap();
     private.item_list.push(PbIslandItem { id: 10, num: 20 });
@@ -82,7 +82,7 @@ fn island_order_submit_replace_and_urgent_routes_persist() {
         .as_object_mut()
         .unwrap()
         .remove("island_order_period");
-    std::fs::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
     drop(auth);
     drop(server);
     let (server, _, mut auth) = common::launch(&path, &state_path, Some(&data));

@@ -18,6 +18,8 @@ pub fn known_research_ships(
         .filter(|id| *id != 0)
         .collect::<std::collections::BTreeSet<_>>();
     if let Some(research) = research {
+        ids.extend(research.active_ship_id);
+        ids.extend(research.blueprint_ids.values().copied());
         for bytes in research
             .blueprint_ship
             .iter()

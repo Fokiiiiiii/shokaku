@@ -15,3 +15,7 @@ serde_json = "1"
 
 [profile.test.package.argon2]
 opt-level = 3
+
+[profile.release]
+lto = "thin"
+strip = true

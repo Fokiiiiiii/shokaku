@@ -50,6 +50,9 @@ impl Packet for CancelTechnology {
     const RESPONSE: u16 = 62027;
     type Request = TechnologyCancellation;
     type Response = TechnologyCancellationResult;
+    fn failure_response() -> Option<Self::Response> {
+        Some(TechnologyCancellationResult { result: 1 })
+    }
 }
 
 impl Packet for SelectWeeklyTask {
@@ -380,7 +383,7 @@ pub fn upgrade_technology(ctx: &Ctx<'_>, commander: Commander, req: Cs62015) -> 
     let gold = technology_value(ctx, req.id, "gold_consume").unwrap_or(fallback_gold);
     let coins = technology_value(ctx, req.id, "contribution_consume").unwrap_or(fallback_gold / 2);
     let snapshot = ctx.snapshot?;
-    let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
+    let inventory = Inventory::starting(snapshot)?;
     let result = state.write(Some(commander.0), |doc| {
         if matches!(doc.guild_membership, Membership::Unknown) {
             return Err(());

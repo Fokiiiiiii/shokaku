@@ -79,7 +79,7 @@ fn island_card_chat_and_themes_round_trip() {
         "hello"
     );
     let state: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(state["island_card_picture"], "4001");
 }
 
@@ -131,14 +131,14 @@ fn island_card_chat_saved_peer_can_be_visited() {
         ..Default::default()
     };
     let mut state: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     state["friend_social"] = serde_json::json!({ "friends": [profile.encode_to_vec()] });
     state["local_peers"] = serde_json::json!({ target.to_string(): {
         "profile": profile.encode_to_vec(),
         "island": { "snapshot": island.encode_to_vec() },
         "backyard": { "snapshot": dorm.encode_to_vec() }
     }});
-    std::fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
     let (server, _, mut client) = common::launch(&path, &state_path, None);
     common::login(&mut client);
 

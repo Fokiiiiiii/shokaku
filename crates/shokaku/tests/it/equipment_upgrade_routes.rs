@@ -79,7 +79,7 @@ fn equipment_upgrade_spends_and_persists() {
         0
     );
     let document: shokaku::player::document::PlayerDocument =
-        serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state).unwrap()).unwrap();
     let equipment = document.equipment.as_ref().unwrap();
     assert_eq!(equipment.counts.get(&500), Some(&0));
     assert_eq!(equipment.counts.get(&502), Some(&1));
@@ -87,7 +87,7 @@ fn equipment_upgrade_spends_and_persists() {
         shokaku::equipment::upgrade::project(snapshot.payload(14001).unwrap(), equipment).unwrap();
     let msg = Sc14001::decode(projected.as_slice()).unwrap();
     assert!(msg.equip_list.iter().any(|v| v.id == 502 && v.count == 1));
-    let inventory = shokaku::inventory::ledger::Inventory::from_login(
+    let inventory = shokaku::inventory::ledger::Inventory::import_packets(
         snapshot.payload(11003).unwrap(),
         snapshot.payload(15001).unwrap(),
     )

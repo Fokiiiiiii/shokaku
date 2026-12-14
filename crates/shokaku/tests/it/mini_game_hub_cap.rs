@@ -48,7 +48,7 @@ fn mini_game_hub_initial_tickets_respect_reward_goal() {
         );
     }
     let state: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(state["mini_games"]["hubs"]["3"]["available_cnt"], 2);
     drop((auth, server));
     std::fs::remove_file(state_path).unwrap();

@@ -1,13 +1,13 @@
 use super::{
     document::{Membership, PlayerDocument},
     exercise, guild,
-    store::{MAX_STATE_BYTES, Store, StoreError},
+    store::{Store, StoreError},
 };
 use crate::protocol::Frame;
 use prost::Message;
 use std::{
     collections::BTreeSet,
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io,
     path::{Path, PathBuf},
     sync::Mutex,
@@ -26,32 +26,108 @@ pub struct PlayerState {
 
 mod load;
 
+impl PlayerDocument {
+    pub(crate) fn finish_current_values(&mut self) {
+        self.take_weapon_owners();
+        if self.ship_build_queue.is_some() && self.build_counters.is_some() {
+            self.collected_build_slots = None;
+        }
+        crate::dorm3d::rows::adopt(self);
+        if let (Some(rows), Some(battle)) = (&mut self.daily_rows, &self.battle_packets) {
+            rows.release_counts(battle);
+        }
+        if self.meowfficer.is_some() {
+            self.cat_fields = None;
+            self.cat_usage = None;
+        }
+        if self.meowfficer_economy.is_some() {
+            self.cat_usage = None;
+        }
+        self.store_training();
+        self.take_activity_fields();
+        if let (Some(tasks), Some(dorm)) = (
+            &mut self.tasks,
+            self.dorm3d.as_ref().and_then(|s| s.weekly_task.as_ref()),
+        ) {
+            tasks.store_dorm_task(dorm.id);
+        }
+        if self.activity_permanent.is_some() {
+            self.empty_permanent_list = false;
+        }
+        self.take_profile_values();
+        self.take_profile_groups();
+        self.take_stories();
+        if self.profile_slots.is_some() {
+            self.take_manga_words();
+        }
+        self.take_capacities();
+        if self.mailbox.is_some() {
+            self.mail_counts = None;
+        }
+        if self.compensation.is_some() {
+            self.compensation_counts = None;
+        }
+        self.take_research_fields();
+        self.take_academy_fields();
+        self.take_handbook_fields();
+        self.migrate_collection_awards();
+        if self.trophies.is_none() {
+            self.import_trophies();
+        }
+        self.store_trophies();
+        self.take_chapter_fields();
+        self.store_letters();
+        if let (Some(tasks), Some(research)) = (&mut self.tasks, &mut self.technology_research) {
+            tasks.import_research(research);
+        }
+    }
+}
+
 impl PlayerState {
+    pub fn prepared_login_source(
+        &self,
+        region: crate::login::Region,
+        grant: Option<&crate::ship::grant::GrantPlan>,
+        data: Option<&crate::player::gamedata::GameData>,
+    ) -> io::Result<crate::login::tables::Source> {
+        let source = self.login_source(region)?;
+        if !matches!(source, crate::login::tables::Source::Empty) {
+            return Ok(source);
+        }
+        let Some(creation) = self.store.read(|d| d.account_creation.clone()) else {
+            return Ok(source);
+        };
+        let snapshot = creation
+            .snapshot(region, data)
+            .ok_or_else(|| io::Error::other("invalid saved account creation"))?;
+        self.store
+            .write_with_login(|doc| {
+                crate::login::tables::seed_document(doc, &snapshot);
+                doc.configure_account(grant, data)?;
+                doc.finish_current_values();
+                Ok::<_, io::Error>(((), Some(snapshot)))
+            })
+            .map_err(|e| match e {
+                StoreError::Persist(e) | StoreError::Rejected(e) => e,
+            })?;
+        self.login_source(region)
+    }
+    pub fn login_source(
+        &self,
+        region: crate::login::Region,
+    ) -> io::Result<crate::login::tables::Source> {
+        crate::login::tables::source(&self.state_path, region, self.account_id)
+    }
+
     pub fn set_peer_state_paths(&mut self, paths: Vec<PathBuf>) {
         self.peer_state_paths = paths;
     }
 
-    pub fn peer_island(&self, commander_id: u32) -> Option<crate::proto::Sc21201> {
-        let region = self.store.read(|document| document.region.clone());
-        self.peer_state_paths.iter().find_map(|path| {
-            let data = fs::read(path).ok()?;
-            if data.len() > MAX_STATE_BYTES {
-                return None;
-            }
-            let document: serde_json::Value = serde_json::from_slice(&data).ok()?;
-            if document.get("region")?.as_str()? != region
-                || u32::try_from(document.get("commander_id")?.as_u64()?).ok()? != commander_id
-            {
-                return None;
-            }
-            let bytes: Vec<u8> =
-                serde_json::from_value(document.pointer("/island/snapshot")?.clone()).ok()?;
-            let saved = crate::island::snapshot::IslandState { snapshot: bytes };
-            if !saved.valid(commander_id) {
-                return None;
-            }
-            crate::proto::Sc21201::decode(saved.snapshot.as_slice()).ok()
-        })
+    fn peer_fields(path: &Path) -> Option<super::database::Fields> {
+        match super::database::inspect(path).ok()? {
+            Some(fields) => Some(fields),
+            None => serde_json::from_slice(&super::store::legacy(path).ok()??).ok(),
+        }
     }
 
     fn peer_state_path(&self, commander_id: u32) -> Option<&Path> {
@@ -60,77 +136,75 @@ impl PlayerState {
             .iter()
             .map(PathBuf::as_path)
             .find(|path| {
-                let Ok(data) = fs::read(path) else {
-                    return false;
-                };
-                if data.len() > MAX_STATE_BYTES {
-                    return false;
-                }
-                let Ok(document) = serde_json::from_slice::<serde_json::Value>(&data) else {
-                    return false;
-                };
-                document.get("region").and_then(serde_json::Value::as_str) == Some(region.as_str())
-                    && document
-                        .get("commander_id")
-                        .and_then(serde_json::Value::as_u64)
-                        .and_then(|id| u32::try_from(id).ok())
-                        == Some(commander_id)
+                Self::peer_fields(path).is_some_and(|doc| {
+                    doc.get("region").and_then(|v| v.as_str()) == Some(&region)
+                        && doc.get("commander_id").and_then(|v| v.as_u64())
+                            == Some(u64::from(commander_id))
+                })
             })
     }
 
-    fn update_island_inbox<R>(path: &Path, update: impl FnOnce(&mut Vec<u32>) -> R) -> Option<R> {
-        let mut lock_path = path.as_os_str().to_os_string();
-        lock_path.push(".lock");
-        let lock = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(lock_path)
-            .ok()?;
-        lock.try_lock().ok()?;
-        let mut invites = match fs::read(path) {
-            Ok(bytes) if bytes.len() <= 16_384 => serde_json::from_slice(&bytes).ok()?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
-            _ => return None,
-        };
-        let result = update(&mut invites);
-        let bytes = serde_json::to_vec(&invites).ok()?;
-        if path.exists() {
-            let permissions = fs::metadata(path).ok()?.permissions();
-            crate::player::store::persist(path, Some(&permissions), &bytes).ok()?;
-        } else {
-            crate::player::store::persist(path, None, &bytes).ok()?;
+    pub fn peer_island(&self, commander_id: u32) -> Option<crate::proto::Sc21201> {
+        let mut fields = Self::peer_fields(self.peer_state_path(commander_id)?)?;
+        let saved: crate::island::snapshot::IslandState =
+            serde_json::from_value(fields.remove("island")?).ok()?;
+        if !saved.valid(commander_id) {
+            return None;
         }
+        crate::proto::Sc21201::decode(saved.snapshot.as_slice()).ok()
+    }
+
+    fn update_island_inbox<R>(path: &Path, update: impl FnOnce(&mut Vec<u32>) -> R) -> Option<R> {
+        use redb::{ReadableTable, TableDefinition};
+        const TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("island_invites");
+        if super::database::inspect(path).ok()?.is_none() {
+            let fields = Self::peer_fields(path)?;
+            let db = redb::Database::create(super::database::path(path)).ok()?;
+            super::database::update(&db, None, &fields).ok()?;
+        }
+        let db = super::database::open(&super::database::path(path)).ok()?;
+        let tx = db.begin_write().ok()?;
+        let result = {
+            let mut table = tx.open_table(TABLE).ok()?;
+            let mut invites = if let Some(bytes) = table.get("pending").ok()? {
+                serde_json::from_slice(bytes.value()).ok()?
+            } else {
+                match fs::read(path.with_extension("island-inbox")) {
+                    Ok(bytes) => serde_json::from_slice(&bytes).ok()?,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+                    Err(_) => return None,
+                }
+            };
+            let result = update(&mut invites);
+            table
+                .insert("pending", serde_json::to_vec(&invites).ok()?.as_slice())
+                .ok()?;
+            result
+        };
+        tx.commit().ok()?;
         Some(result)
     }
 
     pub fn queue_peer_island_invite(&self, receiver_id: u32, inviter_id: u32) -> bool {
-        let Some(peer_path) = self.peer_state_path(receiver_id) else {
-            return false;
-        };
-        let inbox_path = peer_path.with_extension("island-inbox");
-        Self::update_island_inbox(&inbox_path, |invites| {
-            if invites.contains(&inviter_id) {
-                return true;
-            }
-            if invites.len() >= 500 {
-                return false;
-            }
-            invites.push(inviter_id);
-            true
-        })
-        .unwrap_or(false)
+        self.peer_state_path(receiver_id)
+            .and_then(|path| {
+                Self::update_island_inbox(path, |invites| {
+                    if invites.contains(&inviter_id) {
+                        return true;
+                    }
+                    if invites.len() >= 500 {
+                        return false;
+                    }
+                    invites.push(inviter_id);
+                    true
+                })
+            })
+            .unwrap_or(false)
     }
 
     pub fn take_island_invites(&self, commander_id: u32) -> Option<Vec<u32>> {
-        if commander_id != self.account_id {
-            return None;
-        }
-        let inbox_path = self.state_path.with_extension("island-inbox");
-        if !inbox_path.exists() {
-            return Some(Vec::new());
-        }
-        Self::update_island_inbox(&inbox_path, std::mem::take)
+        (commander_id == self.account_id)
+            .then(|| Self::update_island_inbox(&self.state_path, std::mem::take))?
     }
 
     pub fn transact_with_peer<R>(
@@ -143,55 +217,37 @@ impl PlayerState {
             return Some(Err(()));
         }
         let _operations = self.operations.lock().ok()?;
-        let Some(peer_path) = self.peer_state_path(peer_id) else {
-            return Some(Err(()));
-        };
-        let mut lock_path = peer_path.as_os_str().to_os_string();
-        lock_path.push(".lock");
-        let Ok(peer_lock) = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(lock_path)
-        else {
-            return Some(Err(()));
-        };
-        if peer_lock.try_lock().is_err() {
-            return Some(Err(()));
-        }
-        let Ok(original) = fs::read(peer_path) else {
-            return Some(Err(()));
-        };
-        if original.len() > MAX_STATE_BYTES {
-            return Some(Err(()));
-        }
-        let Ok(mut peer_document) = serde_json::from_slice::<PlayerDocument>(&original) else {
-            return Some(Err(()));
-        };
-        let region = self.store.read(|document| document.region.clone());
-        if peer_document.commander_id != peer_id || peer_document.region != region {
-            return Some(Err(()));
-        }
-        let Ok(permissions) = fs::metadata(peer_path).map(|metadata| metadata.permissions()) else {
-            return Some(Err(()));
-        };
-        match self.store.write(|document| {
-            let result = update(document, &mut peer_document).ok_or(())?;
-            let peer_bytes = serde_json::to_vec(&peer_document).map_err(|_| ())?;
-            if peer_bytes.len() > MAX_STATE_BYTES {
+        Some((|| {
+            let path = self.peer_state_path(peer_id).ok_or(())?;
+            let _peer_lock = load::lock_state(path).map_err(|_| ())?;
+            let original = Self::peer_fields(path).ok_or(())?;
+            let mut peer: PlayerDocument =
+                serde_json::from_value(serde_json::Value::Object(original.clone()))
+                    .map_err(|_| ())?;
+            if peer.commander_id != peer_id || !self.store.read(|doc| doc.region == peer.region) {
                 return Err(());
             }
-            crate::player::store::persist(peer_path, Some(&permissions), &peer_bytes)
-                .map_err(|_| ())?;
-            Ok(result)
-        }) {
-            Ok(result) => Some(Ok(result)),
-            Err(crate::player::store::StoreError::Persist(_)) => {
-                let _ = crate::player::store::persist(peer_path, Some(&permissions), &original);
-                Some(Err(()))
+            let db = redb::Database::create(super::database::path(path)).map_err(|_| ())?;
+            let previous = super::database::read(&db).map_err(|_| ())?;
+            let mut committed = None;
+            match self.store.write(|doc| {
+                let result = update(doc, &mut peer).ok_or(())?;
+                let fields = super::database::fields(&peer).map_err(|_| ())?;
+                super::database::update(&db, previous.as_ref(), &fields).map_err(|_| ())?;
+                committed = Some(fields);
+                Ok(result)
+            }) {
+                Ok(result) => Ok(result),
+                Err(StoreError::Persist(_)) => {
+                    if let Some(committed) = committed {
+                        super::database::update(&db, Some(&committed), &original)
+                            .map_err(|_| ())?;
+                    }
+                    Err(())
+                }
+                Err(StoreError::Rejected(())) => Err(()),
             }
-            Err(crate::player::store::StoreError::Rejected(())) => Some(Err(())),
-        }
+        })())
     }
 
     pub fn read<R>(
@@ -211,7 +267,41 @@ impl PlayerState {
             return None;
         }
         let _guard = self.operations.lock().ok()?;
-        Some(self.store.write(f))
+        Some(self.store.apply_with_login(
+            |doc| {
+                let before = doc.counters();
+                let commissions = doc.repeated_commissions();
+                let result = f(doc)?;
+                doc.forget_replaced_commissions(&commissions);
+                doc.update_stats(before);
+                Ok((result, None))
+            },
+            |doc| {
+                doc.take_ship_writes()?;
+                doc.finish_current_values();
+                Ok(())
+            },
+        ))
+    }
+
+    pub(crate) fn create_login(
+        &self,
+        commander: u32,
+        grant: Option<&crate::ship::grant::GrantPlan>,
+        data: Option<&crate::player::gamedata::GameData>,
+        f: impl FnOnce(&mut PlayerDocument) -> Result<crate::login::snapshot::Snapshot, u32>,
+    ) -> Option<Result<(), StoreError<u32>>> {
+        if commander != self.account_id {
+            return None;
+        }
+        let _guard = self.operations.lock().ok()?;
+        Some(self.store.write_with_login(|doc| {
+            let snapshot = f(doc)?;
+            crate::login::tables::seed_document(doc, &snapshot);
+            doc.configure_account(grant, data).map_err(|_| 1u32)?;
+            doc.finish_current_values();
+            Ok(((), Some(snapshot)))
+        }))
     }
 
     pub(crate) fn write_island_presence<R, E>(

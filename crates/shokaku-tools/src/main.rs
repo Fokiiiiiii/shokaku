@@ -27,7 +27,18 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let mut args = env::args().skip(1);
+    let mut args = env::args().skip(1).peekable();
+    if args.peek().is_some_and(|arg| arg == "dump-redb") {
+        args.next();
+        let path = args.next().ok_or("usage: shokaku-trace dump-redb FILE")?;
+        if args.next().is_some() {
+            return Err("usage: shokaku-trace dump-redb FILE".into());
+        }
+        let tables = shokaku::player::database::dump_file(std::path::Path::new(&path))?;
+        serde_json::to_writer_pretty(io::stdout().lock(), &tables)?;
+        println!();
+        return Ok(());
+    }
     let mut format = "jsonl".to_owned();
     let mut file = None;
     while let Some(arg) = args.next() {

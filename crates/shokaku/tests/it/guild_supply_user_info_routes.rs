@@ -16,9 +16,9 @@ fn supply_claim_time_is_restored_in_user_info_after_relogin() {
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));
     let mut document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     document["guild_membership"] = serde_json::json!("joined");
-    std::fs::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
     let (server, unauth, mut auth) = common::launch(&path, &state_path, None);
     drop(unauth);
     common::login(&mut auth);
@@ -42,7 +42,7 @@ fn supply_claim_time_is_restored_in_user_info_after_relogin() {
         .unwrap()
         .user_info;
     let stored: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert!(info.benefit_time > 0);
     assert_eq!((info.benefit_time + 32_400) % 86_400, 0);
     assert_eq!(

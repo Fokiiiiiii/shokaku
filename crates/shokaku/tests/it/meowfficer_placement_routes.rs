@@ -22,7 +22,7 @@ fn cat_placement_is_saved_and_visible_in_home() {
     )
     .unwrap();
     let state = root.join("state.json");
-    std::fs::write(&state, serde_json::json!({"region":"JP","account_id":190001,"commander_id":profile.commander_id,"guild_membership":"not_joined","exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]},"meowfficer":{"commanders":{"7":{"template_id":22021,"level":1,"exp":0,"is_locked":0,"ability_time":0,"used_pt":0,"rename_time":0,"home_clean_time":null,"home_play_time":null,"home_feed_time":null}}}}).to_string()).unwrap();
+    crate::support::state::write(&state, serde_json::json!({"region":"JP","account_id":190001,"commander_id":profile.commander_id,"guild_membership":"not_joined","exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]},"meowfficer":{"commanders":{"7":{"template_id":22021,"level":1,"exp":0,"is_locked":0,"ability_time":0,"used_pt":0,"rename_time":0,"home_clean_time":null,"home_play_time":null,"home_feed_time":null}}}}).to_string()).unwrap();
     let (server, _, mut client) = common::launch(&snapshot, &state, Some(&root));
     common::login(&mut client);
     for (index, slot, result) in [(1, 2, 1), (2, 1, 0)] {
@@ -55,7 +55,7 @@ fn cat_placement_is_saved_and_visible_in_home() {
     drop(client);
     drop(server);
     let saved: shokaku::player::document::PlayerDocument =
-        serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state).unwrap()).unwrap();
     assert_eq!(
         saved.meowfficer.unwrap().home.unwrap().slots[0].commander_id,
         7

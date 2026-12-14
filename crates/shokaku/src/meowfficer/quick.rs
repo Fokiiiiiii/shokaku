@@ -158,7 +158,7 @@ fn apply_reductions(
 
 pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs25037) -> Option<Sc25038> {
     let snapshot = ctx.snapshot?;
-    let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
+    let inventory = Inventory::starting(snapshot)?;
     let base = initial_state(Sc25001::decode(snapshot.payload(25001)?).ok()?);
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let mut state = doc.meowfficer.clone().unwrap_or(base);
@@ -188,7 +188,7 @@ mod tests {
 
     #[test]
     fn quick_finish_validates_counts_and_reschedules_waiting() {
-        let inventory = Inventory::from_login(
+        let inventory = Inventory::import_packets(
             &Sc11003::default().encode_to_vec(),
             &Sc15001 {
                 item_list: vec![Iteminfo {
@@ -241,7 +241,7 @@ mod tests {
 
     #[test]
     fn quick_finish_accepts_client_count_at_one_item_time_boundary() {
-        let inventory = Inventory::from_login(
+        let inventory = Inventory::import_packets(
             &Sc11003::default().encode_to_vec(),
             &Sc15001 {
                 item_list: vec![Iteminfo {

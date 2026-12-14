@@ -57,11 +57,7 @@ pub(crate) fn begin(
                     return Err(());
                 }
                 let snapshot = ctx.snapshot.ok_or(())?;
-                let inventory = Inventory::from_login(
-                    snapshot.payload(11003).ok_or(())?,
-                    snapshot.payload(15001).ok_or(())?,
-                )
-                .ok_or(())?;
+                let inventory = Inventory::starting(snapshot).ok_or(())?;
                 if inventory
                     .effective(&doc.inventory.clone().unwrap_or_default())
                     .balance(DropKind::Resource, 2)
@@ -105,11 +101,7 @@ pub(crate) fn finish(
                     return Err(());
                 }
                 let snapshot = ctx.snapshot.ok_or(())?;
-                let inventory = Inventory::from_login(
-                    snapshot.payload(11003).ok_or(())?,
-                    snapshot.payload(15001).ok_or(())?,
-                )
-                .ok_or(())?;
+                let inventory = Inventory::starting(snapshot).ok_or(())?;
                 doc.inventory = Some(
                     inventory
                         .spend(
@@ -422,7 +414,7 @@ pub fn reports(ctx: &Ctx<'_>, commander: Commander, request: Cs61017) -> Option<
 
 pub fn submit_reports(ctx: &Ctx<'_>, commander: Commander, request: Cs61019) -> Option<Sc61020> {
     let snapshot = ctx.snapshot?;
-    let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
+    let inventory = Inventory::starting(snapshot)?;
     if request.ids.is_empty()
         || request.ids.iter().copied().collect::<BTreeSet<_>>().len() != request.ids.len()
     {

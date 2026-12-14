@@ -136,6 +136,11 @@ pub(crate) fn refund(
 
 pub fn project(payload: &[u8], state: &Tickets, now: u32, region: &str) -> Option<Vec<u8>> {
     let mut message = Sc13001::decode(payload).ok()?;
+    apply(&mut message, state, now, region)?;
+    Some(message.encode_to_vec())
+}
+
+pub(crate) fn apply(message: &mut Sc13001, state: &Tickets, now: u32, region: &str) -> Option<()> {
     let info = message.react_chapter.get_or_insert(ReactchapterInfo {
         count: 0,
         active_timestamp: 0,
@@ -148,7 +153,7 @@ pub fn project(payload: &[u8], state: &Tickets, now: u32, region: &str) -> Optio
     } else {
         0
     };
-    Some(message.encode_to_vec())
+    Some(())
 }
 
 pub fn route(

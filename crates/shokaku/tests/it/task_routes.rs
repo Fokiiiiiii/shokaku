@@ -30,17 +30,41 @@ fn tcp_cruise_tasks_fill_missing_login_rows_and_keep_quick_completion() {
                     stop_time: u32::MAX,
                     ..Default::default()
                 });
+                activities.activity_list.push(Activityinfo {
+                    id: 7032,
+                    stop_time: u32::MAX,
+                    ..Default::default()
+                });
                 activities.encode_to_vec()
             }
-            20201 => Sc20201 {
-                info: vec![ActTaskInitList {
-                    act_id: 7031,
-                    tasks: vec![ActTask {
-                        id: 43702,
-                        progress: 7,
-                    }],
-                    finish_ids: vec![43703],
+            20001 => Sc20001 {
+                info: vec![Taskinfo {
+                    id: 7311,
+                    progress: 2,
+                    accept_time: 1_800_000,
+                    submit_time: 0,
                 }],
+            }
+            .encode_to_vec(),
+            20201 => Sc20201 {
+                info: vec![
+                    ActTaskInitList {
+                        act_id: 7031,
+                        tasks: vec![ActTask {
+                            id: 43702,
+                            progress: 7,
+                        }],
+                        finish_ids: vec![43703],
+                    },
+                    ActTaskInitList {
+                        act_id: 7032,
+                        tasks: vec![ActTask {
+                            id: 42,
+                            progress: 5,
+                        }],
+                        finish_ids: vec![],
+                    },
+                ],
             }
             .encode_to_vec(),
             20202..=20204 => Sc20204 {
@@ -50,6 +74,13 @@ fn tcp_cruise_tasks_fill_missing_login_rows_and_keep_quick_completion() {
                         tasks: vec![ActTask {
                             id: 43702,
                             progress: 0,
+                        }],
+                    },
+                    ActTaskList {
+                        act_id: 7032,
+                        tasks: vec![ActTask {
+                            id: 42,
+                            progress: 5,
                         }],
                     },
                     ActTaskList {
@@ -72,7 +103,7 @@ fn tcp_cruise_tasks_fill_missing_login_rows_and_keep_quick_completion() {
     for (file, rows) in [
         (
             "activity_template.json",
-            r#"{"7031":{"type":54,"config_data":[300,308]},"8140":{"type":3,"config_id":111}}"#,
+            r#"{"7031":{"type":54,"config_data":[300,308]},"7032":{"type":54},"7104":{"type":119,"config_id":1,"time":"always"},"8140":{"type":3,"config_id":111}}"#,
         ),
         (
             "battlepass_task_group.json",
@@ -80,7 +111,11 @@ fn tcp_cruise_tasks_fill_missing_login_rows_and_keep_quick_completion() {
         ),
         (
             "task_data_template.json",
-            r#"{"43701":{"target_num":60,"quick_finish":1,"award_display":[[8,59599,60]]},"43702":{"target_num":7,"award_display":[[8,59599,60]]},"43703":{"target_num":1},"43704":{"target_num":1,"quick_finish":1,"award_display":[[8,59599,60]]}}"#,
+            r#"{"7311":{"sub_type":500,"target_num":3},"43701":{"target_num":60,"quick_finish":1,"award_display":[[8,59599,60]]},"43702":{"target_num":7,"award_display":[[8,59599,60]]},"43703":{"target_num":1},"43704":{"target_num":1,"quick_finish":1,"award_display":[[8,59599,60]]}}"#,
+        ),
+        (
+            "dorm3d_set.json",
+            r#"{"drom3d_weekly_task":{"key_value_int":7311}}"#,
         ),
         (
             "battlepass_event_pt.json",
@@ -100,9 +135,9 @@ fn tcp_cruise_tasks_fill_missing_login_rows_and_keep_quick_completion() {
     let (server, state, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));
     let mut doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state).unwrap()).unwrap();
     doc["inventory"] = serde_json::json!({"deltas":[{"kind":"Item","id":15013,"amount":2}]});
-    std::fs::write(&state, serde_json::to_vec(&doc).unwrap()).unwrap();
+    crate::support::state::write(&state, serde_json::to_vec(&doc).unwrap()).unwrap();
     let (server, unauth, mut auth) = common::launch(&path, &state, Some(&data));
     common::login(&mut auth);
     let sync = |auth: &mut std::net::TcpStream| {
@@ -117,11 +152,26 @@ fn tcp_cruise_tasks_fill_missing_login_rows_and_keep_quick_completion() {
         }
     };
     let login = sync(&mut auth);
+    let normal = Sc20001::decode(login[&20001].as_slice()).unwrap();
+    assert_eq!(
+        (
+            normal.info[0].id,
+            normal.info[0].progress,
+            normal.info[0].accept_time
+        ),
+        (7311, 2, 1_800_000)
+    );
     for id in [20202, 20203, 20204] {
         let delta = Sc20204::decode(login[&id].as_slice()).unwrap();
-        assert_eq!(delta.info.len(), 1, "packet {id}");
-        assert_eq!(delta.info[0].act_id, 9999);
+        assert_eq!(
+            delta.info.iter().map(|row| row.act_id).collect::<Vec<_>>(),
+            [7032, 9999],
+            "packet {id}"
+        );
+        assert_eq!(delta.info[0].tasks[0].progress, 5);
     }
+    let activities = Sc11200::decode(login[&11200].as_slice()).unwrap();
+    assert!(!activities.activity_list.iter().any(|row| row.id == 7104));
     let tasks = Sc20201::decode(login[&20201].as_slice()).unwrap();
     let tasks = &tasks.info[0];
     assert_eq!(tasks.finish_ids, [43703]);
@@ -274,9 +324,9 @@ fn tcp_tasks_trigger_progress_submit_and_quick() {
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));
     let mut doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     doc["inventory"] = serde_json::json!({"deltas":[{"kind":"Item","id":15013,"amount":5}]});
-    std::fs::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
     let data = common::gamedata_dir();
     std::fs::write(data.join("task_data_template.json"), r#"{"998001":{"sub_type":2003,"target_num":1,"award_display":{"1":{"1":2,"2":42,"3":2}}},"998002":{"sub_type":2003,"target_num":1,"quick_finish":2,"award_display":{"1":{"1":2,"2":42,"3":3}}}}"#).unwrap();
     let (_server, _unauth, mut auth) = common::launch(&path, &state_path, Some(&data));
@@ -329,7 +379,7 @@ fn tcp_tasks_trigger_progress_submit_and_quick() {
     assert_eq!(response.result, 0);
     assert_eq!(response.award_list[0].number, 3);
     let doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert!(
         doc["tasks"]["entries"]["998001"]["submit_time"]
             .as_u64()

@@ -178,11 +178,16 @@ fn current(ctx: &Ctx<'_>, state: Option<&AutoOps>, now: u32, region: &str) -> Op
 
 pub fn project(payload: &[u8], state: &AutoOps, now: u32, region: &str) -> Option<Vec<u8>> {
     let mut login = Sc13001::decode(payload).ok()?;
+    apply(&mut login, state, now, region)?;
+    Some(login.encode_to_vec())
+}
+
+pub(crate) fn apply(login: &mut Sc13001, state: &AutoOps, now: u32, region: &str) -> Option<()> {
     login.chapter_auto_battle_list = state.battles.iter().map(AutoBattle::packet).collect();
     let day = crate::meowfficer::economy::day(now, region);
     login.time_acc = if state.day == day { state.time_used } else { 0 };
     login.oil = state.oil;
-    Some(login.encode_to_vec())
+    Some(())
 }
 
 pub fn flush(
@@ -242,8 +247,7 @@ pub fn start(
     let now = ctx.clock.unix_seconds();
     let snapshot = Sc13001::decode(ctx.snapshot?.payload(13001)?).ok()?;
     let config = ctx.gamedata?;
-    let inventory =
-        Inventory::from_login(ctx.snapshot?.payload(11003)?, ctx.snapshot?.payload(15001)?)?;
+    let inventory = Inventory::starting(ctx.snapshot?)?;
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let mut state = current(ctx, doc.chapter_auto_ops.as_ref(), now, &doc.region).ok_or(())?;
         let row = campaign_config(config, request.r#type, request.id).ok_or(())?;
@@ -460,8 +464,7 @@ pub fn end(
     let now = ctx.clock.unix_seconds();
     let gamedata = ctx.gamedata?;
     let login = Sc13001::decode(ctx.snapshot?.payload(13001)?).ok()?;
-    let inventory =
-        Inventory::from_login(ctx.snapshot?.payload(11003)?, ctx.snapshot?.payload(15001)?)?;
+    let inventory = Inventory::starting(ctx.snapshot?)?;
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let mut state = current(ctx, doc.chapter_auto_ops.as_ref(), now, &doc.region).ok_or(())?;
         if state.battles.is_empty() {

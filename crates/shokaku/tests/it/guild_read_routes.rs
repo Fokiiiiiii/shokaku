@@ -16,9 +16,9 @@ fn guild_capital_rank_and_public_technology_reply_in_lua_shapes() {
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));
     let mut document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     document["guild_membership"] = serde_json::json!("joined");
-    std::fs::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
     let (server, unauth, mut auth) = common::launch(&path, &state_path, None);
     drop(unauth);
     common::login(&mut auth);
@@ -59,7 +59,7 @@ fn guild_capital_rank_and_public_technology_reply_in_lua_shapes() {
 
     drop((server, auth));
     let stored: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(stored["guild_logistics"]["capital"], 20_000);
     assert_eq!(stored["guild_logistics"]["capital_initialized"], true);
     std::fs::remove_file(state_path).unwrap();

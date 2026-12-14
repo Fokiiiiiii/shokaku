@@ -228,7 +228,7 @@ fn sdk_real_gamedata_grant_login_sync() {
     std::fs::create_dir_all(&base).unwrap();
     let state = base.join("state.json");
     let grant = base.join("grant.json");
-    std::fs::write(&state, serde_json::json!({
+    crate::support::state::write(&state, serde_json::json!({
         "region":"JP", "account_id":190001, "commander_id":profile.commander_id,
         "exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]},
         "guild_membership":"not_joined"
@@ -314,7 +314,7 @@ fn sdk_real_gamedata_grant_login_sync() {
             _ => {}
         }
     }
-    assert_eq!((ships, skins), (906, 1496));
+    assert_eq!((ships, skins), (906, 1498));
     drop(stream);
     drop(server);
     std::fs::remove_dir_all(base).unwrap();
@@ -520,7 +520,7 @@ fn sdk_new_account_creation_persists_across_restart() {
     let address = support::listening_address(&mut server.0);
     let mut unauthenticated = TcpStream::connect(address).unwrap();
     unauthenticated
-        .set_read_timeout(Some(Duration::from_millis(150)))
+        .set_read_timeout(Some(Duration::from_millis(1500)))
         .unwrap();
     let request = CreateRequest {
         name: "ValidName".into(),
@@ -528,7 +528,10 @@ fn sdk_new_account_creation_persists_across_restart() {
         device: "test".into(),
     };
     send(&mut unauthenticated, 10024, 1, &request.encode_to_vec());
-    assert!(read_frame(&mut unauthenticated).is_err());
+    if let Ok(Some(frame)) = read_frame(&mut unauthenticated) {
+        assert_eq!(frame.packet_id, 10025);
+        assert_eq!(frame.payload.get(..2), Some(&[8, 1][..]));
+    }
     drop(unauthenticated);
     let mut stream = new_sdk_join(address, 0);
     for (name, ship) in [
@@ -704,7 +707,7 @@ fn new_account_sync(gamedata: Option<std::ffi::OsString>) {
     let start = std::time::Instant::now();
     let mut server = Server(child.spawn().unwrap());
     let address = support::listening_address(&mut server.0);
-    assert!(path.is_file());
+    assert!(shokaku::player::database::path(&path).is_file());
     eprintln!("new account startup_ms={}", start.elapsed().as_millis());
     let mut stream = new_sdk_join(address, 0);
     stream

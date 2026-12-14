@@ -55,12 +55,16 @@ pub struct TechnologyResearchState {
     pub blueprint_paused: BTreeMap<u32, u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blueprint_ship: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_ship_id: Option<u32>,
     #[serde(default)]
     pub blueprint_level: u32,
     #[serde(default)]
     pub blueprint_exp: u32,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub unlocked_blueprint_ships: std::collections::BTreeMap<u32, Vec<u8>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub blueprint_ids: BTreeMap<u32, u32>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub task_progress: BTreeMap<u32, u32>,
     #[serde(default)]
@@ -72,6 +76,28 @@ pub struct TechnologyResearchState {
 }
 
 impl TechnologyResearchState {
+    pub(crate) fn has_active_ship(&self) -> bool {
+        self.active_ship_id.is_some() || self.blueprint_ship.is_some()
+    }
+    pub(crate) fn unlocked(&self, group: u32) -> bool {
+        self.blueprint_ids.contains_key(&group)
+            || self.unlocked_blueprint_ships.contains_key(&group)
+    }
+
+    pub(crate) fn unlocked_rows<'a>(
+        &'a self,
+        rows: &'a BTreeMap<u32, crate::ship::rows::Row>,
+    ) -> BTreeMap<u32, &'a Vec<u8>> {
+        self.unlocked_blueprint_ships
+            .iter()
+            .map(|(&id, b)| (id, b))
+            .chain(
+                self.blueprint_ids
+                    .iter()
+                    .filter_map(|(&group, id)| Some((group, &rows.get(id)?.body))),
+            )
+            .collect()
+    }
     pub(crate) fn blueprint_ships(&self) -> impl Iterator<Item = &Vec<u8>> {
         self.blueprint_ship
             .iter()
@@ -79,6 +105,13 @@ impl TechnologyResearchState {
     }
 
     pub(crate) fn migrate_blueprint_ship(&mut self) {
+        if let Some(id) = self.active_ship_id.take() {
+            self.blueprint_ids.entry(self.blueprint_id).or_insert(id);
+            self.blueprint_id = 0;
+            self.blueprint_started_at = 0;
+            self.blueprint_level = 0;
+            self.blueprint_exp = 0;
+        }
         if let Some(bytes) = self.blueprint_ship.take() {
             self.unlocked_blueprint_ships
                 .entry(self.blueprint_id)
@@ -105,7 +138,7 @@ impl TechnologyResearchState {
                 .blueprint_ship
                 .as_ref()
                 .is_none_or(|ship| ship.len() <= 131_072)
-            && self.unlocked_blueprint_ships.len() <= 300
+            && self.unlocked_blueprint_ships.len() + self.blueprint_ids.len() <= 300
             && self
                 .unlocked_blueprint_ships
                 .values()
@@ -137,9 +170,7 @@ pub fn start(ctx: &Ctx<'_>, commander: Commander, req: Cs63001) -> Option<Sc6300
     let (duration, costs) = config
         .map(research_costs)
         .unwrap_or((RESEARCH_DURATION_SECONDS, Vec::new()));
-    let inventory = ctx.snapshot.and_then(|snapshot| {
-        Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)
-    });
+    let inventory = ctx.snapshot.and_then(Inventory::starting);
     let result = state.write(Some(commander.0), |doc| {
         if doc
             .technology_research

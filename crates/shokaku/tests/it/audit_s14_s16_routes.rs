@@ -371,6 +371,38 @@ fn audit_s15_shop_spends_configured_currencies_and_projects_minigame_rewards() {
 }
 
 #[test]
+fn captured_commission_keeps_its_running_ship_and_does_not_seed_offers() {
+    let Some(fixture) = Fixture::new() else {
+        return;
+    };
+    let doc = PlayerDocument {
+        gm: Some(GmProgress {
+            commander_level: Some(20),
+            ..Default::default()
+        }),
+        commission_runs: BTreeMap::from([(
+            101,
+            CommissionRun {
+                finish_time: MIDNIGHT + 3600,
+                ship_ids: vec![1],
+                over_time: Some(0),
+                offered: true,
+                completed: false,
+            },
+        )]),
+        ..Default::default()
+    };
+    let state = fixture.init(doc);
+    let frames = fixture.login(&state, MIDNIGHT);
+    let list = Sc13002::decode(frames[&13002][0].as_slice()).unwrap();
+    assert_eq!(list.max_team, 0);
+    assert_eq!(list.collection_list.len(), 1);
+    assert_eq!(list.collection_list[0].id, 101);
+    assert_eq!(list.collection_list[0].finish_time, MIDNIGHT + 3600);
+    assert_eq!(list.collection_list[0].ship_id_list, [1]);
+}
+
+#[test]
 fn audit_s16_commissions_unlock_refresh_and_keep_claimed_rewards_on_login() {
     let Some(fixture) = Fixture::new() else {
         return;
@@ -490,9 +522,8 @@ fn audit_s16_commissions_unlock_refresh_and_keep_claimed_rewards_on_login() {
     assert_eq!(balance(&profile, 16), balance(&base, 16));
     state
         .read(Some(ACCOUNT), |doc| {
-            let academy = doc.academy.as_ref().unwrap();
             for id in &ship_ids {
-                let ship = Shipinfo::decode(academy.ship_updates[id].as_slice()).unwrap();
+                let ship = Shipinfo::decode(doc.trained_ship(*id).unwrap().as_slice()).unwrap();
                 assert_eq!(ship.exp, reward.exp);
             }
         })
@@ -550,9 +581,7 @@ fn audit_s16_commissions_unlock_refresh_and_keep_claimed_rewards_on_login() {
     state
         .read(Some(ACCOUNT), |doc| {
             for id in &ship_ids {
-                let ship =
-                    Shipinfo::decode(doc.academy.as_ref().unwrap().ship_updates[id].as_slice())
-                        .unwrap();
+                let ship = Shipinfo::decode(doc.trained_ship(*id).unwrap().as_slice()).unwrap();
                 assert_eq!(login_ships[id], (ship.level, ship.exp));
             }
         })

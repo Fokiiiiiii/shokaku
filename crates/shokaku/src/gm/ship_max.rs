@@ -64,7 +64,7 @@ pub(crate) fn run(
     let id = key.parse::<u32>().ok();
     let all = key.eq_ignore_ascii_case("all");
     let key = key.to_lowercase();
-    let roster = Roster::new(snapshot, ctx.grant, doc).with_ship_index();
+    let roster = Roster::new(snapshot, ctx.grant, doc);
     let by_instance = id.filter(|id| roster.owned_ids().contains(id));
     let mut matches = Vec::new();
     for &id_owned in roster.owned_ids() {
@@ -121,7 +121,8 @@ pub(crate) fn run(
     for ship in &matches {
         let id = ship.id;
         let bytes = ship.encode_to_vec();
-        doc.ship_advancement.insert(id, bytes.clone());
+        doc.advance_ship(id, bytes.clone())
+            .ok_or_else(|| gm::unavailable(ctx))?;
         if let Some(progress) = doc.ship_development.get_mut(&id) {
             *progress = bytes.clone();
         }

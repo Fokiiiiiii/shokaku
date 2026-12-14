@@ -3,9 +3,10 @@ use crate::{
     network::router::{Commander, Ctx},
     packet::Packet,
     player::document::MeowfficerState,
-    proto::{Cs25012, Sc11003, Sc15001, Sc25013},
+    proto::{Cs25012, Sc25013},
 };
-use prost::Message;
+#[cfg(test)]
+use {crate::proto::Sc11003, prost::Message};
 
 const TALENT_LIMIT: usize = 5;
 
@@ -27,11 +28,7 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, req: Cs25012) -> Option<Sc2501
     if req.commanderid == 0 || req.targetid == 0 {
         return Some(Sc25013 { result: 1 });
     }
-    let resource_payload = snapshot.payload(11003)?;
-    let item_payload = snapshot.payload(15001)?;
-    Sc11003::decode(resource_payload).ok()?;
-    Sc15001::decode(item_payload).ok()?;
-    let inventory = Inventory::from_login(resource_payload, item_payload)?;
+    let inventory = Inventory::starting(snapshot)?;
     let mut result = 1;
     let written = state.write(Some(commander.0), |doc| {
         let Some(cats) = doc.meowfficer.as_mut() else {

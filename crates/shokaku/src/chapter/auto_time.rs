@@ -113,6 +113,11 @@ fn add_time(state: &mut AutoTime, request: &Cs13016, now: u32, day: u64) -> bool
 
 pub fn project(payload: &[u8], state: &AutoTime, now: u32, region: &str) -> Option<Vec<u8>> {
     let mut message = Sc13001::decode(payload).ok()?;
+    apply(&mut message, state, now, region)?;
+    Some(message.encode_to_vec())
+}
+
+pub(crate) fn apply(message: &mut Sc13001, state: &AutoTime, now: u32, region: &str) -> Option<()> {
     message.chapter_auto_ticket_list = state
         .tickets
         .iter()
@@ -127,7 +132,7 @@ pub fn project(payload: &[u8], state: &AutoTime, now: u32, region: &str) -> Opti
     } else {
         0
     };
-    Some(message.encode_to_vec())
+    Some(())
 }
 
 pub fn route(

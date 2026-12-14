@@ -212,7 +212,7 @@ fn check_settlement(period: u32, exp: u32, food_cost: u32, gamedata: Option<&Gam
     assert!(saved_dorm.ship_list.is_empty());
     drop(reloaded);
     fs::remove_file(&path).unwrap();
-    fs::remove_file(path.with_extension("json.lock")).unwrap();
+    fs::remove_file(path.with_extension("redb.lock")).unwrap();
 }
 
 #[test]
@@ -279,7 +279,7 @@ fn dorm_pop_first_poll_uses_login_time_and_harvest_caps_affection() {
         Some(start + 1800)
     );
 
-    let inventory = Inventory::from_login(
+    let inventory = Inventory::import_packets(
         snapshot.payload(11003).unwrap(),
         snapshot.payload(15001).unwrap(),
     )
@@ -328,8 +328,9 @@ fn dorm_pop_first_poll_uses_login_time_and_harvest_caps_affection() {
             }
         };
         assert_eq!(result, 0);
-        let document: PlayerDocument = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        assert_eq!(document.backyard.unwrap().ship_intimacy[&ship], expected);
+        let document: PlayerDocument =
+            serde_json::from_slice(&crate::support::state::read(&path).unwrap()).unwrap();
+        assert_eq!(document.saved_intimacy(ship).unwrap(), expected);
         assert_eq!(
             inventory
                 .effective(&document.inventory.unwrap())

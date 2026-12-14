@@ -40,13 +40,13 @@ fn reload_keeps_overrides_for_newly_acquired_ships() {
         .unwrap();
     drop(state);
     fs::remove_file(&path).unwrap();
-    fs::remove_file(path.with_extension("lock")).unwrap();
+    fs::remove_file(path.with_extension("redb.lock")).unwrap();
 }
 
 fn path() -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     std::env::temp_dir().join(format!(
-        "shokaku-player-test-{}-{}",
+        "shokaku-player-test-{}-{}.json",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ))
@@ -62,6 +62,71 @@ fn profile() -> AuthenticatedProfile {
 
 fn owned() -> BTreeSet<u32> {
     (1..=6).collect()
+}
+
+#[test]
+fn legacy_state_is_imported_once_and_aliases_share_the_lock() {
+    let path = path();
+    let db = crate::player::database::path(&path);
+    fs::write(&path, STATE).unwrap();
+    let state = PlayerState::load(&path, Region::Jp, profile(), &owned()).unwrap();
+    assert!(PlayerState::load(&db, Region::Jp, profile(), &owned()).is_err());
+    assert!(
+        state
+            .write(Some(190001), |doc| {
+                doc.ship_locks.insert(1, true);
+                doc.ship_preferences.insert(1, 1);
+                Ok::<_, ()>(())
+            })
+            .unwrap()
+            .is_ok()
+    );
+    assert!(matches!(
+        state.write(Some(190001), |doc| {
+            doc.ship_locks.clear();
+            doc.ship_preferences.clear();
+            Err::<(), _>(())
+        }),
+        Some(Err(StoreError::Rejected(())))
+    ));
+    drop(state);
+    assert_eq!(fs::read(&path).unwrap(), STATE.as_bytes());
+    fs::write(&path, b"invalid legacy data").unwrap();
+    let state = PlayerState::load(&path, Region::Jp, profile(), &owned()).unwrap();
+    state
+        .read(Some(190001), |doc| {
+            assert_eq!(doc.ship_locks.get(&1), Some(&true));
+            assert_eq!(doc.ship_preferences.get(&1), Some(&1));
+        })
+        .unwrap();
+    drop(state);
+    let tables = crate::player::database::dump_file(&db).unwrap();
+    assert_eq!(tables["ship_locks"]["value"]["1"], true);
+    assert_eq!(tables["ship_preferences"]["value"]["1"], 1);
+    fs::remove_file(path).unwrap();
+    fs::remove_file(&db).unwrap();
+    fs::remove_file(db.with_extension("redb.lock")).unwrap();
+}
+
+#[test]
+fn new_account_starts_without_legacy_input() {
+    let path = path();
+    let db = crate::player::database::path(&path);
+    let state = PlayerState::load(&path, Region::Jp, profile(), &owned()).unwrap();
+    assert_eq!(
+        state.read(Some(190001), |doc| doc.commander_id),
+        Some(190001)
+    );
+    assert!(!path.exists());
+    drop(state);
+    let reopened = PlayerState::load(&db, Region::Jp, profile(), &owned()).unwrap();
+    assert_eq!(
+        reopened.read(Some(190001), |doc| doc.ship_locks.is_empty()),
+        Some(true)
+    );
+    drop(reopened);
+    fs::remove_file(&db).unwrap();
+    fs::remove_file(db.with_extension("redb.lock")).unwrap();
 }
 
 fn request(vanguard: Vec<u32>, main: Vec<u32>) -> Frame {
@@ -311,7 +376,8 @@ fn exercise_update_persists_and_reloads() {
     assert_eq!(success.packet_id, 18_009);
     assert_eq!(success.packet_index, 0xabcd);
     assert_eq!(success.payload, [8, 0]);
-    let stored = std::fs::read_to_string(&path).unwrap();
+    let stored =
+        serde_json::to_string(&crate::player::database::inspect(&path).unwrap().unwrap()).unwrap();
     let value: serde_json::Value = serde_json::from_str(&stored).unwrap();
     assert_eq!(
         value["exercise"]["vanguard_ship_id_list"],
@@ -430,7 +496,8 @@ fn rival_replacement_persists_consumption_targets_and_candidate_pool() {
             .id,
         200001
     );
-    let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let stored: serde_json::Value =
+        serde_json::Value::Object(crate::player::database::inspect(&path).unwrap().unwrap());
     assert_eq!(stored["exercise"]["flash_target_count"], 2);
     assert_eq!(
         stored["exercise"]["target_list"].as_array().unwrap().len(),
@@ -438,6 +505,7 @@ fn rival_replacement_persists_consumption_targets_and_candidate_pool() {
     );
     assert_eq!(stored["exercise_rivals"].as_array().unwrap().len(), 2);
 
+    let path = crate::player::database::path(&path);
     let moved = path.with_extension("saved");
     std::fs::rename(&path, &moved).unwrap();
     std::fs::create_dir(&path).unwrap();
@@ -483,11 +551,11 @@ fn invalid_fleet_and_failed_persistence_preserve_state() {
     std::fs::write(&path, STATE).unwrap();
     let owned = owned();
     let state = PlayerState::load(&path, Region::Jp, profile(), &owned).unwrap();
-    let original = std::fs::read(&path).unwrap();
+    let original = crate::player::database::inspect(&path).unwrap();
     assert_eq!(update(&state, vec![], vec![1]).payload, [8, 1]);
     assert_eq!(update(&state, vec![1, 2, 3, 4], vec![5]).payload, [8, 1]);
     assert_eq!(update(&state, vec![999], vec![1]).payload, [8, 1]);
-    assert_eq!(std::fs::read(&path).unwrap(), original);
+    assert_eq!(crate::player::database::inspect(&path).unwrap(), original);
     assert!(
         state
             .respond(
@@ -501,6 +569,7 @@ fn invalid_fleet_and_failed_persistence_preserve_state() {
             )
             .is_none()
     );
+    let path = crate::player::database::path(&path);
     let moved = path.with_extension("saved");
     std::fs::rename(&path, &moved).unwrap();
     std::fs::create_dir(&path).unwrap();
@@ -574,7 +643,8 @@ fn ship_lock_and_exercise_share_atomic_persisted_progress() {
     assert_eq!(lock_test(&state, &unlock, &owned).unwrap().payload, [8, 0]);
     let fleet = update(&state, vec![1, 2], vec![3]);
     assert_eq!(fleet.payload, [8, 0]);
-    let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let stored: serde_json::Value =
+        serde_json::Value::Object(crate::player::database::inspect(&path).unwrap().unwrap());
     assert_eq!(
         stored["ship_locks"],
         serde_json::json!({"1": false, "2": true})

@@ -81,7 +81,7 @@ fn snapshot_cats_and_boxes_are_shared_by_refresh_and_lock() {
         20
     );
     let state: shokaku::player::document::PlayerDocument =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(state.meowfficer.unwrap().commanders[&7].is_locked, 1);
     drop(server);
     std::fs::remove_file(state_path).unwrap();

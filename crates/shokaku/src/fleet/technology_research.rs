@@ -10,7 +10,7 @@ use crate::{
 };
 
 const INVALID: u32 = 1;
-const RESEARCH_POOL_ID: u32 = 2;
+pub(super) const RESEARCH_POOL_ID: u32 = 2;
 const REFRESH_TYPE: u32 = 1;
 const SERVER_DAY_OFFSET_SECONDS: u32 = 8 * 60 * 60;
 const MAX_FOCUS: u32 = 9;
@@ -111,13 +111,8 @@ pub(crate) fn project_research(
         state.refreshed_day != 0
             && state.refreshed_day == now.saturating_add(SERVER_DAY_OFFSET_SECONDS) / 86_400,
     );
-    let offers = refresh_list(state);
-    for pool in offers {
-        if let Some(existing) = packet.refresh_list.iter_mut().find(|row| row.id == pool.id) {
-            *existing = pool;
-        } else {
-            packet.refresh_list.push(pool);
-        }
+    if !state.offers.is_empty() {
+        packet.refresh_list = refresh_list(state);
     }
     if state.focus != 0
         && !packet
@@ -136,37 +131,17 @@ pub(crate) fn project_research(
             pool.target = state.focus;
         }
         for offer in &mut pool.technologys {
-            offer.time = if state.refresh_id == pool.id && state.tech_id == offer.id {
-                state.finish_time
-            } else {
-                0
-            };
+            offer.time = 0;
         }
     }
     if state.tech_id != 0 {
-        let index = packet
-            .refresh_list
-            .iter()
-            .position(|pool| pool.id == state.refresh_id)
-            .unwrap_or_else(|| {
-                packet.refresh_list.push(Technologyrefresh {
-                    id: state.refresh_id,
-                    target: state.focus,
-                    technologys: Vec::new(),
-                });
-                packet.refresh_list.len() - 1
-            });
-        let pool = &mut packet.refresh_list[index];
-        if !pool
-            .technologys
-            .iter()
-            .any(|offer| offer.id == state.tech_id)
-        {
-            pool.technologys.push(Technologyinfo {
+        packet.queue.insert(
+            0,
+            Technologyinfo {
                 id: state.tech_id,
                 time: state.finish_time,
-            });
-        }
+            },
+        );
     }
 }
 
@@ -317,19 +292,25 @@ pub(crate) fn seed_catchup(
         use prost::Message;
         crate::proto::Sc63000::decode(snapshot.payload(63000)?).ok()
     }) {
-        if state.catchup_version == 0 {
-            state.catchup_version = base.catchup.version;
-            state.catchup_target = base.catchup.target;
-        }
-        for version in base.catchup.pursuings {
-            let counts = state.catchup_counts.entry(version.version).or_default();
-            counts.entry(0).or_insert(version.number);
-            for group in version.dr_numbers {
-                counts.entry(group.id).or_insert(group.number);
-            }
-        }
+        import_catchup(state, base.catchup);
     }
     state.catchup_selected = true;
+}
+pub(super) fn import_catchup(
+    state: &mut TechnologyResearchState,
+    base: crate::proto::Technologycatchup,
+) {
+    if state.catchup_version == 0 {
+        state.catchup_version = base.version;
+        state.catchup_target = base.target;
+    }
+    for version in base.pursuings {
+        let counts = state.catchup_counts.entry(version.version).or_default();
+        counts.entry(0).or_insert(version.number);
+        for group in version.dr_numbers {
+            counts.entry(group.id).or_insert(group.number);
+        }
+    }
 }
 
 pub(crate) fn settle_rewards(
@@ -460,8 +441,6 @@ pub(crate) fn settle_rewards(
 pub fn finish(ctx: &Ctx<'_>, commander: Commander, req: Cs63003) -> Option<Sc63004> {
     let now = ctx.clock.unix_seconds();
     let snapshot = ctx.snapshot?;
-    let resources = &snapshot.frame(11003)?.payload;
-    let items = &snapshot.frame(15001)?.payload;
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let state = doc.technology_research.get_or_insert_with(Default::default);
         if state.tech_id != req.tech_id
@@ -471,7 +450,7 @@ pub fn finish(ctx: &Ctx<'_>, commander: Commander, req: Cs63003) -> Option<Sc630
         {
             return Err(());
         }
-        let inventory = Inventory::from_login(resources, items).ok_or(())?;
+        let inventory = Inventory::starting(snapshot).ok_or(())?;
         let ledger = doc.inventory.get_or_insert_with(Default::default);
         seed_catchup(state, Some(snapshot));
         let data = ctx.gamedata.ok_or(())?;

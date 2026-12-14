@@ -126,8 +126,6 @@ pub fn finish_research_queue(
 ) -> Option<Sc63016> {
     let now = ctx.clock.unix_seconds();
     let snapshot = ctx.snapshot?;
-    let resources = &snapshot.frame(11003)?.payload;
-    let items = &snapshot.frame(15001)?.payload;
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let state = doc.technology_research.get_or_insert_with(Default::default);
         let ready = state
@@ -135,12 +133,23 @@ pub fn finish_research_queue(
             .iter()
             .take_while(|entry| entry.finish_time <= now)
             .count();
-        if ready == 0 {
+        let active_ready = state.tech_id != 0 && state.finish_time <= now;
+        if ready == 0 && !active_ready {
             return Err(());
         }
-        let inventory = Inventory::from_login(resources, items).ok_or(())?;
+        let inventory = Inventory::starting(snapshot).ok_or(())?;
         let ledger = doc.inventory.get_or_insert_with(Default::default);
-        let completed: Vec<_> = state.queue.drain(..ready).collect();
+        let mut completed: Vec<_> = state.queue.drain(..ready).collect();
+        if active_ready {
+            completed.push(ResearchQueueEntry {
+                id: state.tech_id,
+                finish_time: state.finish_time,
+            });
+            completed.sort_by_key(|entry| entry.finish_time);
+            state.tech_id = 0;
+            state.refresh_id = 0;
+            state.finish_time = 0;
+        }
         seed_catchup(state, Some(snapshot));
         let data = ctx.gamedata.ok_or(())?;
         let event = catchup_activity(data, now, &doc.region, snapshot);
@@ -185,9 +194,7 @@ pub fn start_blueprint_development(
         state.migrate_blueprint_ship();
         if state.blueprint_id != 0
             || state.blueprint_cold_time > now
-            || state
-                .unlocked_blueprint_ships
-                .contains_key(&req.blueprint_id)
+            || state.unlocked(req.blueprint_id)
         {
             return Err(());
         }
@@ -249,10 +256,15 @@ pub fn blueprint_projection(
     (state.blueprint_id != 0).then_some(crate::proto::Bluprintinfo {
         id: state.blueprint_id,
         ship_id: state
-            .blueprint_ship
-            .as_ref()
-            .and_then(|bytes| crate::proto::Shipinfo::decode(bytes.as_slice()).ok())
-            .map_or(0, |ship| ship.id),
+            .active_ship_id
+            .or_else(|| {
+                state
+                    .blueprint_ship
+                    .as_ref()
+                    .and_then(|bytes| crate::proto::Shipinfo::decode(bytes.as_slice()).ok())
+                    .map(|ship| ship.id)
+            })
+            .unwrap_or(0),
         start_time: state.blueprint_started_at,
         blue_print_level: state.blueprint_level,
         exp: state.blueprint_exp,
@@ -263,13 +275,14 @@ pub fn blueprint_projection(
 pub(crate) fn project_blueprints(
     packet: &mut crate::proto::Sc63100,
     state: &crate::fleet::technology_start::TechnologyResearchState,
+    rows: &std::collections::BTreeMap<u32, crate::ship::rows::Row>,
 ) {
     use crate::proto::{Bluprintinfo, Shipinfo};
     let active = blueprint_projection(state).into_iter();
     let unlocked = state
-        .unlocked_blueprint_ships
-        .iter()
-        .filter_map(|(&id, bytes)| {
+        .unlocked_rows(rows)
+        .into_iter()
+        .filter_map(|(id, bytes)| {
             let ship = Shipinfo::decode(bytes.as_slice()).ok()?;
             let strength = ship.strength_list.first();
             Some(Bluprintinfo {

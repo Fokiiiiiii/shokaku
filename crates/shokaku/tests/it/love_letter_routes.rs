@@ -41,7 +41,7 @@ fn login_restores_love_letter_groups_when_item_count_is_unchanged() {
     std::fs::write(&path, output).unwrap();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let profile = snapshot.authenticated_profile(190001).unwrap();
-    std::fs::write(
+    crate::support::state::write(
         &state_path,
         serde_json::json!({
             "region": "JP",
@@ -175,7 +175,7 @@ fn social_screen_data_routes_require_auth_and_return_empty_lists() {
     assert!(response.letter_list.is_empty());
     assert!(response.converted_letter_list.is_empty());
     let document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert!(document.get("love_letter").is_none());
     std::fs::remove_file(state_path).unwrap();
 }
@@ -219,7 +219,7 @@ fn missing_repaired_love_letter_body_fails_without_consuming_legacy_item() {
     let snapshot = Snapshot::load(&snapshot_path, Region::Jp, 190001).unwrap();
     let profile = snapshot.authenticated_profile(190001).unwrap();
     let state_path = std::env::temp_dir().join(format!("shokaku-love-repair-state-{id}.json"));
-    std::fs::write(
+    crate::support::state::write(
         &state_path,
         serde_json::json!({
             "region": "JP",
@@ -280,7 +280,7 @@ fn missing_repaired_love_letter_body_fails_without_consuming_legacy_item() {
     .unwrap();
     assert_eq!(check.years, [2022, 2023]);
     let document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert!(document["inventory"].is_null());
     assert!(document["mailbox"].is_null());
     drop(server);
@@ -299,7 +299,7 @@ fn love_letter_saved_snapshot_is_restored_after_restart() {
     let (server, state_path, _, _) = common::start(&path, &snapshot);
     drop(server);
     let mut document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     document["love_letter"] = serde_json::json!({
         "medals": {"42": {"exp": 599, "level": 1}},
         "letters": {"42": [7, 7]},
@@ -307,7 +307,7 @@ fn love_letter_saved_snapshot_is_restored_after_restart() {
         "converted": [{"item_id": 10, "group_id": 42, "year": 2025}],
         "rewarded": [3]
     });
-    std::fs::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
     let gamedata = common::gamedata_dir();
     std::fs::write(
         gamedata.join("lover_character_template.json"),

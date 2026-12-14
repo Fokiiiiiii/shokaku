@@ -152,7 +152,7 @@ fn operate(
 pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs25028) -> Option<Sc25029> {
     let base = meowfficer::state(ctx, commander)?;
     let snapshot = ctx.snapshot?;
-    let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
+    let inventory = Inventory::starting(snapshot)?;
     let templates: Vec<_> = ctx.gamedata?.commander_templates().cloned().collect();
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let mut state = doc.meowfficer.clone().unwrap_or(base);
@@ -207,7 +207,7 @@ mod tests {
 
     #[test]
     fn operations_apply_daily_flags_experience_and_rewards() {
-        let inventory = Inventory::from_login(
+        let inventory = Inventory::import_packets(
             &Sc11003::default().encode_to_vec(),
             &Sc15001::default().encode_to_vec(),
         )

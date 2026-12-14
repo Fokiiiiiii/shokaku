@@ -67,7 +67,7 @@ fn cooperative_boss_settles_experience_rewards_and_costs_once() {
         clock: &FixedClock(1_773_200_000),
     };
     let router = routes::router();
-    let inventory = Inventory::from_login(
+    let inventory = Inventory::import_packets(
         snapshot.payload(11003).unwrap(),
         snapshot.payload(15001).unwrap(),
     )
@@ -225,7 +225,7 @@ fn cooperative_boss_persists_selected_commander_experience() {
         clock: &FixedClock(1_777_000_000),
     };
     let router = routes::router();
-    let inventory = Inventory::from_login(
+    let inventory = Inventory::import_packets(
         snapshot.payload(11003).unwrap(),
         snapshot.payload(15001).unwrap(),
     )
@@ -396,7 +396,7 @@ fn cooperative_boss_rejects_snapshot_fleet_after_saved_formation_changes() {
         clock: &FixedClock(1_777_000_000),
     };
     let router = routes::router();
-    let inventory = Inventory::from_login(
+    let inventory = Inventory::import_packets(
         snapshot.payload(11003).unwrap(),
         snapshot.payload(15001).unwrap(),
     )
@@ -618,7 +618,8 @@ fn exercise_npcs_refresh_and_persist_win_loss_score_and_attempts() {
     assert_eq!(saved.target_list[0].id, opponent);
     assert_eq!(saved.fight_count, initial.fight_count - 2);
     assert_eq!(saved.flash_target_count, 1);
-    let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let doc: serde_json::Value =
+        serde_json::from_slice(&crate::support::state::read(&path).unwrap()).unwrap();
     assert_eq!(doc["exercise_npc"]["attacks"], 2);
     assert_eq!(doc["exercise_npc"]["wins"], 1);
     let clock = FixedClock(boundary);
@@ -969,14 +970,14 @@ fn new_server_shop_grants_jp_rewards_and_projects_them_on_relogin() {
             assert_eq!(frames[1].packet_id, 12042);
         }
     }
-    let before = std::fs::read(&path).unwrap();
+    let before = crate::support::state::read(&path).unwrap();
     assert_ne!(
         Sc26044::decode(buy(1, 305051)[0].payload.as_slice())
             .unwrap()
             .result,
         0
     );
-    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(crate::support::state::read(&path).unwrap(), before);
     let rejected: Sc12003 = request(
         &router,
         &ctx,
@@ -988,7 +989,7 @@ fn new_server_shop_grants_jp_rewards_and_projects_them_on_relogin() {
         },
     );
     assert_ne!(rejected.result, 0);
-    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(crate::support::state::read(&path).unwrap(), before);
     let built: Sc12003 = request(
         &router,
         &ctx,
@@ -1001,7 +1002,7 @@ fn new_server_shop_grants_jp_rewards_and_projects_them_on_relogin() {
     );
     assert_eq!(built.result, 0);
     assert_eq!(built.build_info.len(), 4);
-    let after = std::fs::read(&path).unwrap();
+    let after = crate::support::state::read(&path).unwrap();
     let before_doc: serde_json::Value = serde_json::from_slice(&before).unwrap();
     let after_doc: serde_json::Value = serde_json::from_slice(&after).unwrap();
     assert_eq!(before_doc["inventory"], after_doc["inventory"]);
@@ -1016,7 +1017,7 @@ fn new_server_shop_grants_jp_rewards_and_projects_them_on_relogin() {
         },
     );
     assert_ne!(rejected.result, 0);
-    assert_eq!(std::fs::read(&path).unwrap(), after);
+    assert_eq!(crate::support::state::read(&path).unwrap(), after);
     drop(state);
     let state = PlayerState::load(&path, Region::Jp, profile, snapshot.owned_ship_ids()).unwrap();
     let login = Frame {

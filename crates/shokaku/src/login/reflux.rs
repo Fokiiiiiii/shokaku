@@ -209,10 +209,7 @@ fn apply_claim(
 ) -> Option<bool> {
     let player = ctx.player_state?;
     let snapshot = ctx.snapshot?;
-    let base = crate::inventory::ledger::Inventory::from_login(
-        snapshot.payload(11003)?,
-        snapshot.payload(15001)?,
-    )?;
+    let base = crate::inventory::ledger::Inventory::starting(snapshot)?;
     let result = player.write(Some(commander.0), |doc| {
         let mut ledger = doc.inventory.clone().unwrap_or_default();
         let grants = awards

@@ -96,6 +96,6 @@ fn island_card_social_round_trip() {
     assert_eq!((card.good_num, card.good_flag, card.label_flag), (1, 1, 1));
     assert_eq!((card.label_list[0].id, card.label_list[0].num), (1, 1));
     let state: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(state_path).unwrap()).unwrap();
     assert_eq!(state["island_card_social"]["word"], "こんにちは");
 }

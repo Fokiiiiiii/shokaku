@@ -295,7 +295,7 @@ mod tests {
             ..Default::default()
         }
         .encode_to_vec();
-        Inventory::from_login(&resources, &items).unwrap()
+        Inventory::import_packets(&resources, &items).unwrap()
     }
 
     fn facts<'a>(

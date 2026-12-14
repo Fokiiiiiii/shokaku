@@ -97,7 +97,7 @@ fn gm_mail_is_received_claimed_once_and_deleted() {
     }
     drop((auth, unauth, server));
     let saved: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(saved["mailbox"]["inbox"], serde_json::json!({}));
     std::fs::remove_file(state_path).unwrap();
     for file in [
@@ -122,7 +122,7 @@ fn mail_lists_restore_page_filters_and_archive() {
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));
     let mut doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     let first = MailInfo {
         id: 1,
         date: 1,
@@ -159,7 +159,7 @@ fn mail_lists_restore_page_filters_and_archive() {
         attachment_list: vec![],
     };
     doc["mailbox"] = serde_json::json!({"inbox": {"1": first.encode_to_vec(), "2": second.encode_to_vec()}, "archive": {"3": archived.encode_to_vec()}});
-    std::fs::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
     let (server, unauth, mut auth) = common::launch(&path, &state_path, None);
     common::login(&mut auth);
     for (kind, begin, end, expected) in [

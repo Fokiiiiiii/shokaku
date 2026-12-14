@@ -110,7 +110,7 @@ pub fn unlock(
         }
     }
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
-        let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, doc).with_ship_index();
+        let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, doc);
         for ship in roster
             .owned_ids()
             .iter()

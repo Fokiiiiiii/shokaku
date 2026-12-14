@@ -36,7 +36,7 @@ fn applied_combat_ui_survives_projection() {
     );
 
     let document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     let state: AttireState = serde_json::from_value(document["attire"].clone()).unwrap();
     let payload = attire_packets::project(snapshot.payload(11003).unwrap(), &state).unwrap();
     assert_eq!(Sc11003::decode(payload.as_slice()).unwrap().battle_ui, 101);

@@ -162,12 +162,7 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs13507) -> Option<Re
             .unwrap_or(0);
         let id = state.read(Some(commander.0), |doc| {
             highest
-                .max(
-                    doc.support_shop
-                        .as_ref()
-                        .and_then(|support| support.ships.keys().next_back().copied())
-                        .unwrap_or(0),
-                )
+                .max(doc.reward_ships().map(|(id, _)| *id).max().unwrap_or(0))
                 .checked_add(1)
         })??;
         Some(crate::shop::protocols::build_ship(
@@ -180,10 +175,7 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs13507) -> Option<Re
         None
     };
     let inventory = if matches!(drop.r#type, 1 | 2) {
-        Some(crate::inventory::ledger::Inventory::from_login(
-            snapshot.payload(11003)?,
-            snapshot.payload(15001)?,
-        )?)
+        Some(crate::inventory::ledger::Inventory::starting(snapshot)?)
     } else {
         None
     };
@@ -219,15 +211,16 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs13507) -> Option<Re
             }
             4 => {
                 let ship = ship.as_ref().ok_or(())?;
-                let support = doc.support_shop.get_or_insert_with(Default::default);
-                if support.ships.contains_key(&ship.id) || support.ships.len() >= 4096 {
+                if doc.reward_ships().any(|(id, _)| *id == ship.id)
+                    || doc.reward_ships().count() >= 4096
+                {
                     return Err(());
                 }
-                support.ships.insert(ship.id, ship.encode_to_vec());
+                doc.insert_reward_ship(ship.id, ship.encode_to_vec());
             }
             _ => return Err(()),
         }
-        state.received.insert(key);
+        doc.remaster_awards.as_mut().ok_or(())?.received.insert(key);
         Ok(())
     })?;
     Some(match result {

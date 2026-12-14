@@ -103,15 +103,14 @@ fn dockyard_changes_survive_reload_and_skin_removal() {
                             skin_id: 3002,
                         },
                     );
-                doc.equipment_skin_deltas.insert(3001, 1);
-                doc.inventory
-                    .get_or_insert_with(Default::default)
-                    .deltas
-                    .push(shokaku::inventory::ledger::Delta {
-                        kind: shokaku::inventory::ledger::DropKind::Item,
-                        id: 16501,
-                        amount: 1,
-                    });
+                doc.equipment_skin_rows.insert(
+                    3001,
+                    prost::Message::encode_to_vec(&shokaku::proto::Equipskininfo {
+                        id: 3001,
+                        count: 1,
+                    }),
+                );
+                crate::support::state::grant_item(doc, 16501);
                 Ok::<_, ()>(())
             })
             .unwrap()
@@ -269,7 +268,7 @@ fn dockyard_changes_survive_reload_and_skin_removal() {
     );
     let upgraded = state
         .read(Some(commander.0), |doc| {
-            shokaku::wire::WireMessage::parse(&doc.ship_advancement[&ship_id]).unwrap()
+            shokaku::wire::WireMessage::parse(&doc.ship_rows[&ship_id].body).unwrap()
         })
         .unwrap();
     assert_eq!(upgraded.last_varint(3), Some(2));
@@ -298,11 +297,11 @@ fn dockyard_changes_survive_reload_and_skin_removal() {
         state
             .write(Some(commander.0), |doc| {
                 let mut ship =
-                    shokaku::wire::WireMessage::parse(&doc.ship_advancement[&ship_id]).unwrap();
+                    shokaku::wire::WireMessage::parse(&doc.ship_rows[&ship_id].body).unwrap();
                 ship.set_varint(3, 105);
                 ship.set_varint(19, 105);
                 ship.set_varint(4, 0);
-                doc.ship_advancement.insert(ship_id, ship.encode());
+                doc.ship_rows.get_mut(&ship_id).unwrap().body = ship.encode();
                 Ok::<_, ()>(())
             })
             .unwrap()
@@ -317,22 +316,26 @@ fn dockyard_changes_survive_reload_and_skin_removal() {
 
     let saved = state
         .read(Some(commander.0), |doc| {
-            shokaku::wire::WireMessage::parse(&doc.ship_advancement[&ship_id]).unwrap()
+            shokaku::wire::WireMessage::parse(&doc.ship_rows[&ship_id].body).unwrap()
         })
         .unwrap();
     assert_eq!(saved.last_varint(2), Some(target_template as u64));
     assert_eq!(saved.last_varint(19), Some(110));
     assert_eq!(
         state.read(Some(commander.0), |doc| {
-            doc.ship_equipment_build.as_ref().unwrap().ships[&ship_id][&1].skin_id
+            doc.saved_ship_slots(ship_id).unwrap()[&1].skin_id
         }),
         Some(3001)
     );
     assert_eq!(
         state.read(Some(commander.0), |doc| doc
-            .equipment_skin_deltas
+            .equipment_skin_rows
             .get(&3001)
-            .copied()),
+            .map(|bytes| {
+                <shokaku::proto::Equipskininfo as prost::Message>::decode(bytes.as_slice())
+                    .unwrap()
+                    .count
+            })),
         Some(None)
     );
     for equip_id in [equipment_id, 0] {
@@ -353,10 +356,8 @@ fn dockyard_changes_survive_reload_and_skin_removal() {
         );
         assert_eq!(
             state.read(Some(commander.0), |doc| doc
-                .ship_equipment_build
-                .as_ref()
-                .unwrap()
-                .ships[&ship_id][&1]
+                .saved_ship_slots(ship_id)
+                .unwrap()[&1]
                 .skin_id),
             Some(3001)
         );
@@ -491,9 +492,13 @@ fn dockyard_changes_survive_reload_and_skin_removal() {
     );
     assert_eq!(
         reloaded.read(Some(commander.0), |doc| doc
-            .equipment_skin_deltas
+            .equipment_skin_rows
             .get(&3001)
-            .copied()),
+            .map(|bytes| {
+                <shokaku::proto::Equipskininfo as prost::Message>::decode(bytes.as_slice())
+                    .unwrap()
+                    .count
+            })),
         Some(Some(1))
     );
     fs::remove_file(state_path).unwrap();

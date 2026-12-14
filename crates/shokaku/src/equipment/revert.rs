@@ -1,13 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use prost::Message;
 use serde_json::Value;
 
 use crate::equipment::upgrade::EquipmentState;
 use crate::inventory::ledger::{Cost, Drop, DropKind, Inventory, Ledger};
 use crate::network::router::{Commander, Ctx};
 use crate::packet::Packet;
-use crate::proto::{Cs14010, Sc14001, Sc14011};
+use crate::proto::{Cs14010, Sc14011};
 
 const REVERT_ITEM: u32 = 15007;
 const MAX_LEVELS: usize = 100;
@@ -133,16 +132,13 @@ fn evaluate(
 
 pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs14010) -> Option<Sc14011> {
     let snapshot = ctx.snapshot?;
-    let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
-    let mut base = BTreeMap::<u32, u32>::new();
-    for item in Sc14001::decode(snapshot.payload(14001)?).ok()?.equip_list {
-        let count = base.entry(item.id).or_default();
-        *count = count.checked_add(item.count)?;
-    }
+    let inventory = Inventory::starting(snapshot)?;
+    let bag = snapshot.payload(14001)?;
     let data = ctx.gamedata?;
     let rows = &data.equipment_templates;
     let gold_limit = u64::try_from(data.gameset("max_gold")?.key_value).ok()?;
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
+        let base = doc.bag_counts(bag).ok_or(())?;
         let (state, ledger) = evaluate(
             request.equip_id,
             rows,
@@ -153,7 +149,7 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs14010) -> Option<Sc
             gold_limit,
         )
         .ok_or(())?;
-        doc.equipment = Some(state);
+        *doc.equipment_mut() = state;
         doc.inventory = Some(ledger);
         Ok::<_, ()>(())
     })?;

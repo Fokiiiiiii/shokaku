@@ -22,7 +22,19 @@ pub(super) struct Accounts {
 impl Accounts {
     pub(super) fn load(addresses: &[SocketAddr]) -> Result<Self, Box<dyn Error>> {
         let account = local_account()?;
-        let sdk_account = sdk_account()?;
+        let mut sdk_account = sdk_account()?;
+        if env::var_os("SHOKAKU_SDK_TRUST").is_some_and(|value| value == "1")
+            && let Some(account) = sdk_account.take()
+        {
+            if addresses.iter().any(|address| !address.ip().is_loopback()) {
+                return Err(io::Error::new(
+                    ErrorKind::InvalidInput,
+                    "SDK UID trust requires a loopback listener",
+                )
+                .into());
+            }
+            sdk_account = Some(account.with_trusted_uid());
+        }
         let registration_id = match env::var("SHOKAKU_LOCAL_REGISTER_ID") {
             Ok(value) => Some(value.parse::<NonZeroU32>().map_err(|_| {
                 io::Error::new(ErrorKind::InvalidInput, "invalid SHOKAKU_LOCAL_REGISTER_ID")
@@ -85,14 +97,64 @@ impl Accounts {
             state_path,
             account_id,
         } = self;
-        let mut snapshot = env::var_os("SHOKAKU_LOGIN_SNAPSHOT")
-            .map(|path| {
-                let account_id = account_id.ok_or_else(|| {
-                    io::Error::new(ErrorKind::InvalidInput, "snapshot requires a local account")
-                })?;
-                Snapshot::load(path, region, account_id)
-            })
-            .transpose()?;
+        use shokaku::login::tables::Source;
+        let source = match (state_path, account_id) {
+            (Some(path), Some(id)) => {
+                shokaku::login::tables::source(std::path::Path::new(path), region, *id)?
+            }
+            _ => Source::Uninitialized,
+        };
+        let mut snapshot = match source {
+            Source::Saved(snapshot) => Some(snapshot),
+            Source::Empty => {
+                let saved = state_path
+                    .as_ref()
+                    .map(|p| shokaku::player::database::inspect(std::path::Path::new(p)))
+                    .transpose()?
+                    .flatten()
+                    .and_then(|mut d| d.remove("account_creation"));
+                saved
+                    .map(|v| {
+                        let c: shokaku::login::account_creation::AccountCreation =
+                            serde_json::from_value(v)?;
+                        c.snapshot(region, gamedata)
+                            .ok_or_else(|| io::Error::other("invalid saved account creation"))
+                    })
+                    .transpose()?
+            }
+            Source::Uninitialized if env::var_os("SHOKAKU_LOGIN_SNAPSHOT").is_none() => {
+                match state_path
+                    .as_ref()
+                    .map(|path| shokaku::player::store::legacy(std::path::Path::new(path)))
+                    .transpose()?
+                    .flatten()
+                {
+                    Some(bytes) => {
+                        let doc: shokaku::player::document::PlayerDocument =
+                            serde_json::from_slice(&bytes)?;
+                        doc.account_creation
+                            .map(|c| {
+                                c.snapshot(region, gamedata).ok_or_else(|| {
+                                    io::Error::new(
+                                        ErrorKind::InvalidData,
+                                        "invalid saved account creation",
+                                    )
+                                })
+                            })
+                            .transpose()?
+                    }
+                    None => None,
+                }
+            }
+            Source::Uninitialized => env::var_os("SHOKAKU_LOGIN_SNAPSHOT")
+                .map(|path| {
+                    let id = account_id.ok_or_else(|| {
+                        io::Error::new(ErrorKind::InvalidInput, "snapshot requires a local account")
+                    })?;
+                    Snapshot::load(path, region, id)
+                })
+                .transpose()?,
+        };
         if let Some(snapshot) = &mut snapshot {
             snapshot.set_gm(gm);
         }

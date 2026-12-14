@@ -18,9 +18,9 @@ fn world_port_repair_spends_currency_and_persists() {
     let (server, state_path, _, _) = common::start(&path, &snapshot);
     drop(server);
     let mut document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     document["world"] = serde_json::json!({"map_id":5,"enter_map_id":2,"camp":1,"action_power":100,"action_power_extra":0,"last_recover_timestamp":0,"exchange_count":0,"row":4,"column":4,"ship_ids":[ship],"ship_hp":{ship.to_string():4000},"world_items":{"100":1000}});
-    std::fs::write(&state_path, document.to_string()).unwrap();
+    crate::support::state::write(&state_path, document.to_string()).unwrap();
     let (server, _, mut auth) = common::launch(&path, &state_path, None);
     common::login(&mut auth);
     common::send(

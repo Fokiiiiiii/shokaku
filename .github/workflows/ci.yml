@@ -1,0 +1,32 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --workspace --all-targets
+      - run: cargo test --locked --workspace
+      - run: cargo run --locked -p shokaku -- --version
+      - name: Android pure-Java checks
+        run: |
+          javac --release 17 -d "$RUNNER_TEMP/checks" \
+            android/app/src/test/java/UpdateCheckerChecks.java android/app/src/main/java/sh/foki/shokaku/UpdateChecker.java \
+            android/app/src/test/java/PaletteContrast.java android/app/src/main/java/sh/foki/shokaku/Palette.java \
+            android/app/src/test/java/LogRedactionChecks.java android/app/src/main/java/sh/foki/shokaku/LogRedaction.java
+          java -cp "$RUNNER_TEMP/checks" sh.foki.shokaku.UpdateCheckerChecks
+          java -cp "$RUNNER_TEMP/checks" sh.foki.shokaku.PaletteContrast
+          java -cp "$RUNNER_TEMP/checks" sh.foki.shokaku.LogRedactionChecks

@@ -39,7 +39,7 @@ pub fn route(
     request: Cs21012,
 ) -> Option<Sc21013> {
     let snapshot = ctx.snapshot?;
-    let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
+    let inventory = Inventory::starting(snapshot)?;
     let config = &ctx.gamedata?.island;
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         if request.r#type != 0 {

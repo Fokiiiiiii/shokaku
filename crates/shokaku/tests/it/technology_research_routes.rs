@@ -4,8 +4,8 @@ use prost::Message;
 use shokaku::{
     login::{Region, snapshot::Snapshot},
     proto::{
-        Cs63001, Cs63003, Cs63005, Cs63007, Cs63009, Cs63013, Sc63002, Sc63004, Sc63006, Sc63008,
-        Sc63010, Sc63014,
+        Cs63001, Cs63003, Cs63005, Cs63007, Cs63009, Cs63013, Cs63015, Sc63002, Sc63004, Sc63006,
+        Sc63008, Sc63010, Sc63014, Sc63016,
     },
     protocol::read_frame,
 };
@@ -75,13 +75,14 @@ fn development_and_item_unlock_share_roster_without_blocking_other_development()
         std::fs::write(data.join(format!("{name}.json")), contents).unwrap();
     }
     let mut doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     doc["technology_research"] = serde_json::json!({
         "tech_id": 0, "refresh_id": 0, "finish_time": 0,
         "queue": [{"id": 1, "finish_time": u32::MAX}]
     });
-    doc["tasks"] = serde_json::json!({ "entries": { "99901": { "progress": 0, "accept_time": 1, "submit_time": 0 } }});
-    std::fs::write(&state_path, doc.to_string()).unwrap();
+    doc["tasks"]["entries"]["99901"] =
+        serde_json::json!({"progress":0,"accept_time":1,"submit_time":0});
+    crate::support::state::write(&state_path, doc.to_string()).unwrap();
     let (server, _, mut auth) = common::launch(&path, &state_path, Some(&data));
     common::login(&mut auth);
     let started: Sc63201 = route(&mut auth, 63200, Cs63200 { blueprint_id: 10 });
@@ -120,18 +121,18 @@ fn development_and_item_unlock_share_roster_without_blocking_other_development()
     assert_eq!(pursued.result, 0);
     drop((server, auth));
     let mut doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     doc["technology_research"]["blueprint_cold_time"] = 0.into();
-    std::fs::write(&state_path, doc.to_string()).unwrap();
+    crate::support::state::write(&state_path, doc.to_string()).unwrap();
     let (server, _, mut auth) = common::launch(&path, &state_path, Some(&data));
     common::login(&mut auth);
     let started: Sc63201 = route(&mut auth, 63200, Cs63200 { blueprint_id: 12 });
     assert_eq!(started.result, 0);
     drop((server, auth));
     let mut doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     doc["technology_research"]["blueprint_started_at"] = (started.time - 60).into();
-    std::fs::write(&state_path, doc.to_string()).unwrap();
+    crate::support::state::write(&state_path, doc.to_string()).unwrap();
     let (server, _, mut auth) = common::launch(&path, &state_path, Some(&data));
     common::login(&mut auth);
     let accelerated: Sc63211 = route(
@@ -215,7 +216,7 @@ fn completed_research_is_claimed_once_and_saves_reward() {
         std::process::id(),
         profile.commander_id
     ));
-    std::fs::write(
+    crate::support::state::write(
         &state_path,
         serde_json::json!({
             "region": "JP",
@@ -249,14 +250,15 @@ fn completed_research_is_claimed_once_and_saves_reward() {
     drop(unauth);
     common::login(&mut auth);
     let restored = research_login(&mut auth);
-    assert!(restored.queue.is_empty());
-    assert!(restored.refresh_list.iter().any(|pool| {
-        pool.id == 2
-            && pool
-                .technologys
-                .iter()
-                .any(|offer| (offer.id, offer.time) == (1, 1))
-    }));
+    assert_eq!(restored.queue.len(), 1);
+    assert_eq!((restored.queue[0].id, restored.queue[0].time), (1, 1));
+    assert!(
+        restored
+            .refresh_list
+            .iter()
+            .flat_map(|pool| &pool.technologys)
+            .all(|offer| offer.time == 0)
+    );
 
     common::send(
         &mut auth,
@@ -301,7 +303,7 @@ fn completed_research_is_claimed_once_and_saves_reward() {
     assert!(duplicate.common_list.is_empty());
 
     let stored: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(stored["technology_research"]["tech_id"], 0);
     assert!(
         stored["inventory"]["deltas"]
@@ -310,6 +312,22 @@ fn completed_research_is_claimed_once_and_saves_reward() {
             .iter()
             .any(|row| row["id"] == 1 && row["amount"] == 600)
     );
+    drop((server, auth));
+    let mut stored = stored;
+    stored["technology_research"]["tech_id"] = 1.into();
+    stored["technology_research"]["refresh_id"] = 2.into();
+    stored["technology_research"]["finish_time"] = 2.into();
+    stored["technology_research"]["queue"] = serde_json::json!([{"id": 1, "finish_time": 1}]);
+    crate::support::state::write(&state_path, stored.to_string()).unwrap();
+    let (server, _, mut auth) = common::launch(&path, &state_path, Some(&data));
+    common::login(&mut auth);
+    assert_eq!(research_login(&mut auth).queue.len(), 2);
+    let claimed: Sc63016 = route(&mut auth, 63015, Cs63015 { id: 1 });
+    assert_eq!(claimed.result, 0);
+    assert_eq!(claimed.drops.len(), 2);
+    let duplicate: Sc63016 = route(&mut auth, 63015, Cs63015 { id: 1 });
+    assert_ne!(duplicate.result, 0);
+    assert!(duplicate.drops.is_empty());
     drop((server, auth));
     std::fs::remove_file(state_path).unwrap();
     std::fs::remove_file(path).unwrap();
@@ -411,7 +429,6 @@ fn focused_research_candidates_and_active_timer_survive_login() {
     common::login(&mut auth);
     let after = research_login(&mut auth);
     assert_eq!(after.refresh_flag, 1);
-    assert!(after.queue.is_empty());
     assert_eq!((after.catchup.version, after.catchup.target), (7, 89904));
     assert!(
         after
@@ -426,15 +443,12 @@ fn focused_research_candidates_and_active_timer_survive_login() {
         .find(|pool| pool.id == 2)
         .unwrap()
         .technologys;
+    assert!(offers.iter().any(|row| row.id == 1801));
+    assert!(offers.iter().all(|row| row.time == 0));
+    assert_eq!(after.queue.len(), 1);
     assert_eq!(
-        offers.iter().find(|row| row.id == 1801).unwrap().time,
-        started.time
-    );
-    assert!(
-        offers
-            .iter()
-            .filter(|row| row.id != 1801)
-            .all(|row| row.time == 0)
+        (after.queue[0].id, after.queue[0].time),
+        (1801, started.time)
     );
     drop((server, auth));
     std::fs::remove_file(state_path).unwrap();
@@ -513,7 +527,7 @@ fn research_refresh_focus_start_and_stop_follow_lua_flow() {
 
     drop((server, auth));
     let stored: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(stored["technology_research"]["tech_id"], 0);
     assert_eq!(stored["technology_research"]["focus"], 1);
     assert_eq!(
@@ -579,7 +593,7 @@ fn queue_moves_running_research_and_delays_next_project() {
     assert_eq!(second.time, first.time + 21_600);
     drop((server, auth));
     let stored: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(stored["technology_research"]["queue"][0]["id"], 1);
     assert_eq!(
         stored["technology_research"]["queue"][0]["finish_time"],

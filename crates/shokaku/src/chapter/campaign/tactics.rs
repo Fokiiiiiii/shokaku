@@ -26,8 +26,7 @@ pub(super) fn use_strategy(
     let strategy = data.world_config("strategy_data_template", id).ok_or(())?;
     let kind = num(strategy, "type", 0);
     if matches!((kind, id), (2, 18) | (7, 1000 | 1001)) {
-        let roster = crate::login::roster::Roster::new(ctx.snapshot.ok_or(())?, ctx.grant, doc)
-            .with_ship_index();
+        let roster = crate::login::roster::Roster::new(ctx.snapshot.ok_or(())?, ctx.grant, doc);
         let template = data.chapter_templates.get(&chapter.id).ok_or(())?;
         response.ai_act_list.push(
             apply_targeted_strategy(chapter, template, request, |group, id| {

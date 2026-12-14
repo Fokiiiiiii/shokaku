@@ -479,7 +479,7 @@ fn set_count(
     }
     update(ctx, commander, |doc| {
         if let Stock::Equipment = kind {
-            let equipment = doc.equipment.get_or_insert_with(Default::default);
+            let equipment = doc.equipment_mut();
             equipment.counts.insert(id, count);
             if !equipment.valid() {
                 return Err(Error::new(409, "equipment override limit reached"));

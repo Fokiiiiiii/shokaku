@@ -33,11 +33,11 @@ fn inform_and_theme_author_return_client_contract_responses() {
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));
     let mut saved: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     saved["commander"] =
         serde_json::json!({"name": "Current Author", "renamed_at": 0, "flagship_skin_id": 301051});
     saved["attire"] = serde_json::json!({"icon_frame": 601});
-    std::fs::write(&state_path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&saved).unwrap()).unwrap();
     let (server, mut auth) = launch_authenticated(&path, &state_path);
 
     common::send(
@@ -87,7 +87,7 @@ fn guild_operation_and_assault_fleet_persist_valid_changes() {
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));
     let mut document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     document["guild_membership"] = serde_json::json!("joined");
     let guild = shokaku::proto::Sc60000 {
         guild: shokaku::proto::GuildInfo {
@@ -103,7 +103,7 @@ fn guild_operation_and_assault_fleet_persist_valid_changes() {
         },
     };
     document["guild_info"] = serde_json::json!(guild.encode_to_vec());
-    std::fs::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
     let (server, mut auth) = launch_authenticated(&path, &state_path);
 
     common::send(
@@ -139,7 +139,7 @@ fn guild_operation_and_assault_fleet_persist_valid_changes() {
 
     drop((server, auth));
     let mut stored: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(stored["guild_requests"]["operations"]["chapter_id"], 1);
     assert_eq!(stored["guild_requests"]["operations"]["capital"], 19_000);
     assert_eq!(
@@ -152,7 +152,7 @@ fn guild_operation_and_assault_fleet_persist_valid_changes() {
         .unwrap_or(0);
     let new_equipment = if old == 101 { 102 } else { 101 };
     stored["ship_equipment"] = serde_json::json!({ (ship_id.to_string()): {"1": new_equipment} });
-    std::fs::write(&state_path, serde_json::to_vec(&stored).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&stored).unwrap()).unwrap();
     let (server, mut auth) = launch_authenticated(&path, &state_path);
     common::send(&mut auth, 60037, 23, &[8, 0]);
     let guild =
@@ -183,9 +183,9 @@ fn guild_event_and_assault_fleet_reads_return_client_shapes() {
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));
     let mut document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     document["guild_membership"] = serde_json::json!("joined");
-    std::fs::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
     let (server, mut auth) = launch_authenticated(&path, &state_path);
     common::send(
         &mut auth,
@@ -250,7 +250,7 @@ fn guild_event_and_assault_fleet_reads_return_client_shapes() {
 
     drop((server, auth));
     let stored: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(stored["guild_requests"]["mission"]["fleets"][0][0], ship_id);
     std::fs::remove_file(state_path).unwrap();
     std::fs::remove_file(path).unwrap();

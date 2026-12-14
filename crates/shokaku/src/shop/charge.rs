@@ -596,16 +596,14 @@ fn free_charge(
                             .any(|id| data.ship_template(id).map(|ship| ship.group_type) == group)
                     {
                         pushes.extend(
-                            crate::gm::command::grant_ships(ctx, doc, Some(reward))
+                            crate::gm::command::grant_ships(ctx, doc, Some(reward), false)
                                 .map_err(|_| PAYMENT_DISABLED)?
                                 .pushes,
                         );
                     }
                 }
                 9 => {
-                    let delta = doc.equipment_skin_deltas.entry(reward).or_default();
-                    *delta = delta
-                        .checked_add(i64::from(number))
+                    crate::ship::dockyard::adjust_equip_skin(doc, reward, i64::from(number))
                         .ok_or(PAYMENT_DISABLED)?;
                     equipment_skins_changed = true;
                 }
@@ -641,7 +639,7 @@ fn free_charge(
                 });
             }
         }
-        let inventory = Inventory::from_login(resources, items).ok_or(PAYMENT_DISABLED)?;
+        let inventory = Inventory::starting(snapshot).ok_or(PAYMENT_DISABLED)?;
         let ledger = inventory
             .grant(&doc.inventory.clone().unwrap_or_default(), &drops)
             .map_err(|_| PAYMENT_DISABLED)?;
@@ -677,9 +675,9 @@ fn free_charge(
             }
         }
         if equipment_skins_changed {
-            let payload = crate::inventory::ledger::project_equipment_skins(
+            let payload = crate::inventory::equipment_skins::login(
+                doc,
                 snapshot.payload(14101).ok_or(PAYMENT_DISABLED)?,
-                &doc.equipment_skin_deltas,
             )
             .ok_or(PAYMENT_DISABLED)?;
             pushes.push(Push {
@@ -836,9 +834,7 @@ pub fn exchange_code(
             return Ok::<_, u32>((RESULT_CODE_REDEEMED, None));
         }
         let snapshot = ctx.snapshot.ok_or(RESULT_FAILED)?;
-        let resources = snapshot.payload(11003).ok_or(RESULT_FAILED)?;
-        let items = snapshot.payload(15001).ok_or(RESULT_FAILED)?;
-        let inventory = Inventory::from_login(resources, items).ok_or(RESULT_FAILED)?;
+        let inventory = Inventory::starting(snapshot).ok_or(RESULT_FAILED)?;
         let next = inventory
             .grant(
                 &doc.inventory.clone().unwrap_or_default(),
@@ -850,6 +846,7 @@ pub fn exchange_code(
             )
             .map_err(|_| RESULT_FAILED)?;
         let effective = inventory.effective(&next);
+        let resources = snapshot.payload(11003).ok_or(RESULT_FAILED)?;
         let projected = crate::inventory::ledger::project_resources(resources, &effective)
             .ok_or(RESULT_FAILED)?;
         let resource_list = Sc11003::decode(projected.as_slice())
@@ -1218,8 +1215,11 @@ mod tests {
                 .iter()
                 .any(|entry| entry.shop_id == Some(3) && entry.pay_count == Some(2))
         );
-        let saved: serde_json::Value =
-            serde_json::from_slice(&fs::read(_temp.0.join("state.json")).unwrap()).unwrap();
+        let saved: serde_json::Value = serde_json::Value::Object(
+            crate::player::database::inspect(&_temp.0.join("state.json"))
+                .unwrap()
+                .unwrap(),
+        );
         assert_eq!(saved["charge_state"]["purchases"]["2"], 1);
     }
 

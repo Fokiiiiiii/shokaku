@@ -22,7 +22,7 @@ fn game_room_coin_routes_persist_and_reject_replays() {
         r#"{"game_coin_max":{"key_value":40},"game_coin_initial":{"key_value":10}}"#,
     )
     .unwrap();
-    std::fs::write(&state_path, serde_json::json!({"region":"JP","account_id":190001,"commander_id":profile.commander_id,"exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]},"guild_membership":"not_joined","game_room_push":Sc26120::default().encode_to_vec()}).to_string()).unwrap();
+    crate::support::state::write(&state_path, serde_json::json!({"region":"JP","account_id":190001,"commander_id":profile.commander_id,"exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]},"guild_membership":"not_joined","game_room_push":Sc26120::default().encode_to_vec()}).to_string()).unwrap();
     let (_server, _unauth, mut client) = common::launch(&path, &state_path, Some(&data));
     common::login(&mut client);
     for (id, payload) in [
@@ -37,7 +37,7 @@ fn game_room_coin_routes_persist_and_reject_replays() {
             Sc26123::decode(response.payload.as_slice()).unwrap().result
         };
         assert_eq!(result, 0);
-        let before = std::fs::read(&state_path).unwrap();
+        let before = crate::support::state::read(&state_path).unwrap();
         common::send(&mut client, id, 2, &payload);
         let response = read_frame(&mut client).unwrap().unwrap();
         let result = if id == 26128 {
@@ -46,7 +46,7 @@ fn game_room_coin_routes_persist_and_reject_replays() {
             Sc26123::decode(response.payload.as_slice()).unwrap().result
         };
         assert_ne!(result, 0);
-        assert_eq!(std::fs::read(&state_path).unwrap(), before);
+        assert_eq!(crate::support::state::read(&state_path).unwrap(), before);
     }
     common::send(&mut client, 26124, 3, &Cs26124 { times: 0 }.encode_to_vec());
     assert_ne!(

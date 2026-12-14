@@ -1,11 +1,7 @@
 use crate::runtime::frame_log::FrameLog;
 use shokaku::{
     bootstrap::{update_check::Gateway, version_check::VersionCheckSettings},
-    login::{
-        Lobby, Region,
-        new_account::{self, NewAccount},
-        snapshot::Snapshot,
-    },
+    login::{Lobby, Region, snapshot::Snapshot},
     network::heartbeat,
     network::router::{Ctx, Router, SystemClock},
     network::session::Session,
@@ -146,21 +142,16 @@ impl Handlers {
         let (owner, snapshot) = if let Some(cached) = self.created_snapshot.get() {
             cached
         } else {
-            let creation = self
-                .player_state
-                .as_ref()
-                .as_ref()?
-                .read(Some(id), |doc| doc.account_creation.clone())??;
+            let state = self.player_state.as_ref().as_ref()?;
+            let creation = state.read(Some(id), |doc| doc.account_creation.clone())??;
             self.created_snapshot.get_or_init(|| {
-                let account = NewAccount {
-                    name: creation.name,
-                    ship_id: creation.ship_id,
-                    account_id: creation.id,
-                    now: creation.created_at,
-                };
-                let snapshot = match self.gamedata.as_ref().as_ref() {
-                    Some(data) => new_account::generate_created(account, data, self.region),
-                    None => new_account::generate_created_without_data(account, self.region),
+                let snapshot = match state.prepared_login_source(
+                    self.region,
+                    self.grant.as_ref().as_ref(),
+                    self.gamedata.as_ref().as_ref(),
+                ) {
+                    Ok(shokaku::login::tables::Source::Saved(snapshot)) => Some(snapshot),
+                    _ => None,
                 }
                 .map(|mut snapshot| {
                     snapshot.set_gm(self.gm);
@@ -271,7 +262,7 @@ impl Handlers {
                 let snapshot = snapshot?;
                 let Some(state) = self.player_state.as_ref().as_ref() else {
                     if let Some(grant) = self.grant.as_ref().as_ref() {
-                        return shokaku::login::projection::project_with_data(
+                        return shokaku::login::projection::sync(
                             snapshot,
                             id,
                             frame,
@@ -292,7 +283,7 @@ impl Handlers {
                 let _ = shokaku::backyard::pop::seed_for_login(ctx, id);
                 state
                     .read(Some(id), |doc| {
-                        shokaku::login::projection::project_with_data(
+                        shokaku::login::projection::sync(
                             snapshot,
                             id,
                             frame,
@@ -449,7 +440,7 @@ mod tests {
             doc.account_creation = Some(AccountCreation {
                 id,
                 name: "Player".into(),
-                ship_id: new_account::starter_ships(Region::Jp)[0],
+                ship_id: shokaku::login::new_account::starter_ships(Region::Jp)[0],
                 created_at: 1_700_000_000,
             });
             Ok(())
@@ -486,7 +477,7 @@ mod tests {
             assert_eq!(level(first), 25);
         });
         drop((clone, handlers));
-        std::fs::remove_file(&path).unwrap();
-        std::fs::remove_file(path.with_extension("json.lock")).unwrap();
+        std::fs::remove_file(shokaku::player::database::path(&path)).unwrap();
+        std::fs::remove_file(path.with_extension("redb.lock")).unwrap();
     }
 }

@@ -34,7 +34,7 @@ fn research_start_returns_and_persists_completion_time() {
 
     drop((server, auth));
     let stored: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(stored["technology_research"]["tech_id"], 1);
     assert_eq!(stored["technology_research"]["refresh_id"], 1);
     assert_eq!(stored["technology_research"]["finish_time"], started.time);
@@ -78,7 +78,7 @@ fn research_start_charges_configured_cost_and_uses_configured_time() {
     assert_eq!(reply.result, 0);
     assert!((before + 120..=before + 125).contains(&reply.time));
     let stored: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(stored["inventory"]["deltas"][0]["id"], 15009);
     assert_eq!(stored["inventory"]["deltas"][0]["amount"], -1);
     drop((server, auth));

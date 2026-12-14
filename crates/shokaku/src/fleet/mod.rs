@@ -1,5 +1,8 @@
+pub mod academy_rows;
 pub mod formation;
+pub mod handbook_rows;
 pub mod naval_academy;
+pub mod research_rows;
 pub(crate) mod routes;
 pub mod skill_academy;
 pub mod tactical_lessons;

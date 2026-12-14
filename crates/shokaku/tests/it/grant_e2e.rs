@@ -54,7 +54,7 @@ fn transact(
 }
 
 fn read_doc(path: &Path) -> serde_json::Value {
-    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+    serde_json::from_slice(&crate::support::state::read(path).unwrap()).unwrap()
 }
 
 #[test]
@@ -68,7 +68,7 @@ fn grant_end_to_end_persists_and_extends_granted_roster() {
     let (dir, config) = common::grant_fixture(&[12001, 12010]);
     let state = dir.join("player-state.json");
     let profile = snapshot.authenticated_profile(190001).unwrap();
-    fs::write(&state, serde_json::json!({
+    crate::support::state::write(&state, serde_json::json!({
         "region":"JP", "account_id":190001, "commander_id":profile.commander_id,
         "exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]},
         "guild_membership":"not_joined"
@@ -321,15 +321,17 @@ fn grant_end_to_end_persists_and_extends_granted_roster() {
     );
     assert_eq!(read_frame(&mut stream).unwrap().unwrap().packet_id, 17004);
     let saved = read_doc(&state);
-    assert_eq!(saved["ship_locks"][chosen.to_string()], true);
-    assert_eq!(saved["ship_names"][chosen.to_string()]["name"], "Renamed");
-    assert_eq!(saved["ship_skins"][chosen.to_string()]["skin_id"], 12201);
-    assert_eq!(saved["ship_preferences"][chosen.to_string()], 1);
+    let body: Vec<u8> =
+        serde_json::from_value(saved["ship_rows"][chosen.to_string()]["body"].clone()).unwrap();
+    let row = shokaku::wire::WireMessage::parse(&body).unwrap();
+    assert_eq!(row.last_varint(8), Some(1));
+    assert_eq!(row.length_delimited(17), Some(&b"Renamed"[..]));
+    assert_eq!(row.last_varint(15), Some(12201));
+    assert_eq!(row.last_varint(20), Some(1));
     drop(stream);
     drop(server);
 
-    let (server, _, mut stream) =
-        common::launch_with_grant(&snapshot_path, &state, Some(&dir), Some(&config));
+    let (server, _, mut stream) = common::launch_from_redb(&state, Some(&dir), Some(&config));
     common::login(&mut stream);
     let restarted = sync(&mut stream);
     assert_eq!(ids(&restarted), expected);
@@ -542,7 +544,7 @@ fn granted_ship_group_like_sends_push() {
     let (dir, config) = common::grant_fixture(&[12001]);
     let state = dir.join("player-state.json");
     let profile = snapshot.authenticated_profile(190001).unwrap();
-    fs::write(&state, serde_json::json!({
+    crate::support::state::write(&state, serde_json::json!({
         "region":"JP", "account_id":190001, "commander_id":profile.commander_id,
         "exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]},
         "guild_membership":"not_joined"

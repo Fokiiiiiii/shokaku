@@ -50,9 +50,9 @@ fn island_plant_tech_routes_persist() {
         ..Default::default()
     });
     let mut doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     doc["island"]["snapshot"] = serde_json::to_value(island.encode_to_vec()).unwrap();
-    std::fs::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
     let data = common::gamedata_dir();
     std::fs::write(data.join("island_formula.json"), r#"{"1":{"workload":10,"stamina_cost":0,"production_limit":1,"unlock_type":77,"drop_display":[[2,3]]}}"#).unwrap();
     std::fs::write(data.join("island_technology_template.json"), r#"{"10":{"formula_id":1,"island_level":1,"auto_finish":0,"sys_unlock":[],"tech_repeat":[0,0]}}"#).unwrap();

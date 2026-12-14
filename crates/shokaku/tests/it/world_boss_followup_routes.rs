@@ -18,9 +18,9 @@ fn world_boss_followup_routes_cover_hp_check_claim_and_overtime() {
     let (server, state_path, _, _) = common::start(&path, &snapshot);
     drop(server);
     let mut doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     doc["world_boss"] = serde_json::json!({"summon_pt_old": 200});
-    std::fs::write(&state_path, doc.to_string()).unwrap();
+    crate::support::state::write(&state_path, doc.to_string()).unwrap();
     let (server, _, mut auth) = common::launch(&path, &state_path, None);
     common::login(&mut auth);
     common::send(&mut auth, 34501, 11, &Cs34501 { r#type: 0 }.encode_to_vec());
@@ -121,9 +121,9 @@ fn world_boss_followup_routes_cover_hp_check_claim_and_overtime() {
     drop(auth);
     drop(server);
     let mut document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     document["world_boss"]["boss"]["hp"] = serde_json::json!(0);
-    std::fs::write(&state_path, document.to_string()).unwrap();
+    crate::support::state::write(&state_path, document.to_string()).unwrap();
 
     let (_server, _, mut auth) = common::launch(&path, &state_path, None);
     common::login(&mut auth);
@@ -171,7 +171,7 @@ fn world_boss_followup_routes_cover_hp_check_claim_and_overtime() {
 
     drop(auth);
     let document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(document["world_meta"]["meta_points"]["970702"], 100);
     assert!(document["world_boss"]["boss"].is_null());
     std::fs::remove_file(state_path).unwrap();
@@ -186,9 +186,9 @@ fn world_boss_current_template_follows_configured_period() {
     let (server, state_path, _, _) = common::start(std::path::Path::new(&path), &snapshot);
     drop(server);
     let mut document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     document["world_boss"] = serde_json::json!({"summon_pt":100});
-    std::fs::write(&state_path, document.to_string()).unwrap();
+    crate::support::state::write(&state_path, document.to_string()).unwrap();
     let data = common::gamedata_dir();
     std::fs::write(data.join("world_joint_boss_template.json"),
         r#"{"23":{"state":[[[2020,1,1],[0,0,0]],[[2021,1,1],[0,0,0]]]},"24":{"state":[[[2025,1,1],[0,0,0]],[[2099,1,1],[0,0,0]]]}}"#,

@@ -58,7 +58,7 @@ fn boss_rush_trace_checks_fleet_and_starts_configured_stage() {
     )
     .unwrap();
     let mut state: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     state["activity_permanent"] = serde_json::json!({"fleets": {
         "51402": Activityinfo {
             id: 51402,
@@ -66,7 +66,7 @@ fn boss_rush_trace_checks_fleet_and_starts_configured_stage() {
             ..Default::default()
         }.encode_to_vec()
     }});
-    std::fs::write(&state_path, state.to_string()).unwrap();
+    crate::support::state::write(&state_path, state.to_string()).unwrap();
     let (server, _, mut auth) =
         common::launch_with_grant(&path, &state_path, Some(&dir), Some(&grant));
     common::login(&mut auth);
@@ -120,9 +120,9 @@ fn boss_rush_trace_checks_fleet_and_starts_configured_stage() {
     assert_ne!(receive::<Sc40004>(&mut auth, 40004, 88).result, 0);
     drop((server, auth));
     let state: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     let ledger: Ledger = serde_json::from_value(state["inventory"].clone()).unwrap();
-    let inventory = Inventory::from_login(
+    let inventory = Inventory::import_packets(
         snapshot.payload(11003).unwrap(),
         snapshot.payload(15001).unwrap(),
     )
@@ -342,9 +342,9 @@ fn ultimate_reward_resolves_pack_and_grants_equipment_once() {
     };
     drop((server, auth));
     let mut doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state).unwrap()).unwrap();
     doc["mini_games"] = serde_json::json!({"hubs":{"58": {"used_cnt": 7, "available_cnt": 0, "ultimate": 0, "maxscores": []}}});
-    std::fs::write(&state, serde_json::to_vec(&doc).unwrap()).unwrap();
+    crate::support::state::write(&state, serde_json::to_vec(&doc).unwrap()).unwrap();
     let data = state.with_extension("ultimate-data");
     std::fs::create_dir_all(&data).unwrap();
     for (table, value) in [
@@ -389,7 +389,8 @@ fn ultimate_reward_resolves_pack_and_grants_equipment_once() {
         }
         drop((server, auth));
     }
-    let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+    let doc: serde_json::Value =
+        serde_json::from_slice(&crate::support::state::read(&state).unwrap()).unwrap();
     assert_eq!(doc["equipment"]["counts"]["150420"], 1);
     std::fs::remove_file(state).unwrap();
     std::fs::remove_dir_all(data).unwrap();

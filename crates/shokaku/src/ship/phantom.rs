@@ -17,10 +17,11 @@ fn developed_level(
     research: &crate::fleet::technology_start::TechnologyResearchState,
     id: u32,
 ) -> u32 {
-    if research
-        .blueprint_ship
-        .as_ref()
-        .is_some_and(|bytes| Shipinfo::decode(bytes.as_slice()).is_ok_and(|ship| ship.id == id))
+    if research.active_ship_id == Some(id)
+        || research
+            .blueprint_ship
+            .as_ref()
+            .is_some_and(|bytes| Shipinfo::decode(bytes.as_slice()).is_ok_and(|ship| ship.id == id))
     {
         research.blueprint_level
     } else {
@@ -54,7 +55,7 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs12210) -> Option<Sc
     let result = (|| {
         let snapshot = ctx.snapshot?;
         let state = ctx.player_state?;
-        let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
+        let inventory = Inventory::starting(snapshot)?;
         let blueprint = snapshot
             .payload(63100)
             .and_then(|v| Sc63100::decode(v).ok());
@@ -118,6 +119,7 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs12210) -> Option<Sc
                 .entry(ship.id)
                 .or_default()
                 .insert(request.skin_shadow_id);
+            doc.store_shadow_skins(ship.id).ok_or(())?;
             Ok::<_, ()>(())
         })
     })();

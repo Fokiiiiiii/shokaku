@@ -132,7 +132,7 @@ fn city_rebuild_gets_builds_recruits_and_upgrades_buffs() {
     assert_eq!(data.info.unwrap().builds, vec![102]);
 
     let state: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(state["city_rebuild"]["cities"]["50116"]["pt"], 794);
     drop((auth, server));
     std::fs::remove_file(state_path).unwrap();

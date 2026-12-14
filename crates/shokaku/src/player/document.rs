@@ -95,6 +95,38 @@ pub struct SkillLesson {
 #[serde(deny_unknown_fields)]
 pub struct PlayerDocument {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_fields: Option<Vec<crate::login::field_order::Slot>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cat_fields: Option<Vec<crate::login::field_order::Slot>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cat_usage: Option<u32>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub login_wire_forms: BTreeMap<u16, crate::login::wire_form::Form>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub story_main: BTreeSet<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_limits: Option<BTreeMap<u32, crate::inventory::item_rows::Limit>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub manga_words: BTreeMap<u32, Vec<u32>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub empty_permanent_list: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock_rows: Option<crate::login::clock_rows::ClockRows>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commander_stats: Option<crate::login::profile_stats::Stats>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handbook_rows: Option<crate::fleet::handbook_rows::HandbookRows>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub formation_fields: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_slots: Option<Vec<crate::login::profile_rows::Slot>>,
+    #[serde(default)]
+    pub account_rows_version: u32,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub capacities: BTreeMap<u32, u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant_dock_increase: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub support_shop: Option<SupportShopState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skill_academy: Option<SkillAcademyState>,
@@ -112,6 +144,10 @@ pub struct PlayerDocument {
     pub normal_shop: Option<crate::shop::normal::NormalShopState>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub shop_activity_points: BTreeMap<u32, u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity_order: Option<Vec<crate::activity::rows::Slot>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub activity_rows: BTreeMap<u32, crate::activity::rows::Row>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity_boss_marks: Option<crate::activity::world_boss_progress::BossMarks>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -132,20 +168,32 @@ pub struct PlayerDocument {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[serde(deserialize_with = "crate::chapter::campaign::session::deserialize_session")]
     pub chapter_session: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub chapter_session_current: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chapter_react_active: Option<(u32, u32)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chapter_owned_fields: Option<u16>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chapter_battle_update: Vec<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chapter_repairs: Option<(u64, u32)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chapter_records_changed: Option<bool>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub chapter_auto_records: BTreeMap<u32, u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chapter_daily: Option<(u64, u32)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_rows: Option<crate::chapter::daily_rows::DailyRows>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub chapter_clear_days: BTreeMap<u32, u64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub chapter_dropped_ships: BTreeMap<u32, BTreeSet<u32>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub chapter_progress: BTreeMap<u32, Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chapter_layout: Option<Vec<crate::chapter::rows::Slot>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chapter_auto_time: Option<crate::chapter::auto_time::AutoTime>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -163,7 +211,11 @@ pub struct PlayerDocument {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tutorial: Option<crate::player::tutorial::TutorialState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub equipment_layout: Option<crate::equipment::bag::Layout>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub equipment: Option<crate::equipment::upgrade::EquipmentState>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub weapons_pristine: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spweapons: Option<crate::equipment::spweapon::SpWeaponState>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -190,6 +242,10 @@ pub struct PlayerDocument {
     pub guide_progress: Option<crate::player::guide_progress::GuideProgress>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mailbox: Option<crate::mail::lists::Mailbox>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mail_counts: Option<(u32, u32)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compensation_counts: Option<(u32, u32)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mail_storage_level: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -257,6 +313,8 @@ pub struct PlayerDocument {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub commission_runs: BTreeMap<u32, crate::operations::commission_run::CommissionRun>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commission_list: Option<crate::operations::commission_run::CommissionList>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commission_daily: Option<crate::operations::commission_run::CommissionDaily>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commission_completion_count: Option<u32>,
@@ -282,7 +340,17 @@ pub struct PlayerDocument {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub technology_research: Option<crate::fleet::technology_start::TechnologyResearchState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub research_rows: Option<crate::fleet::research_rows::ResearchRows>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub academy_rows: Option<crate::fleet::academy_rows::AcademyRows>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fleet_technology: Option<crate::fleet::technology::FleetTechnologyState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fleet_technology_order: Option<Vec<u32>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fleet_extra_groups: BTreeMap<usize, Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fleet_extra_attrs: Vec<Vec<u8>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fleet_technology_attr_additions:
         Option<Vec<crate::fleet::technology::FleetTechnologyAttrAddition>>,
@@ -330,6 +398,12 @@ pub struct PlayerDocument {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exercise_rivals: Option<Vec<exercise::RivalData>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ship_rows: BTreeMap<u32, crate::ship::rows::Row>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub normal_ship_templates: BTreeMap<u32, (Option<crate::ship::rows::Origin>, Vec<u8>)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ship_layout: Option<Vec<Vec<crate::ship::rows::Slot>>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub ship_locks: BTreeMap<u32, bool>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub ship_oaths: BTreeMap<u32, u32>,
@@ -351,6 +425,10 @@ pub struct PlayerDocument {
     pub fleet_groups: Option<Vec<Vec<u8>>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub ship_skins: BTreeMap<u32, ShipSkin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skin_order: Option<Vec<crate::ship::skin_rows::Slot>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub skin_entitlements: BTreeMap<u32, u32>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub ship_shadows: BTreeMap<u32, BTreeSet<u32>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -362,6 +440,14 @@ pub struct PlayerDocument {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub cryptolalia_unlocked: BTreeSet<u32>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub collection_groups: BTreeMap<u32, crate::ship::collection_rows::Group>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trophies: Option<BTreeMap<u32, crate::ship::collection_rows::Trophy>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collection_layout: Option<Vec<crate::ship::collection_rows::Slot>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collection_award_rows: Option<BTreeMap<u32, crate::ship::collection_rows::Award>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub collection_awards: BTreeMap<u32, u32>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub ship_discussions: BTreeMap<u32, Vec<crate::ship::collection::Discussion>>,
@@ -371,6 +457,10 @@ pub struct PlayerDocument {
     pub ship_advancement_removed: BTreeSet<u32>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub equipment_skin_deltas: BTreeMap<u32, i64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub equipment_skin_rows: BTreeMap<u32, Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub equipment_skin_order: Option<Vec<crate::inventory::equipment_skins::Slot>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub equipment_inventory_deltas: BTreeMap<u32, i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -394,10 +484,14 @@ pub struct PlayerDocument {
         Option<crate::social::trophy_and_equip_code_history::SocialExtraState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dorm3d: Option<Dorm3dState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apartment_order: Option<Vec<crate::dorm3d::rows::Slot>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dorm3d_events: BTreeMap<u32, BTreeMap<u32, u32>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub random_flagship: Option<crate::ship::random_flagship::RandomFlagship>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_layout: Option<Vec<crate::inventory::item_rows::Slot>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inventory: Option<crate::inventory::ledger::Ledger>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -452,6 +546,8 @@ pub struct PlayerDocument {
     pub gm_event: Option<crate::gm::event::EventState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub regular_build_exchange_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_counters: Option<crate::ship::build_retire::BuildCounters>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub regular_build_exchange_ships: BTreeMap<u32, Vec<u8>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -659,6 +755,22 @@ fn is_default_schema_version(version: &u32) -> bool {
 impl Default for PlayerDocument {
     fn default() -> Self {
         Self {
+            account_rows_version: 0,
+            session_fields: None,
+            cat_fields: None,
+            cat_usage: None,
+            login_wire_forms: BTreeMap::new(),
+            story_main: BTreeSet::new(),
+            item_limits: None,
+            manga_words: BTreeMap::new(),
+            empty_permanent_list: false,
+            clock_rows: None,
+            commander_stats: None,
+            handbook_rows: None,
+            formation_fields: None,
+            capacities: BTreeMap::new(),
+            grant_dock_increase: None,
+            profile_slots: None,
             support_shop: None,
             skill_academy: None,
             commander_manual: None,
@@ -668,6 +780,8 @@ impl Default for PlayerDocument {
             month_shop: None,
             normal_shop: None,
             shop_activity_points: BTreeMap::new(),
+            activity_order: None,
+            activity_rows: BTreeMap::new(),
             activity_boss_marks: None,
             mini_game_shop: None,
             activity_extra: None,
@@ -688,13 +802,17 @@ impl Default for PlayerDocument {
             gm: None,
             guide_progress: None,
             mailbox: None,
+            mail_counts: None,
+            compensation_counts: None,
             mail_storage_level: None,
             compensation: None,
             backyard: None,
             backyard_pop: None,
             theme_lists: None,
             theme_reports: None,
+            equipment_layout: None,
             equipment: None,
+            weapons_pristine: false,
             spweapons: None,
             ship_equipment_upgrades: BTreeMap::new(),
             ship_equipment: BTreeMap::new(),
@@ -707,7 +825,12 @@ impl Default for PlayerDocument {
             guild_logistics: None,
             guild_weekly_technology: None,
             technology_research: None,
+            research_rows: None,
+            academy_rows: None,
             fleet_technology: None,
+            fleet_technology_order: None,
+            fleet_extra_groups: BTreeMap::new(),
+            fleet_extra_attrs: Vec::new(),
             fleet_technology_attr_additions: None,
             friend_social: None,
             local_peers: BTreeMap::new(),
@@ -745,15 +868,22 @@ impl Default for PlayerDocument {
             chapter_auto_ops: None,
             chapter_elite: None,
             chapter_session: None,
+            chapter_session_current: false,
+            chapter_react_active: None,
+            chapter_owned_fields: None,
             chapter_battle_update: Vec::new(),
             chapter_repairs: None,
+            chapter_records_changed: None,
             chapter_auto_records: BTreeMap::new(),
             chapter_daily: None,
+            daily_rows: None,
             chapter_clear_days: BTreeMap::new(),
             chapter_dropped_ships: BTreeMap::new(),
             chapter_progress: BTreeMap::new(),
+            chapter_layout: None,
             commission_cancellations: BTreeSet::new(),
             commission_runs: BTreeMap::new(),
+            commission_list: None,
             commission_daily: None,
             commission_completion_count: None,
             commission_starts: BTreeMap::new(),
@@ -779,6 +909,9 @@ impl Default for PlayerDocument {
             guild_impeacher: None,
             guild_shop: None,
             exercise_rivals: None,
+            ship_rows: BTreeMap::new(),
+            normal_ship_templates: BTreeMap::new(),
+            ship_layout: None,
             ship_locks: BTreeMap::new(),
             ship_oaths: BTreeMap::new(),
             oath_ship: None,
@@ -790,6 +923,8 @@ impl Default for PlayerDocument {
             ship_names: BTreeMap::new(),
             fleet_groups: None,
             ship_skins: BTreeMap::new(),
+            skin_order: None,
+            skin_entitlements: BTreeMap::new(),
             ship_shadows: BTreeMap::new(),
             phantom_victories: BTreeMap::new(),
             ship_shadow_skins: BTreeMap::new(),
@@ -797,10 +932,16 @@ impl Default for PlayerDocument {
             ship_advancement: BTreeMap::new(),
             ship_advancement_removed: BTreeSet::new(),
             equipment_skin_deltas: BTreeMap::new(),
+            equipment_skin_rows: BTreeMap::new(),
+            equipment_skin_order: None,
             equipment_inventory_deltas: BTreeMap::new(),
             collected_build_slots: None,
             ship_social: None,
             cryptolalia_unlocked: BTreeSet::new(),
+            collection_layout: None,
+            collection_groups: BTreeMap::new(),
+            trophies: None,
+            collection_award_rows: None,
             collection_awards: BTreeMap::new(),
             ship_discussions: BTreeMap::new(),
             equip_code_reports: BTreeMap::new(),
@@ -811,8 +952,10 @@ impl Default for PlayerDocument {
             ship_evaluation: None,
             social_extra_packets: None,
             dorm3d: None,
+            apartment_order: None,
             dorm3d_events: BTreeMap::new(),
             random_flagship: None,
+            item_layout: None,
             inventory: None,
             charge_state: None,
             academy: None,
@@ -839,6 +982,7 @@ impl Default for PlayerDocument {
             activity_permanent: None,
             gm_event: None,
             regular_build_exchange_count: None,
+            build_counters: None,
             regular_build_exchange_ships: BTreeMap::new(),
             ship_build_queue: None,
             ship_equipment_build: None,
@@ -885,6 +1029,7 @@ mod tests {
             ships: vec![],
         });
         doc.inventory = Some(crate::inventory::ledger::Ledger {
+            current: None,
             deltas: vec![crate::inventory::ledger::Delta {
                 kind: crate::inventory::ledger::DropKind::Item,
                 id: 3,

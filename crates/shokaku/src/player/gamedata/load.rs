@@ -4,6 +4,7 @@ use super::{
     ShipBreakout, ShipDataTrans, ShipGroup, ShipLevel, ShipStatistics, ShipTemplate, SkillTemplate,
     SkinTemplate, Strengthen, TaskTemplate, Transform, TransformTemplate,
     catalog::{assign_ids, assign_ids_optional, read_json},
+    lazy::LazyTables,
 };
 use serde_json::Value;
 use std::{
@@ -12,15 +13,28 @@ use std::{
     path::Path,
 };
 
+fn join<T>(handle: std::thread::ScopedJoinHandle<'_, T>) -> T {
+    handle
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
 impl GameData {
     pub fn load(dir: impl AsRef<Path>) -> io::Result<GameData> {
         let source = Catalog::new(dir.as_ref());
-        let mut opening = load_shops_and_activities(&source)?;
-        let mut inventory = load_inventory(&source)?;
-        let areas = load_area_tables(&source)?;
+        let (opening, inventory, areas, ships) = std::thread::scope(|scope| {
+            let opening = scope.spawn(|| load_shops_and_activities(&source));
+            let inventory = scope.spawn(|| load_inventory(&source));
+            let areas = scope.spawn(|| load_area_tables(&source));
+            let ships = scope.spawn(|| load_ship_tables(&source));
+            (join(opening), join(inventory), join(areas), join(ships))
+        });
+        let mut opening = opening?;
+        let mut inventory = inventory?;
+        let areas = areas?;
         inventory.assign_ids();
         assign_ids(&mut opening.arena_shops);
-        let ships = load_ship_tables(&source)?;
+        let ships = ships?;
         assign_ids(&mut opening.mini_games);
         finish_loading(&source, opening, inventory, areas, ships)
     }
@@ -130,22 +144,16 @@ struct AreaTables {
     dorm3d: BTreeMap<String, BTreeMap<u32, Value>>,
     dorm3d_settings: BTreeMap<String, Value>,
     world_tasks: BTreeMap<u32, Value>,
-    world_tables: BTreeMap<String, BTreeMap<u32, Value>>,
-    backyard_tables: BTreeMap<String, BTreeMap<u32, Value>>,
 }
 
 fn load_area_tables(source: &Catalog<'_>) -> io::Result<AreaTables> {
     let dorm3d = load_dorm3d_tables(source)?;
     let dorm3d_settings = source.named_rows("dorm3d_set")?;
     let world_tasks = source.values("world_task_data")?;
-    let world_tables = load_world_tables(source)?;
-    let backyard_tables = load_backyard_tables(source)?;
     Ok(AreaTables {
         dorm3d,
         dorm3d_settings,
         world_tasks,
-        world_tables,
-        backyard_tables,
     })
 }
 
@@ -184,21 +192,7 @@ fn load_dorm3d_tables(source: &Catalog<'_>) -> io::Result<NamedTables> {
     Ok(dorm3d)
 }
 
-fn load_world_tables(source: &Catalog<'_>) -> io::Result<NamedTables> {
-    let mut world_tables = BTreeMap::new();
-    for &name in WORLD_TABLES {
-        let rows = source.values(name)?;
-        world_tables.insert(name.to_owned(), rows);
-    }
-    for &name in OPTIONAL_WORLD_TABLES {
-        if source.path(name).is_file() {
-            world_tables.insert(name.to_owned(), source.values(name)?);
-        }
-    }
-    Ok(world_tables)
-}
-
-const WORLD_TABLES: &[&str] = &[
+pub(super) const WORLD_TABLES: &[&str] = &[
     "technology_data_template",
     "fleet_tech_ship_template",
     "task_meta_data_template",
@@ -263,7 +257,7 @@ const WORLD_TABLES: &[&str] = &[
     "return_task_template",
 ];
 
-const OPTIONAL_WORLD_TABLES: &[&str] = &[
+pub(super) const OPTIONAL_WORLD_TABLES: &[&str] = &[
     "battlepass_event_pt",
     "battlepass_event_award",
     "black_friday_battlepass_event_pt",
@@ -293,18 +287,11 @@ const OPTIONAL_WORLD_TABLES: &[&str] = &[
     "activity_event_blueprint_catchup",
 ];
 
-fn load_backyard_tables(source: &Catalog<'_>) -> io::Result<NamedTables> {
-    let mut backyard_tables = BTreeMap::new();
-    for name in [
-        "furniture_data_template",
-        "dorm_data_template",
-        "furniture_init_data_template",
-    ] {
-        let rows = source.values(name)?;
-        backyard_tables.insert(name.to_owned(), rows);
-    }
-    Ok(backyard_tables)
-}
+pub(super) const BACKYARD_TABLES: &[&str] = &[
+    "furniture_data_template",
+    "dorm_data_template",
+    "furniture_init_data_template",
+];
 
 struct ShipTables {
     templates: BTreeMap<u32, ShipTemplate>,
@@ -464,8 +451,12 @@ fn finish_loading(
         dorm3d: areas.dorm3d,
         dorm3d_settings: areas.dorm3d_settings,
         world_tasks: areas.world_tasks,
-        world_tables: areas.world_tables,
-        backyard_tables: areas.backyard_tables,
+        world_tables: LazyTables::new(
+            source.root.to_path_buf(),
+            WORLD_TABLES,
+            OPTIONAL_WORLD_TABLES,
+        ),
+        backyard_tables: LazyTables::new(source.root.to_path_buf(), BACKYARD_TABLES, &[]),
         mini_games: opening.mini_games,
         arena_shops: opening.arena_shops,
         mini_game_hubs: opening.mini_game_hubs,

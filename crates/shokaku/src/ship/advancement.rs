@@ -40,9 +40,6 @@ pub fn collect_builds(ctx: &Ctx<'_>, commander: Commander, request: Cs12025) -> 
     let state = ctx.player_state?;
     let snapshot = ctx.snapshot?;
     let data = ctx.gamedata?;
-    let initial = Sc12024::decode(snapshot.payload(12024)?)
-        .ok()?
-        .worklist_list;
     let now = ctx.clock.unix_seconds();
     let result = state.write(Some(commander.0), |doc| {
         let queue = doc.ship_build_queue.clone();
@@ -61,14 +58,18 @@ pub fn collect_builds(ctx: &Ctx<'_>, commander: Commander, request: Cs12025) -> 
                     .iter()
                     .map(|bytes| Buildinfo::decode(bytes.as_slice()).map_err(|_| ()))
                     .collect::<Result<Vec<_>, _>>()?,
-                None => initial.clone(),
+                None => {
+                    Sc12024::decode(snapshot.payload(12024).ok_or(())?)
+                        .map_err(|_| ())?
+                        .worklist_list
+                }
             },
         };
         doc.regular_build_exchange_ships.retain(|id, _| {
             !doc.retired_ships.contains(id) && !doc.ship_advancement_removed.contains(id)
         });
         let selected = select_finished(&slots, &request.pos_list, now);
-        if selected.is_empty() || doc.regular_build_exchange_ships.len() + selected.len() > 256 {
+        if selected.is_empty() || doc.built_ships().count() + selected.len() > 256 {
             return Err(());
         }
         let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, doc);
@@ -110,8 +111,7 @@ pub fn collect_builds(ctx: &Ctx<'_>, commander: Commander, request: Cs12025) -> 
             ships.push(ship);
         }
         for ship in &ships {
-            doc.regular_build_exchange_ships
-                .insert(ship.id, ship.encode_to_vec());
+            doc.insert_built_ship(ship.id, ship.encode_to_vec());
         }
         if let Some(mut queue) = queue {
             queue.entries = queue
@@ -154,7 +154,7 @@ pub fn collect_builds_with_collection(
     let snapshot = ctx.snapshot?;
     let data = ctx.gamedata?;
     let mut known = ctx.player_state?.read(Some(commander.0), |doc| {
-        let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, doc).with_ship_index();
+        let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, doc);
         let mut groups: std::collections::BTreeSet<u32> = roster
             .owned_ids()
             .iter()

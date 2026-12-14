@@ -7,7 +7,7 @@ use crate::{
     inventory::ledger::{Cost, Drop, DropKind, Inventory},
     network::router::{Commander, Ctx},
     packet::Packet,
-    proto::{Cs14015, Cs15002, Cs15004, Dropinfo, Sc14001, Sc14016, Sc15003, Sc25001},
+    proto::{Cs14015, Cs15002, Cs15004, Dropinfo, Sc14016, Sc15003, Sc25001},
 };
 
 const INVALID: u32 = 1;
@@ -80,14 +80,8 @@ fn transformed_counts(
     source: u32,
     target: u32,
 ) -> Option<[(u32, u32); 2]> {
-    let projected = crate::login::projection::equipment(baseline, doc)?;
-    let bag = crate::proto::Sc14001::decode(projected.as_slice()).ok()?;
-    let count = |id| {
-        bag.equip_list
-            .iter()
-            .find(|row| row.id == id)
-            .map_or(0, |row| row.count)
-    };
+    let counts = doc.bag_counts(baseline)?;
+    let count = |id| counts.get(&id).copied().unwrap_or(0);
     Some([
         (source, count(source).checked_sub(1)?),
         (target, count(target).checked_add(1)?),
@@ -132,7 +126,7 @@ pub fn transform_equipment(
     request: Cs14015,
 ) -> Option<Sc14016> {
     let snapshot = ctx.snapshot?;
-    let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
+    let inventory = Inventory::starting(snapshot)?;
     let formulas = ctx.gamedata?.world_table("equip_upgrade_data")?;
     let templates = &ctx.gamedata?.equipment_templates;
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
@@ -207,7 +201,7 @@ pub fn transform_equipment(
         if !equipment.valid() {
             return Err(());
         }
-        doc.equipment = Some(equipment);
+        *doc.equipment_mut() = equipment;
         doc.inventory = Some(ledger);
         Ok::<(), ()>(())
     });
@@ -289,15 +283,9 @@ fn open_tech_pack(
 
     let snapshot = ctx.snapshot.ok_or(())?;
     let baseline = snapshot.payload(14001).ok_or(())?;
-    let projected = crate::login::projection::equipment(baseline, doc).ok_or(())?;
-    let bag = Sc14001::decode(projected.as_slice()).map_err(|_| ())?;
-    let mut counts: BTreeMap<_, _> = bag
-        .equip_list
-        .into_iter()
-        .map(|item| (item.id, item.count))
-        .collect();
+    let mut counts = doc.bag_counts(baseline).ok_or(())?.into_owned();
     let used = counts.values().map(|&count| u64::from(count)).sum::<u64>();
-    if snapshot.equipment_capacity().is_some_and(|capacity| {
+    if doc.bag_capacity(snapshot).is_some_and(|capacity| {
         capacity > 0 && used.saturating_add(cost.count) > u64::from(capacity)
     }) {
         return Err(());
@@ -333,7 +321,7 @@ fn open_tech_pack(
         *count = count.checked_add(1).ok_or(())?;
         *drops.entry(id).or_default() += 1;
     }
-    let equip = doc.equipment.get_or_insert_with(Default::default);
+    let equip = doc.equipment_mut();
     equip
         .counts
         .extend(drops.keys().map(|&id| (id, counts[&id])));
@@ -350,7 +338,7 @@ fn open_tech_pack(
 
 pub fn use_item(ctx: &Ctx<'_>, commander: Commander, request: Cs15002) -> Option<Sc15003> {
     let snapshot = ctx.snapshot?;
-    let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
+    let inventory = Inventory::starting(snapshot)?;
     let mut drops = Vec::<Dropinfo>::new();
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         if request.count == 0 {

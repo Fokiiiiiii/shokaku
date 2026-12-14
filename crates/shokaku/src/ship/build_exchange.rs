@@ -20,16 +20,20 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs12047) -> Option<Sc
     {
         return Some(response(INVALID, None));
     }
-    let snapshot_count = snapshot
-        .frames()
-        .find(|frame| frame.packet_id == 12024)
-        .and_then(|frame| Sc12024::decode(frame.payload.as_slice()).ok())
-        .map_or(0, |build| build.exchange_count);
+    let snapshot_count = || {
+        snapshot
+            .frames()
+            .find(|frame| frame.packet_id == 12024)
+            .and_then(|frame| Sc12024::decode(frame.payload.as_slice()).ok())
+            .map_or(0, |build| build.exchange_count)
+    };
     let (count, saved_max) = state.read(Some(commander.0), |doc| {
         (
-            doc.regular_build_exchange_count.unwrap_or(snapshot_count),
-            doc.regular_build_exchange_ships
-                .keys()
+            doc.regular_build_exchange_count
+                .unwrap_or_else(snapshot_count),
+            doc.built_ships()
+                .map(|(id, _)| id)
+                .chain(doc.ship_rows.keys())
                 .chain(&doc.retired_ships)
                 .chain(&doc.ship_advancement_removed)
                 .chain(doc.gm.iter().flat_map(|gm| gm.ships.keys()))
@@ -81,12 +85,14 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs12047) -> Option<Sc
         doc.regular_build_exchange_ships.retain(|id, _| {
             !doc.retired_ships.contains(id) && !doc.ship_advancement_removed.contains(id)
         });
-        let current = doc.regular_build_exchange_count.unwrap_or(snapshot_count);
-        if current < EXCHANGE_COST || doc.regular_build_exchange_ships.len() >= 256 {
+        let current = doc
+            .regular_build_exchange_count
+            .unwrap_or_else(snapshot_count);
+        if current < EXCHANGE_COST || doc.built_ships().count() >= 256 {
             return Err(());
         }
         doc.regular_build_exchange_count = Some(current - EXCHANGE_COST);
-        doc.regular_build_exchange_ships.insert(id, bytes);
+        doc.insert_built_ship(id, bytes);
         Ok(())
     })?;
     match saved {

@@ -7,6 +7,7 @@ pub mod ins_mark;
 pub mod overview;
 pub mod room_and_favor_progress;
 pub(crate) mod routes;
+pub mod rows;
 pub mod select;
 pub mod settings;
 pub(crate) mod weekly;

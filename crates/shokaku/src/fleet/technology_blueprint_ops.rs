@@ -98,9 +98,9 @@ pub(super) fn owned_blueprint(
 ) -> Result<(u32, Shipinfo), ()> {
     let state = doc.technology_research.as_mut().ok_or(())?;
     state.migrate_blueprint_ship();
-    let (&group, bytes) = state
-        .unlocked_blueprint_ships
-        .iter()
+    let (group, bytes) = state
+        .unlocked_rows(&doc.ship_rows)
+        .into_iter()
         .find(|(_, bytes)| Shipinfo::decode(bytes.as_slice()).is_ok_and(|ship| ship.id == id))
         .ok_or(())?;
     let mut ship = Shipinfo::decode(bytes.as_slice()).map_err(|_| ())?;
@@ -131,11 +131,9 @@ pub(super) fn save_blueprint(
     ship: &Shipinfo,
 ) -> Result<(), ()> {
     let bytes = ship.encode_to_vec();
-    doc.technology_research
-        .as_mut()
-        .ok_or(())?
-        .unlocked_blueprint_ships
-        .insert(group, bytes.clone());
+    doc.technology_research.as_ref().ok_or(())?;
+    doc.store_blueprint(group, ship.id, bytes.clone())
+        .ok_or(())?;
     if let Some(saved) = doc.ship_advancement.get_mut(&ship.id) {
         *saved = bytes.clone();
     }
@@ -247,19 +245,18 @@ pub fn finish(ctx: &Ctx<'_>, commander: Commander, req: Cs63202) -> Option<Sc632
         let research = doc.technology_research.as_ref().ok_or(())?;
         if research.blueprint_id != group
             || research.blueprint_started_at == 0
-            || research.blueprint_ship.is_some()
-            || research.unlocked_blueprint_ships.contains_key(&group)
+            || research.has_active_ship()
+            || research.unlocked(group)
         {
             return Err(());
         }
         let ship = create_ship(ctx, doc, group)?;
         let research = doc.technology_research.as_mut().ok_or(())?;
-        research
-            .unlocked_blueprint_ships
-            .insert(group, ship.encode_to_vec());
         research.blueprint_id = 0;
         research.blueprint_started_at = 0;
         research.blueprint_paused.remove(&group);
+        doc.store_blueprint(group, ship.id, ship.encode_to_vec())
+            .ok_or(())?;
         Ok(ship)
     })?;
     Some(match result {
@@ -277,8 +274,6 @@ pub fn finish(ctx: &Ctx<'_>, commander: Commander, req: Cs63202) -> Option<Sc632
 pub fn develop(ctx: &Ctx<'_>, commander: Commander, req: Cs63204) -> Option<Sc63205> {
     let snapshot = ctx.snapshot?;
     let data = ctx.gamedata?;
-    let resources = &snapshot.frame(11003)?.payload;
-    let items = &snapshot.frame(15001)?.payload;
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let (group, mut ship) = owned_blueprint(ctx, doc, req.ship_id)?;
         if req.count == 0 {
@@ -289,7 +284,7 @@ pub fn develop(ctx: &Ctx<'_>, commander: Commander, req: Cs63204) -> Option<Sc63
             .unwrap_or((DEFAULT_BLUEPRINT_ITEM_ID, DEFAULT_BLUEPRINT_ITEM_EXP));
         let item_exp = configured_exp.max(1);
         let exp_add = req.count.checked_mul(item_exp).ok_or(())?;
-        let inventory = Inventory::from_login(resources, items).ok_or(())?;
+        let inventory = Inventory::starting(snapshot).ok_or(())?;
         let ledger = doc.inventory.get_or_insert_with(Default::default);
         *ledger = inventory
             .spend(
@@ -315,7 +310,7 @@ pub fn stop(ctx: &Ctx<'_>, commander: Commander, req: Cs63206) -> Option<Sc63207
         let research = doc.technology_research.as_mut().ok_or(())?;
         if research.blueprint_id != req.blueprint_id
             || research.blueprint_started_at == 0
-            || research.blueprint_ship.is_some()
+            || research.has_active_ship()
         {
             return Err(());
         }

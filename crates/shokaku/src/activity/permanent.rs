@@ -17,6 +17,8 @@ const MAX_FLEET_BYTES: usize = 64 * 1024;
 #[serde(deny_unknown_fields)]
 pub struct PermanentState {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub imported_running: BTreeSet<u32>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub finished: BTreeSet<u32>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub running: BTreeSet<u32>,
@@ -45,6 +47,65 @@ pub struct PermanentState {
 }
 
 impl PermanentState {
+    pub(crate) fn import_list(
+        doc: &mut crate::player::document::PlayerDocument,
+        bytes: &[u8],
+    ) -> Option<()> {
+        if doc.activity_permanent.is_some() {
+            return Some(());
+        }
+        let packet = crate::proto::Sc11210::decode(bytes).ok()?;
+        if packet.permanent_now == [0]
+            && packet.permanent_activity.is_empty()
+            && packet.progress.is_empty()
+            && packet.encode_to_vec() == bytes
+        {
+            doc.empty_permanent_list = true;
+            return Some(());
+        }
+        let running: BTreeSet<_> = packet
+            .permanent_now
+            .into_iter()
+            .filter(|id| *id != 0)
+            .collect();
+        let state = Self {
+            finished: packet
+                .permanent_activity
+                .into_iter()
+                .filter(|id| *id != 0)
+                .collect(),
+            imported_running: running.clone(),
+            running,
+            progress: packet
+                .progress
+                .into_iter()
+                .filter(|r| r.key != 0)
+                .map(|r| (r.key, r.value))
+                .collect(),
+            ..Default::default()
+        };
+        if !state.valid() {
+            return None;
+        }
+        let canonical = state.list().encode_to_vec();
+        if canonical != bytes {
+            doc.login_wire_forms
+                .insert(11210, crate::login::wire_form::Form::new(bytes, &canonical));
+        }
+        doc.activity_permanent = Some(state);
+        Some(())
+    }
+    pub(crate) fn list(&self) -> crate::proto::Sc11210 {
+        crate::proto::Sc11210 {
+            permanent_activity: self.finished.iter().copied().collect(),
+            permanent_now: self.running.iter().copied().collect(),
+            progress: self
+                .progress
+                .iter()
+                .map(|(&key, &value)| crate::proto::Kvdata { key, value })
+                .collect(),
+        }
+    }
     pub fn valid(&self) -> bool {
         self.finished.len() <= MAX_ACTIVITIES
             && self.running.len() <= MAX_ACTIVITIES
@@ -238,6 +299,7 @@ fn start(ctx: &Ctx<'_>, commander: Commander, req: Cs11206) -> Option<Reply<Sc11
             return Err(());
         }
         state.running.insert(req.activity_id);
+        state.imported_running.remove(&req.activity_id);
         let activity_type = ctx
             .gamedata
             .and_then(|data| data.activity_template(req.activity_id))

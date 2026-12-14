@@ -51,7 +51,7 @@ fn build_claim_and_sync_over_tcp() {
             )
         })
         .collect();
-    std::fs::write(&state, serde_json::json!({"region":"JP", "account_id":190001, "commander_id":profile.commander_id, "exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]}, "guild_membership":"not_joined", "inventory":{"deltas":[{"kind":"Item","id":20010,"amount":5}]}, "meowfficer":{"commanders":commanders,"boxes":[{"id":1,"pool_id":1,"begin_time":1,"finish_time":2,"selected_template":22021}]}}).to_string()).unwrap();
+    crate::support::state::write(&state, serde_json::json!({"region":"JP", "account_id":190001, "commander_id":profile.commander_id, "exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]}, "guild_membership":"not_joined", "inventory":{"deltas":[{"kind":"Item","id":20010,"amount":5}]}, "meowfficer":{"commanders":commanders,"boxes":[{"id":1,"pool_id":1,"begin_time":1,"finish_time":2,"selected_template":22021}]}}).to_string()).unwrap();
     let (server, _, mut client) = common::launch(&snapshot, &state, Some(&root));
     common::login(&mut client);
     common::send(&mut client, 25004, 3, &Cs25004 { boxid: 1 }.encode_to_vec());

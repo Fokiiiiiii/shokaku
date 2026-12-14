@@ -73,7 +73,7 @@ fn island_presence_queue_control_sync_exit() {
     );
     assert_eq!(read::<Sc21210>(&mut auth).result, 0);
     let document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert!(document["island_presence"]["object"].is_null());
     assert!(
         !document["island_presence"]["sync"]
@@ -89,7 +89,7 @@ fn island_presence_queue_control_sync_exit() {
     );
     assert_eq!(read::<Sc21205>(&mut auth).result, 0);
     let document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert!(document.get("island_presence").is_none());
     drop(auth);
     drop(server);

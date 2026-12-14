@@ -413,11 +413,7 @@ pub(crate) fn finish(ctx: &Ctx<'_>, commander: Commander, req: Cs40003) -> Optio
         progress.best_rank = progress.best_rank.max(new_rank);
         progress.generation += 1;
         let generation = progress.generation;
-        let inventory = Inventory::from_login(
-            snapshot.payload(11003).ok_or(())?,
-            snapshot.payload(15001).ok_or(())?,
-        )
-        .ok_or(())?;
+        let inventory = Inventory::starting(snapshot).ok_or(())?;
         let grants = drops
             .iter()
             .map(|drop| Drop {
@@ -448,16 +444,11 @@ pub(crate) fn finish(ctx: &Ctx<'_>, commander: Commander, req: Cs40003) -> Optio
             if !roster.owned_ids().contains(&stat.ship_id) {
                 continue;
             }
-            let Some(source) = doc
-                .academy
-                .as_ref()
-                .and_then(|academy| academy.ship_updates.get(&stat.ship_id).cloned())
-                .or_else(|| {
-                    roster
-                        .ship_bytes(stat.ship_id)
-                        .and_then(|bytes| crate::login::snapshot::normalize_snapshot_ship(&bytes))
-                })
-            else {
+            let Some(source) = doc.trained_ship(stat.ship_id).or_else(|| {
+                roster
+                    .ship_bytes(stat.ship_id)
+                    .and_then(|bytes| crate::login::snapshot::normalize_snapshot_ship(&bytes))
+            }) else {
                 continue;
             };
             let mut ship = Shipinfo::decode(source.as_slice()).map_err(|_| ())?;
@@ -518,4 +509,9 @@ pub(crate) fn project(payload: &[u8], progress: &Progress) -> Option<Vec<u8>> {
         wire.set_varint(tag, wire.varint(tag).unwrap_or(0) + u64::from(count));
     }
     Some(wire.encode())
+}
+impl Progress {
+    pub(crate) fn counters(&self) -> (u32, u32) {
+        (self.attacks, self.wins)
+    }
 }

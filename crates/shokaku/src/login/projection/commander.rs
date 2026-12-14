@@ -13,17 +13,22 @@ impl Projection<'_> {
         let doc = self.doc;
         let now = self.now;
         let snapshot = self.snapshot;
-        if let Some(level) = doc.mail_storage_level {
+        if let Some(level) = doc.mail_storage_level
+            && WireMessage::parse(&payload)?.last_varint(48) != Some(level.into())
+        {
             let mut player = crate::proto::Sc11003::decode(payload.as_slice()).ok()?;
             player.mail_storeroom_lv = level;
             payload = player.encode_to_vec();
         }
         if let Some(capacity) = dock_capacity {
             let mut message = WireMessage::parse(&payload)?;
-            message.set_varint(10, u64::from(capacity));
+            message.set_varint(
+                10,
+                u64::from(capacity.saturating_add(doc.grant_dock_increase.unwrap_or(0))),
+            );
             payload = message.encode();
         }
-        if let Some(capacity) = snapshot.equipment_capacity() {
+        if let Some(capacity) = doc.bag_capacity(snapshot) {
             let mut message = WireMessage::parse(&payload)?;
             if message.last_varint(11) != Some(u64::from(capacity)) {
                 message.set_varint(11, u64::from(capacity));
@@ -47,7 +52,8 @@ impl Projection<'_> {
         if let Some(attire) = &doc.attire {
             payload = crate::player::attire_packets::project(&payload, attire)?;
         }
-        if let Some(charge) = &doc.charge_state
+        if (doc.commander_stats.is_none() || doc.profile_slots.is_none())
+            && let Some(charge) = &doc.charge_state
             && charge.ming_shi_exp_added > 0
         {
             let mut message = WireMessage::parse(&payload)?;
@@ -67,7 +73,9 @@ impl Projection<'_> {
         }
         payload = self.profile_progress(payload)?;
         payload = self.commander_overrides(payload, rules)?;
-        if !doc.cryptolalia_unlocked.is_empty() {
+        if doc.profile_slots.is_some() {
+            doc.append_sounds(&mut payload);
+        } else if !doc.cryptolalia_unlocked.is_empty() {
             let mut message = WireMessage::parse(&payload)?;
             let mut known = std::collections::BTreeSet::new();
             for field in &message.fields {
@@ -111,15 +119,20 @@ impl Projection<'_> {
             wire.set_varint(19, u64::from(room));
             payload = wire.encode();
         }
-        if let Some(level) = doc.gm.as_ref().and_then(|gm| gm.commander_level) {
+        if (doc.commander_stats.is_none() || doc.profile_slots.is_none())
+            && let Some(level) = doc.gm.as_ref().and_then(|gm| gm.commander_level)
+        {
             payload = crate::gm::command::project_level(&payload, level)?;
         }
-        if let Some(progress) = &doc.exercise_npc {
+        if (doc.commander_stats.is_none() || doc.profile_slots.is_none())
+            && let Some(progress) = &doc.exercise_npc
+        {
             payload = crate::operations::exercise_npc::project(&payload, progress)?;
         }
         if let Some(progress) = &doc.main_tutorial {
             payload = crate::player::profile_routes::project(&payload, progress)?;
         }
+        doc.append_stories(&mut payload, true);
         if let Some(profile) = &doc.main_profile {
             payload = crate::player::profile::project(&payload, profile)?;
         }
@@ -131,7 +144,19 @@ impl Projection<'_> {
             wire.set_varint(43, u64::from(id));
             payload = wire.encode();
         }
-        if let Some(tutorial) = &doc.tutorial {
+        if doc.profile_slots.is_some()
+            && let Some(t) = &doc.tutorial
+        {
+            let mut m = WireMessage::parse(&payload)?;
+            if let Some(id) = t.guide {
+                m.set_varint(17, id.into());
+            }
+            if let Some(id) = t.new_guide {
+                m.set_varint(52, id.into());
+            }
+            payload = m.encode();
+            doc.append_stories(&mut payload, false);
+        } else if let Some(tutorial) = &doc.tutorial {
             payload = crate::player::tutorial::project(&payload, tutorial)?;
         }
         if let Some(until) = doc.guild_wait_until {
@@ -139,9 +164,12 @@ impl Projection<'_> {
             message.set_varint(26, u64::from(if until > now { until } else { 0 }));
             payload = message.encode();
         }
-        if let Some(state) = &doc.appreciation {
+        if !doc.has_gallery_rows()
+            && let Some(state) = &doc.appreciation
+        {
             payload = crate::player::appreciation::project(&payload, state)?;
         }
+        doc.append_manga(&mut payload);
         if let Some(manga) = &doc.manga {
             use prost::Message;
             let player = shokaku_core::proto::Sc11003::decode(payload.as_slice()).ok()?;
@@ -169,13 +197,22 @@ impl Projection<'_> {
         let now = self.now;
         let data = self.data;
         let inventory = &self.inventory;
-        if let Some(inv) = inventory {
+        if doc.profile_slots.is_some() {
+            doc.append_resources(&mut payload)?;
+        } else if let Some(inv) = inventory {
             payload = inventory::project_resources(&payload, inv)?;
         }
         if let Some(state) = &doc.gm_event {
             payload = crate::gm::event::project_shop_currency(&payload, state, now)?;
         }
-        if let Some(battle) = &doc.battle_packets {
+        if doc.profile_slots.is_some()
+            && let Some((level, xp)) = doc.commander_level_exp(data)
+        {
+            let mut m = WireMessage::parse(&payload)?;
+            m.set_varint(3, level.into());
+            m.set_varint(4, xp.into());
+            payload = m.encode();
+        } else if let Some(battle) = &doc.battle_packets {
             payload =
                 battle
                     .cooperative_progress

@@ -19,7 +19,7 @@ fn guild_boss_fleets_reports_and_claims_follow_lua_packet_flow() {
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));
     let mut document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     document["guild_membership"] = serde_json::json!("joined");
     document["guild_requests"] = serde_json::json!({
         "event_reports": [{
@@ -32,7 +32,7 @@ fn guild_boss_fleets_reports_and_claims_follow_lua_packet_flow() {
             "drops": [{ "kind": 2, "id": 59008, "count": 3 }]
         }]
     });
-    std::fs::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
     let (server, unauth, mut auth) = common::launch(&path, &state_path, None);
     drop(unauth);
     common::login(&mut auth);
@@ -90,7 +90,7 @@ fn guild_boss_fleets_reports_and_claims_follow_lua_packet_flow() {
 
     drop((server, auth));
     let stored: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(
         stored["guild_requests"]["boss_fleets"]["1"]["ships"][0]["ship_id"],
         ship_id

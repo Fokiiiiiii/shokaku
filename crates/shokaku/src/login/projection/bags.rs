@@ -20,7 +20,10 @@ impl Projection<'_> {
         if doc.equipment.is_some() || !doc.equipment_inventory_deltas.is_empty() {
             payload = equipment(&payload, doc)?;
         }
-        if let Some(state) = &doc.spweapons {
+        if !doc.weapons_pristine
+            && doc.ship_weapons().is_none()
+            && let Some(state) = &doc.spweapons
+        {
             payload = crate::equipment::spweapon::project_bag(&payload, state)?;
         }
         Some(payload)
@@ -32,7 +35,30 @@ impl Projection<'_> {
         let now = self.now;
         let data = self.data;
         let inventory = &self.inventory;
-        if let Some(data) = data {
+        let mut added = None;
+        if let Some(layout) = &doc.item_layout {
+            let period = data
+                .and_then(crate::activity::tasks::core_reward_config)
+                .map(|(id, _)| {
+                    let month = crate::minigame::game_room_settlement::month(now, &doc.region);
+                    (
+                        id,
+                        month,
+                        doc.tasks.as_ref().map_or(0, |s| s.legacy_limit(month)),
+                    )
+                });
+            let (base, extra) = crate::inventory::item_rows::parts(
+                layout,
+                inventory.as_ref()?,
+                doc.item_limits.as_ref(),
+                period,
+            )?;
+            payload = base;
+            added = Some(extra);
+        }
+        if doc.item_limits.is_none()
+            && let Some(data) = data
+        {
             payload = crate::activity::tasks::project_reward_limits(
                 &payload,
                 snapshot,
@@ -41,7 +67,9 @@ impl Projection<'_> {
                 now,
             )?;
         }
-        if let Some(inv) = inventory {
+        if let Some(extra) = added {
+            payload.extend(extra);
+        } else if let Some(inv) = inventory {
             payload = inventory::project_items(&payload, inv)?;
         }
         if let Some(mailbox) = &doc.mailbox
@@ -53,41 +81,19 @@ impl Projection<'_> {
         Some(payload)
     }
 
-    pub(super) fn equipment_skins(&self, mut payload: Vec<u8>) -> Option<Vec<u8>> {
-        let doc = self.doc;
-        if !doc.equipment_skin_deltas.is_empty() {
-            payload = inventory::project_equipment_skins(&payload, &doc.equipment_skin_deltas)?;
-        }
-        Some(payload)
+    pub(super) fn equipment_skins(&self, payload: Vec<u8>) -> Option<Vec<u8>> {
+        crate::inventory::equipment_skins::login(self.doc, &payload)
     }
 }
 
-pub(super) fn login_inventory(
-    snapshot: &super::Snapshot,
-    doc: &PlayerDocument,
-) -> Option<Option<inventory::Inventory>> {
-    Some(if let Some(ledger) = &doc.inventory {
-        if ledger.deltas.is_empty() {
-            None
-        } else {
-            let resources = &snapshot
-                .frames
-                .iter()
-                .find(|f| f.packet_id == 11003)?
-                .payload;
-            let items = &snapshot
-                .frames
-                .iter()
-                .find(|f| f.packet_id == 15001)?
-                .payload;
-            Some(inventory::Inventory::from_login(resources, items)?.effective(ledger))
-        }
-    } else {
-        None
-    })
-}
-
 pub(crate) fn equipment(payload: &[u8], doc: &PlayerDocument) -> Option<Vec<u8>> {
+    if let Some(layout) = &doc.equipment_layout {
+        return layout.packet(
+            &doc.equipment.as_ref()?.counts,
+            doc.spweapons.as_ref(),
+            doc.weapons_pristine,
+        );
+    }
     let mut payload = payload.to_vec();
     if !doc.equipment_inventory_deltas.is_empty() {
         let mut equipment = crate::proto::Sc14001::decode(payload.as_slice()).ok()?;

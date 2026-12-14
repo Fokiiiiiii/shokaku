@@ -24,17 +24,13 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs12032) -> Option<Sc
     let result = (|| {
         let snapshot = ctx.snapshot?;
         let state = ctx.player_state?;
-        let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
+        let inventory = Inventory::starting(snapshot)?;
         state.write(Some(commander.0), |doc| {
             let roster = Roster::new(snapshot, ctx.grant, doc);
             let view = roster.ship(request.ship_id).ok_or(())?;
             let bytes = roster.ship_bytes(request.ship_id).ok_or(())?;
             let ship = Shipinfo::decode(bytes.as_slice()).map_err(|_| ())?;
-            let existing = doc
-                .ship_oaths
-                .get(&ship.id)
-                .copied()
-                .unwrap_or(ship.propose);
+            let existing = doc.saved_oath(ship.id).unwrap_or(ship.propose);
             let time = if existing != 0 {
                 existing
             } else {
@@ -62,8 +58,8 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs12032) -> Option<Sc
                     .map_err(|_| ())?;
                 let time = ctx.clock.unix_seconds().max(1);
                 doc.inventory = Some(ledger);
-                doc.ship_oaths.insert(ship.id, time);
-                doc.ship_locks.insert(ship.id, true);
+                doc.marry_ship(ship.id, time);
+                doc.set_ship_lock(ship.id, true).ok_or(())?;
                 time
             };
             let group = ctx
@@ -71,7 +67,7 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs12032) -> Option<Sc
                 .and_then(|data| data.ship_template(ship.template_id))
                 .map_or(ship.template_id / 10, |row| row.group_type);
             if group != 0 {
-                doc.oath_groups.insert(group);
+                doc.marry_group(group).ok_or(())?;
             }
             doc.oath_ship = Some(ship.id);
             Ok::<_, ()>(time)

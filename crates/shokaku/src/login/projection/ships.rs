@@ -1,141 +1,149 @@
-use super::{GameData, GrantPlan, PlayerDocument, Roster, encode_frame, encode_login_frame};
-use crate::{login::roster::ShipView, proto::Shipinfo, ship::grant::GrantFrames};
+use super::{GameData, GrantPlan, PlayerDocument, Roster};
+use crate::login::roster::ShipView;
 use prost::Message;
 use shokaku_core::wire::{WireField, WireMessage, WireValue};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) struct ShipLists {
-    saved: Option<Vec<Shipinfo>>,
-    grant: Option<GrantFrames>,
-    changed: bool,
-    projected_ids: BTreeSet<u32>,
+pub(super) struct DockPackets {
+    pub(super) packets: std::collections::VecDeque<Vec<(u16, Vec<u8>)>>,
+    pub(super) skins: Option<Vec<Vec<u8>>>,
+    count: Option<usize>,
 }
 
-impl ShipLists {
-    pub(super) fn new(
+impl DockPackets {
+    pub(super) fn assemble(
+        snapshot: &super::Snapshot,
         doc: &PlayerDocument,
         roster: &Roster<'_>,
         grant: Option<&GrantPlan>,
-        has_gm_ship_frames: bool,
+        data: Option<&GameData>,
     ) -> Option<Self> {
-        let saved_ships = saved_ship_records(doc, roster)?;
-        let grant_frames = if let Some(plan) = grant {
-            let mut records: Vec<_> = plan
+        let mut acquired = Some(saved_ship_records(doc, roster)?);
+        let gm = crate::gm::command::ship_frames(doc, roster)?;
+        let changed = !doc.retired_ships.is_empty()
+            || !doc.ship_advancement_removed.is_empty()
+            || doc.meta_ships().next().is_some()
+            || doc.built_ships().next().is_some()
+            || !gm.is_empty()
+            || doc.reward_ships().next().is_some()
+            || doc.technology_research.as_ref().is_some_and(|s| {
+                s.has_active_ship()
+                    || !s.unlocked_blueprint_ships.is_empty()
+                    || !s.blueprint_ids.is_empty()
+            });
+        let normalize = changed
+            || doc.ship_rows.values().any(|r| r.canonical)
+            || !doc.ship_max_level_updates.is_empty()
+            || !doc.meta_ship_repairs.is_empty();
+        let grant = if let Some(plan) = grant {
+            let records = plan
                 .ships
                 .iter()
-                .filter(|ship| roster.owned_ids().contains(&ship.id))
-                .cloned()
-                .collect();
-            records.extend(saved_ships.iter().cloned());
+                .filter(|s| roster.owned_ids().contains(&s.id))
+                .map(|s| {
+                    match doc
+                        .ship_rows
+                        .get(&s.id)
+                        .filter(|r| r.origin == Some(crate::ship::rows::Origin::Grant))
+                    {
+                        Some(row) => crate::proto::Shipinfo::decode(
+                            row.payload(s.id, doc.ship_weapons())?.as_slice(),
+                        )
+                        .ok(),
+                        None => Some(s.clone()),
+                    }
+                })
+                .collect::<Option<Vec<_>>>()?
+                .into_iter()
+                .chain(acquired.take()?)
+                .collect::<Vec<_>>();
             Some(plan.ship_frames_for(&records).ok()?)
         } else {
             None
         };
-        let ship_list_changed = !doc.retired_ships.is_empty()
-            || !doc.ship_advancement_removed.is_empty()
-            || !doc.meta_ship_updates.is_empty()
-            || !doc.regular_build_exchange_ships.is_empty()
-            || has_gm_ship_frames
-            || doc
-                .support_shop
-                .as_ref()
-                .is_some_and(|shop| !shop.ships.is_empty())
-            || doc.technology_research.as_ref().is_some_and(|research| {
-                research.blueprint_ship.is_some() || !research.unlocked_blueprint_ships.is_empty()
-            });
+        let mut ids = BTreeSet::new();
+        let mut project = |id, body: Vec<u8>| {
+            let body = project_list(&body, id, doc, roster, data)?;
+            Some((
+                id,
+                if changed {
+                    unique_ship_records(body, &mut ids)?
+                } else {
+                    body
+                },
+            ))
+        };
+        let mut packets = std::collections::VecDeque::new();
+        let mut groups = doc.ship_layout.as_ref().map(|s| s.iter());
+        for frame in snapshot
+            .frames()
+            .filter(|f| matches!(f.packet_id, 12001 | 12010))
+        {
+            let id = frame.packet_id;
+            let mut chunk = Vec::new();
+            if let Some(grant) = &grant {
+                if id == 12001 {
+                    chunk.push(project(id, grant.first.clone())?);
+                    for body in &grant.rest {
+                        chunk.push(project(12010, body.clone())?);
+                    }
+                }
+            } else {
+                let mut body = if let Some(groups) = &mut groups {
+                    crate::ship::rows::packet(
+                        groups.next()?,
+                        &doc.ship_rows,
+                        doc.ship_weapons(),
+                        None,
+                    )?
+                } else {
+                    frame.payload.clone()
+                };
+                if normalize {
+                    body = crate::login::snapshot::normalize_snapshot_ship_list(body)?;
+                }
+                if id == 12001
+                    && let Some(acquired) = acquired.take()
+                {
+                    for ship in acquired {
+                        body.extend(
+                            WireMessage {
+                                fields: vec![WireField {
+                                    tag: 1,
+                                    value: WireValue::LengthDelimited(ship.encode_to_vec()),
+                                }],
+                            }
+                            .encode(),
+                        );
+                    }
+                }
+                chunk.push(project(id, body)?);
+            }
+            if id == 12001 {
+                for frame in &gm {
+                    chunk.push(project(12010, frame.payload.clone())?);
+                }
+            }
+            packets.push_back(chunk);
+        }
+        let count = if changed {
+            Some(ids.len())
+        } else if grant.is_some() || !roster.owned_ids().is_empty() {
+            Some(roster.owned_ids().len())
+        } else {
+            None
+        };
         Some(Self {
-            saved: Some(saved_ships),
-            grant: grant_frames,
-            changed: ship_list_changed,
-            projected_ids: BTreeSet::new(),
+            packets,
+            skins: grant.map(|g| g.skins),
+            count,
         })
     }
-
-    pub(super) fn has_grant(&self) -> bool {
-        self.grant.is_some()
-    }
-
-    pub(super) fn grant_skins(&self) -> Option<&[Vec<u8>]> {
-        self.grant.as_ref().map(|frames| frames.skins.as_slice())
-    }
-
-    pub(super) fn project_snapshot(
-        &mut self,
-        mut payload: Vec<u8>,
-        packet_id: u16,
-        doc: &PlayerDocument,
-        roster: &Roster<'_>,
-        data: Option<&GameData>,
-    ) -> Option<Vec<u8>> {
-        if self.changed
-            || !doc.ship_max_level_updates.is_empty()
-            || !doc.meta_ship_repairs.is_empty()
-        {
-            payload = crate::login::snapshot::normalize_snapshot_ship_list(payload)?;
+    pub(super) fn count_packet(&self, id: u16, payload: Vec<u8>) -> Option<Vec<u8>> {
+        match (ship_count_tag(id), self.count) {
+            (Some(tag), Some(n)) => set_ship_count(payload, tag, n),
+            _ => Some(payload),
         }
-        if packet_id == 12001
-            && let Some(saved) = self.saved.take()
-            && !saved.is_empty()
-        {
-            let mut message = WireMessage::parse(&payload)?;
-            message
-                .fields
-                .extend(saved.into_iter().map(|ship| WireField {
-                    tag: 1,
-                    value: WireValue::LengthDelimited(ship.encode_to_vec()),
-                }));
-            payload = message.encode();
-        }
-        let payload = project_list(&payload, packet_id, doc, roster, data)?;
-        if self.changed {
-            unique_ship_records(payload, &mut self.projected_ids)
-        } else {
-            Some(payload)
-        }
-    }
-
-    pub(super) fn encode_grant(
-        &mut self,
-        output: &mut Vec<u8>,
-        index: u16,
-        doc: &PlayerDocument,
-        roster: &Roster<'_>,
-        data: Option<&GameData>,
-    ) -> Option<()> {
-        let frames = self.grant.as_ref()?;
-        for (packet_id, payload) in std::iter::once((12001, &frames.first))
-            .chain(frames.rest.iter().map(|payload| (12010, payload)))
-        {
-            let mut payload = project_list(payload, packet_id, doc, roster, data)?;
-            if self.changed {
-                payload = unique_ship_records(payload, &mut self.projected_ids)?;
-            }
-            encode_login_frame(output, packet_id, index, &payload)?;
-        }
-        Some(())
-    }
-
-    pub(super) fn project_count(
-        &self,
-        payload: Vec<u8>,
-        packet_id: u16,
-        roster: &Roster<'_>,
-    ) -> Option<Vec<u8>> {
-        if !self.changed
-            && (self.grant.is_some() || !roster.owned_ids().is_empty())
-            && let Some(tag) = ship_count_tag(packet_id)
-        {
-            set_ship_count(payload, tag, roster.owned_ids().len())
-        } else {
-            Some(payload)
-        }
-    }
-
-    pub(super) fn finish_counts(&self, output: &mut Vec<u8>) -> Option<()> {
-        if self.changed {
-            update_ship_counts(output, self.projected_ids.len())?;
-        }
-        Some(())
     }
 }
 
@@ -225,10 +233,28 @@ fn saved_ship_records(
     let research = doc.technology_research.as_ref();
     research
         .into_iter()
-        .flat_map(|state| state.blueprint_ships())
-        .chain(doc.regular_build_exchange_ships.values())
-        .chain(doc.support_shop.iter().flat_map(|shop| shop.ships.values()))
-        .chain(doc.meta_ship_updates.values())
+        .flat_map(|state| {
+            state
+                .blueprint_ship
+                .iter()
+                .chain(
+                    state
+                        .active_ship_id
+                        .and_then(|id| doc.ship_rows.get(&id).map(|r| &r.body)),
+                )
+                .chain(state.unlocked_rows(&doc.ship_rows).into_values())
+        })
+        .chain(doc.built_ships().map(|(_, body)| body))
+        .chain(doc.reward_ships().map(|(_, body)| body))
+        .chain(
+            doc.meta_ships()
+                .filter(|(id, _)| {
+                    doc.ship_rows
+                        .get(id)
+                        .is_none_or(|row| row.origin == Some(crate::ship::rows::Origin::Meta))
+                })
+                .map(|(_, body)| body),
+        )
         .map(|bytes| crate::proto::Shipinfo::decode(bytes.as_slice()).ok())
         .filter(|ship| {
             ship.as_ref().is_none_or(|ship| {
@@ -265,10 +291,15 @@ fn project_ship_details(
     if let Some(academy) = &doc.academy {
         payload = crate::fleet::naval_academy::project_ship_updates(&payload, academy)?;
     }
-    if let Some(state) = &doc.spweapons {
+    if !doc.weapons_pristine
+        && let Some(state) = &doc.spweapons
+    {
         payload = crate::equipment::spweapon::project_ships(&payload, packet_id, state)?;
     }
-    if !doc.ship_max_level_updates.is_empty() || !doc.meta_ship_repairs.is_empty() {
+    if doc.ship_rows.values().any(|r| r.canonical)
+        || !doc.ship_max_level_updates.is_empty()
+        || !doc.meta_ship_repairs.is_empty()
+    {
         let mut message = crate::proto::Sc12001::decode(payload.as_slice()).ok()?;
         for ship in &mut message.shiplist {
             if let Some(level) = doc.ship_max_level_updates.get(&ship.id) {
@@ -300,26 +331,6 @@ fn set_ship_count(payload: Vec<u8>, tag: u32, count: usize) -> Option<Vec<u8>> {
     Some(message.encode())
 }
 
-fn update_ship_counts(output: &mut Vec<u8>, count: usize) -> Option<()> {
-    let mut count_frames = Vec::new();
-    let mut input = output.as_slice();
-    while !input.is_empty() {
-        let start = output.len() - input.len();
-        let packet = crate::protocol::read_frame(&mut input).ok()??;
-        if let Some(tag) = ship_count_tag(packet.packet_id) {
-            count_frames.push((start..output.len() - input.len(), packet, tag));
-        }
-    }
-    for (range, packet, tag) in count_frames.into_iter().rev() {
-        let payload = set_ship_count(packet.payload, tag, count)?;
-        output.splice(
-            range,
-            encode_frame(packet.packet_id, packet.packet_index, &payload)?,
-        );
-    }
-    Some(())
-}
-
 pub(super) fn ships(
     payload: &[u8],
     roster: &Roster<'_>,
@@ -349,6 +360,21 @@ pub(super) fn ships(
         let Some(id) = ship.last_varint(1).and_then(|v| u32::try_from(v).ok()) else {
             continue;
         };
+        if roster.current_row(id) {
+            if let Some(selected) = roster.current_selections(id) {
+                ship.fields.retain(|f| f.tag != 25);
+                ship.fields.extend(selected.map(|shadow| WireField {
+                    tag: 25,
+                    value: WireValue::Varint(shadow.into()),
+                }));
+            }
+            let bytes = ship.encode();
+            field.value = WireValue::LengthDelimited(match data {
+                Some(data) => crate::fleet::skill_academy::project_missing_skills(&bytes, data)?,
+                None => bytes,
+            });
+            continue;
+        }
         if let Some(bytes) = roster.ship_update(id) {
             ship = WireMessage::parse(bytes)?;
         }
@@ -441,7 +467,10 @@ fn project_ship_view(
     Some(())
 }
 
-fn project_shadow_skins(ship: &mut WireMessage, skins: &BTreeMap<u32, u32>) -> Option<()> {
+pub(crate) fn project_shadow_skins(
+    ship: &mut WireMessage,
+    skins: &BTreeMap<u32, u32>,
+) -> Option<()> {
     for (&shadow, &skin) in skins {
         let mut exists = false;
         for field in &mut ship.fields {

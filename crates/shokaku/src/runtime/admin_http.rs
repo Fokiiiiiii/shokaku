@@ -220,6 +220,7 @@ impl Api {
             404 => "Not Found",
             405 => "Method Not Allowed",
             409 => "Conflict",
+            403 => "Forbidden",
             413 => "Content Too Large",
             503 => "Service Unavailable",
             _ => "Internal Server Error",
@@ -449,6 +450,12 @@ impl Request {
             if key.eq_ignore_ascii_case("transfer-encoding") {
                 return Err(Error::new(400, "use Content-Length"));
             }
+            if key.eq_ignore_ascii_case("origin") {
+                return Err(Error::new(403, "browser requests are not allowed"));
+            }
+            if key.eq_ignore_ascii_case("host") && !local_host(value.trim()) {
+                return Err(Error::new(403, "unexpected Host header"));
+            }
             if key.eq_ignore_ascii_case("content-length") {
                 let value: usize = value.trim().parse().map_err(|_| invalid())?;
                 if length.replace(value).is_some() {
@@ -500,6 +507,14 @@ impl Request {
     }
 }
 
+fn local_host(value: &str) -> bool {
+    let host = match value.strip_prefix('[') {
+        Some(rest) => rest.split(']').next().unwrap_or(""),
+        None => value.rsplit_once(':').map_or(value, |(host, _)| host),
+    };
+    host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok()
+}
+
 fn decode_query(value: &str) -> Option<String> {
     let mut bytes = value.bytes();
     let mut decoded = Vec::new();
@@ -520,6 +535,23 @@ fn decode_query(value: &str) -> Option<String> {
 mod tests {
     use super::*;
     use shokaku::{login::Lobby, network::transport::serve_many_with_pushes, protocol::read_frame};
+
+    fn read(headers: &str) -> Result<Request, Error> {
+        let text = format!("POST /api/actions HTTP/1.1\r\n{headers}\r\n");
+        Request::read(BufReader::new(text.as_bytes()))
+    }
+
+    #[test]
+    fn browser_and_rebinding_requests_are_rejected() {
+        let host = |value: &str| read(&format!("Host: {value}\r\n"));
+        assert!(host("127.0.0.1:18081").is_ok());
+        assert!(host("localhost:18081").is_ok());
+        assert!(host("[::1]:18081").is_ok());
+        assert!(read("").is_ok());
+        assert_eq!(host("evil.example:18081").err().unwrap().status, 403);
+        let origin = read("Host: 127.0.0.1\r\nOrigin: https://evil.example\r\n");
+        assert_eq!(origin.err().unwrap().status, 403);
+    }
 
     #[test]
     fn admin_push_precedes_the_game_reply_to_a_concurrent_change() {

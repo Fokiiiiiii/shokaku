@@ -12,6 +12,8 @@ pub mod remaster_award;
 pub mod remaster_progress;
 pub mod remaster_tickets;
 pub mod routes;
+pub mod rows;
 
 #[cfg(test)]
 pub(crate) use drop_ship_history as queries;
+pub mod daily_rows;

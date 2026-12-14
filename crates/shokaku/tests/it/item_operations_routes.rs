@@ -133,7 +133,7 @@ fn item_compose_sell_ring_exchange_and_blueprint_exchange_work() {
         }]
     );
     let document = state.read(Some(190001), Clone::clone).unwrap();
-    let inventory = Inventory::from_login(
+    let inventory = Inventory::import_packets(
         snapshot.payload(11003).unwrap(),
         snapshot.payload(15001).unwrap(),
     )

@@ -47,8 +47,8 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs20207) -> Option<Re
         }));
     }
     let snapshot = ctx.snapshot?;
-    let base = super::task_progress::base_tasks(snapshot, data, ctx.clock.unix_seconds())?;
-    let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
+    let base = super::task_progress::available_tasks(ctx, commander)?;
+    let inventory = Inventory::starting(snapshot)?;
     let row = data.tasks.get(&request.task_id)?;
     let cost = number(row, "quick_finish")?;
     let target = number(row, "target_num")?;
@@ -58,10 +58,6 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs20207) -> Option<Re
         .info
         .iter()
         .find(|activity| activity.act_id == request.act_id)?;
-    target_activity
-        .tasks
-        .iter()
-        .find(|task| task.id == request.task_id)?;
     if target_activity.finish_ids.contains(&request.task_id)
         || cost == 0
         || cost != request.item_cost
@@ -71,6 +67,10 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs20207) -> Option<Re
             award_list: vec![],
         }));
     }
+    target_activity
+        .tasks
+        .iter()
+        .find(|task| task.id == request.task_id)?;
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let mut progress = doc.activity_task_progress.clone().unwrap_or_default();
         if !progress.complete(request.act_id, request.task_id) {

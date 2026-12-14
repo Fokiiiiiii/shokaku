@@ -45,6 +45,19 @@ pub fn route(
             if let Some(run) = doc.commission_runs.get_mut(&request.id) {
                 run.finish_time = 0;
                 run.ship_ids.clear();
+            } else if doc.commission_list.is_some() {
+                let event = events
+                    .collection_list
+                    .iter()
+                    .find(|row| row.id == request.id)
+                    .ok_or(())?;
+                doc.commission_runs.insert(
+                    request.id,
+                    super::commission_run::CommissionRun {
+                        over_time: Some(event.over_time),
+                        ..Default::default()
+                    },
+                );
             } else {
                 if doc.commission_cancellations.len() >= 1024 {
                     return Err(());

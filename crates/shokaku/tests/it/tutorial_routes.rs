@@ -48,7 +48,7 @@ fn tutorial_requests_save_progress_across_restart() {
     assert_eq!(Sc11033::decode(reply.payload.as_slice()).unwrap().result, 0);
     drop((auth, unauth, server));
     let doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(doc["tutorial"]["new_guide"], 12);
     assert_eq!(
         doc["tutorial"]["stories"],
@@ -144,7 +144,7 @@ fn story_reward_is_granted_once_and_restored_on_login() {
     }
     assert!(story_saved);
     drop((auth, unauth, server));
-    std::fs::remove_file(state_path.with_extension("json.lock")).unwrap();
+    std::fs::remove_file(state_path.with_extension("redb.lock")).unwrap();
     std::fs::remove_file(state_path).unwrap();
     std::fs::remove_file(path).unwrap();
     std::fs::remove_file(gamedata.join("story_template.json")).unwrap();

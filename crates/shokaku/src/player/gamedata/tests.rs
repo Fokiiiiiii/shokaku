@@ -453,3 +453,35 @@ fn gamedata_real_catalog_audit() {
         35
     );
 }
+
+#[test]
+fn lazy_tables_all_parse_with_real_gamedata() {
+    let Some(root) = std::env::var_os("SHOKAKU_TEST_GAMEDATA") else {
+        eprintln!("SHOKAKU_TEST_GAMEDATA is not set; lazy table check skipped");
+        return;
+    };
+    let root = std::path::PathBuf::from(root);
+    let source = Catalog::new(&root);
+    for name in load::WORLD_TABLES.iter().chain(load::BACKYARD_TABLES) {
+        source
+            .values(name)
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert!(
+            source.path(name).is_file(),
+            "required table {name} is missing"
+        );
+    }
+    for name in load::OPTIONAL_WORLD_TABLES {
+        if source.path(name).is_file() {
+            source
+                .values(name)
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+        }
+    }
+    let lazy = LazyTables::new(root, load::WORLD_TABLES, load::OPTIONAL_WORLD_TABLES);
+    assert!(
+        lazy.get("world_chapter_template")
+            .is_some_and(|rows| !rows.is_empty())
+    );
+    assert!(lazy.get("no_such_table").is_none());
+}

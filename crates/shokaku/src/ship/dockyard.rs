@@ -44,7 +44,7 @@ fn inventory(
     doc: &crate::player::document::PlayerDocument,
 ) -> Option<(Inventory, crate::inventory::ledger::Ledger)> {
     let snapshot = ctx.snapshot?;
-    let baseline = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
+    let baseline = Inventory::starting(snapshot)?;
     let ledger = doc.inventory.clone().unwrap_or_default();
     Some((baseline, ledger))
 }
@@ -78,6 +78,9 @@ fn equip_skin_count(
     doc: &crate::player::document::PlayerDocument,
     id: u32,
 ) -> Option<u32> {
+    if doc.equipment_skin_order.is_some() {
+        return crate::inventory::equipment_skins::count(doc, id);
+    }
     let base = crate::proto::Sc14101::decode(ctx.snapshot?.payload(14101)?).ok()?;
     let count = base
         .equip_skin_list
@@ -92,6 +95,9 @@ pub(crate) fn adjust_equip_skin(
     id: u32,
     delta: i64,
 ) -> Option<()> {
+    if doc.equipment_skin_order.is_some() {
+        return crate::inventory::equipment_skins::adjust(&mut doc.equipment_skin_rows, id, delta);
+    }
     let value = doc.equipment_skin_deltas.entry(id).or_default();
     *value = value.checked_add(delta)?;
     if *value == 0 {
@@ -105,6 +111,9 @@ pub(crate) fn adjust_equipment(
     id: u32,
     delta: i64,
 ) -> Option<()> {
+    if doc.equipment_layout.is_some() {
+        return doc.adjust_bag_count(id, delta);
+    }
     if let Some(count) = doc
         .equipment
         .as_mut()
@@ -205,9 +214,7 @@ fn upgrade_star_inner(
         let material_template_id = ship_varint(&material, 2)?;
         let material_template = data.ship_template(material_template_id)?;
         if doc
-            .ship_locks
-            .get(id)
-            .copied()
+            .saved_lock(*id)
             .unwrap_or(ship_varint(&material, 8)? != 0)
             || data.is_meta(material_template_id)
             || data.is_blueprint(material_template.group_type)
@@ -292,6 +299,7 @@ fn upgrade_star_inner(
         }
         doc.ship_advancement_removed.insert(*id);
     }
+    doc.prune_consumed_ship_rows();
     doc.inventory = Some(ledger);
     let bytes = ship.encode();
     if let Some(saved) = doc.ship_development.get_mut(&request.ship_id) {
@@ -301,7 +309,7 @@ fn upgrade_star_inner(
         progress.skill_id_list = updated.skill_id_list;
         *saved = progress.encode_to_vec();
     }
-    doc.ship_advancement.insert(request.ship_id, bytes);
+    doc.advance_ship(request.ship_id, bytes)?;
     if let Some(academy) = &mut doc.academy {
         academy.ship_updates.remove(&request.ship_id);
         academy.world_intimacy.remove(&request.ship_id);
@@ -393,12 +401,7 @@ fn equip_skin_inner(
         adjust_equip_skin(doc, old_skin, 1)?;
     }
     slot.skin_id = request.equip_skin_id;
-    doc.ship_equipment_build
-        .get_or_insert_with(Default::default)
-        .ships
-        .entry(request.ship_id)
-        .or_default()
-        .insert(request.pos, slot);
+    doc.set_ship_slot(request.ship_id, request.pos, slot)?;
     Some(())
 }
 
@@ -478,7 +481,7 @@ fn max_level_inner(
     if let Some(saved) = doc.meta_ship_updates.get_mut(&request.ship_id) {
         *saved = ship.encode();
     } else {
-        doc.ship_advancement.insert(request.ship_id, ship.encode());
+        doc.advance_ship(request.ship_id, ship.encode())?;
     }
     Some(())
 }

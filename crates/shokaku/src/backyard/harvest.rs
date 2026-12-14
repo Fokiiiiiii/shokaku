@@ -110,11 +110,7 @@ fn harvest(ctx: &Ctx<'_>, commander: Commander, ship_id: u32, money_only: bool) 
         }
         let mut inventory_ledger = doc.inventory.clone().unwrap_or_default();
         if money > 0 {
-            let base = Inventory::from_login(
-                snapshot.payload(11003).ok_or(())?,
-                snapshot.payload(15001).ok_or(())?,
-            )
-            .ok_or(())?;
+            let base = Inventory::starting(snapshot).ok_or(())?;
             inventory_ledger = base
                 .grant(
                     &inventory_ledger,
@@ -126,11 +122,13 @@ fn harvest(ctx: &Ctx<'_>, commander: Commander, ship_id: u32, money_only: bool) 
                 )
                 .map_err(|_| ())?;
         }
-        doc.inventory = (!inventory_ledger.deltas.is_empty()).then_some(inventory_ledger);
+        doc.inventory = (inventory_ledger.current.is_some() || !inventory_ledger.deltas.is_empty())
+            .then_some(inventory_ledger);
         doc.backyard = Some(crate::backyard::dorm_state::BackyardState {
             snapshot: dorm.encode_to_vec(),
             ship_intimacy: next_intimacy,
         });
+        doc.store_intimacy().ok_or(())?;
         Ok(RESULT_OK)
     });
     result

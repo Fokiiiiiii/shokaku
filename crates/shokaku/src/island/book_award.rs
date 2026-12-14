@@ -119,10 +119,7 @@ fn claim_award(
 pub fn award(ctx: &Ctx<'_>, commander: Commander, req: Cs21347) -> Option<Sc21348> {
     let config = &ctx.gamedata?.island;
     let login = ctx.snapshot?;
-    let inventory = crate::inventory::ledger::Inventory::from_login(
-        login.payload(11003)?,
-        login.payload(15001)?,
-    )?;
+    let inventory = crate::inventory::ledger::Inventory::starting(login)?;
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let mut snapshot = match &doc.island {
             Some(saved) => Sc21201::decode(saved.snapshot.as_slice()).map_err(|_| ())?,

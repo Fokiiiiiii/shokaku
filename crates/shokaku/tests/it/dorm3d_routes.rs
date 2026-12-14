@@ -47,7 +47,7 @@ fn tcp_dorm3d_room_unlock_persists_through_restart_and_login_sync() {
         fs::write(data_path.join(name), value).unwrap();
     }
     let profile = snapshot.authenticated_profile(190001).unwrap();
-    fs::write(&state_path, serde_json::json!({
+    crate::support::state::write(&state_path, serde_json::json!({
         "region":"JP", "account_id":190001, "commander_id":profile.commander_id,
         "exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]},
         "guild_membership":"not_joined"
@@ -127,7 +127,7 @@ fn tcp_dorm3d_room_unlock_persists_through_restart_and_login_sync() {
         assert!(restored.unwrap().rooms.iter().any(|room| room.id == 1));
     }
     let _ = fs::remove_file(&state_path);
-    let _ = fs::remove_file(state_path.with_extension("json.lock"));
+    let _ = fs::remove_file(state_path.with_extension("redb.lock"));
     let _ = fs::remove_dir_all(data_path);
 }
 
@@ -144,7 +144,7 @@ fn tcp_dorm3d_room_unlock_retries_return_the_unlocked_room() {
         crate::support::temp_dir().join(format!("shokaku-dorm3d-retry-{}", std::process::id()));
     fs::create_dir_all(&temp).unwrap();
     let state_path = temp.join("state.json");
-    fs::write(
+    crate::support::state::write(
         &state_path,
         serde_json::json!({
             "region":"JP", "account_id":190001, "commander_id":profile.commander_id,
@@ -186,9 +186,9 @@ fn tcp_dorm3d_room_unlock_retries_return_the_unlocked_room() {
         let first = unlock(&mut auth, 9);
         assert_eq!((first.result, first.room.id), (0, 1));
         assert!(first.ins.iter().any(|record| record.ship_group == 20220));
-        let saved = fs::read(&state_path).unwrap();
+        let saved = crate::support::state::read(&state_path).unwrap();
         assert_eq!(unlock(&mut auth, 10), first);
-        assert_eq!(fs::read(&state_path).unwrap(), saved);
+        assert_eq!(crate::support::state::read(&state_path).unwrap(), saved);
     }
     fs::remove_dir_all(temp).unwrap();
 }

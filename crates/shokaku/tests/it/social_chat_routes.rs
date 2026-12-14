@@ -70,7 +70,7 @@ fn public_chat_pushes_and_social_requests_validate() {
     }
 
     let document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(
         document["social_messages"]["public"][0]["content"],
         "hello from chat"

@@ -45,9 +45,9 @@ fn chat_skin_validates_and_survives_restart() {
     let (server, state_path, _, _) = common::start(&path, &snapshot);
     drop(server);
     let mut document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     document["instagram_chat"] = serde_json::json!({"groups":{group.to_string():{"skin_id":0,"favorite":false,"current_topic":7,"topics":{"7":{"operation_time":10,"read":false,"replies":[]}}}}});
-    std::fs::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
     let (server, _, mut client) =
         common::launch_with_grant(&path, &state_path, Some(&data), Some(&grant));
     common::login(&mut client);

@@ -122,7 +122,8 @@ fn appreciation_unlocks_likes_and_persists() {
         assert_eq!(result, expected);
     }
     drop(server);
-    let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+    let doc: serde_json::Value =
+        serde_json::from_slice(&crate::support::state::read(&state).unwrap()).unwrap();
     assert_eq!(doc["inventory"]["deltas"][0]["amount"], -2);
     for field in ["gallery", "music", "gallery_likes", "music_likes"] {
         assert_eq!(doc["appreciation"][field]["60001"], true);
@@ -185,7 +186,8 @@ fn music_settings_validate_and_persist() {
         );
     }
     drop(server);
-    let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+    let doc: serde_json::Value =
+        serde_json::from_slice(&crate::support::state::read(&state).unwrap()).unwrap();
     assert_eq!(
         doc["appreciation"]["player_settings"],
         serde_json::json!([999, 1])

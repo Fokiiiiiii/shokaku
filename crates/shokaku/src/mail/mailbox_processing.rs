@@ -271,10 +271,7 @@ pub fn deal(ctx: &Ctx<'_>, commander: Commander, req: Cs30006) -> Option<Sc30007
     let state = ctx.player_state?;
     let base = if matches!(req.cmd, 5 | 7) {
         let snapshot = ctx.snapshot?;
-        Some(Inventory::from_login(
-            snapshot.payload(11003)?,
-            snapshot.payload(15001)?,
-        )?)
+        Some(Inventory::starting(snapshot)?)
     } else {
         None
     };

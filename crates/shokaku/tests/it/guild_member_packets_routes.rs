@@ -110,7 +110,8 @@ fn guild_application_saves_message_and_replies_successfully() {
             .result,
         0
     );
-    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let saved: serde_json::Value =
+        serde_json::from_slice(&crate::support::state::read(&path).unwrap()).unwrap();
     assert_eq!(
         saved["guild_member_actions"]["applications"]["190099"]["content"],
         "Please accept me"
@@ -174,7 +175,8 @@ fn guild_member_duty_and_fire_update_persisted_members() {
             .result,
         0
     );
-    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let saved: serde_json::Value =
+        serde_json::from_slice(&crate::support::state::read(&path).unwrap()).unwrap();
     let encoded: Vec<u8> = serde_json::from_value(saved["guild_info"].clone()).unwrap();
     let saved_info = Sc60000::decode(encoded.as_slice()).unwrap();
     assert_eq!(saved_info.guild.member.len(), 2);
@@ -215,7 +217,8 @@ fn guild_impeachment_starts_one_day_window_for_long_offline_commander() {
             .result,
         0
     );
-    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let saved: serde_json::Value =
+        serde_json::from_slice(&crate::support::state::read(&path).unwrap()).unwrap();
     let encoded: Vec<u8> = serde_json::from_value(saved["guild_info"].clone()).unwrap();
     let saved_info = Sc60000::decode(encoded.as_slice()).unwrap();
     assert!(saved_info.guild.base.kick_leader_cd > 0);

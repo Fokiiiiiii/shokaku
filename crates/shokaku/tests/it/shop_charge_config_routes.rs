@@ -18,7 +18,7 @@ fn charge_list_returns_configured_packages() {
         crate::support::temp_dir().join(format!("charge-config-{}.json", std::process::id()));
     let data = common::gamedata_dir();
     std::fs::write(data.join("shop_template.json"), r#"{"12":{"genre":"gift_package"},"13":{"genre":"new_server_shop"},"14":{"genre":"shopping_street"}}"#).unwrap();
-    std::fs::write(&state, serde_json::json!({"region":"JP","account_id":190001,"commander_id":profile.commander_id,"exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]},"guild_membership":"not_joined"}).to_string()).unwrap();
+    crate::support::state::write(&state, serde_json::json!({"region":"JP","account_id":190001,"commander_id":profile.commander_id,"exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]},"guild_membership":"not_joined"}).to_string()).unwrap();
     let (_server, _unauth, mut client) = common::launch(&path, &state, Some(&data));
     common::login(&mut client);
     common::send(

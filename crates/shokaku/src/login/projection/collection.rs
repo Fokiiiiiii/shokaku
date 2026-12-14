@@ -14,6 +14,10 @@ impl Projection<'_> {
         if let Some(data) = data {
             payload = crate::ship::collection::project_groups(&payload, roster, data)?;
         }
+        crate::ship::collection_rows::append_new_awards(
+            &mut payload,
+            doc.collection_award_rows.as_ref(),
+        );
         if !doc.ship_likes.is_empty()
             || !doc.oath_groups.is_empty()
             || !doc.collection_awards.is_empty()
@@ -47,6 +51,7 @@ impl Projection<'_> {
         if !claims.is_empty() {
             payload = project_trophy_claims(&payload, claims)?;
         }
+        doc.append_trophies(&mut payload);
         Some(payload)
     }
 }

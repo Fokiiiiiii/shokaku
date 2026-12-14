@@ -104,7 +104,7 @@ fn tracking_mark_and_attire_routes_work() {
     );
 
     let doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(doc["cheater_marks"][0]["reason"], 99);
     assert_eq!(doc["attire"]["battle_ui"], 101);
     let _ = std::fs::remove_file(state_path);

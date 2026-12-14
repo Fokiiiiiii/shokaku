@@ -20,7 +20,7 @@ fn guild_event_refresh_animation_boss_and_rank_queries_follow_lua_flow() {
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));
     let mut document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     document["guild_membership"] = serde_json::json!("joined");
     let started_at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -34,7 +34,7 @@ fn guild_event_refresh_animation_boss_and_rank_queries_follow_lua_flow() {
             "started_at": started_at
         }
     });
-    std::fs::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
     let (server, unauth, mut auth) = common::launch(&path, &state_path, None);
     drop(unauth);
     common::login(&mut auth);
@@ -95,7 +95,7 @@ fn guild_event_refresh_animation_boss_and_rank_queries_follow_lua_flow() {
 
     drop((server, auth));
     let stored: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(stored["guild_requests"]["mission_perfs"]["1001"], 2);
     std::fs::remove_file(state_path).unwrap();
     std::fs::remove_file(path).unwrap();
@@ -118,7 +118,7 @@ fn guild_event_join_recommendation_and_report_rank_follow_lua_flow() {
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));
     let mut document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     document["guild_membership"] = serde_json::json!("joined");
     let guild = shokaku::proto::Sc60000 {
         guild: shokaku::proto::GuildInfo {
@@ -158,7 +158,7 @@ fn guild_event_join_recommendation_and_report_rank_follow_lua_flow() {
             "started_at": started_at
         }
     });
-    std::fs::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
     let (server, unauth, mut auth) = common::launch(&path, &state_path, None);
     drop(unauth);
     common::login(&mut auth);
@@ -202,12 +202,12 @@ fn guild_event_join_recommendation_and_report_rank_follow_lua_flow() {
 
     drop((server, auth));
     let mut stored: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(stored["guild_requests"]["joined_operation_at"], started_at);
     assert_eq!(stored["guild_requests"]["member_liveness"], 1);
     assert_eq!(stored["guild_logistics"]["operation_rank"]["total"], 1);
     stored["guild_logistics"]["liveness"] = serde_json::json!(5);
-    std::fs::write(&state_path, serde_json::to_vec(&stored).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&stored).unwrap()).unwrap();
     let (server, unauth, mut auth) = common::launch(&path, &state_path, None);
     drop(unauth);
     common::login(&mut auth);
@@ -404,10 +404,10 @@ fn guild_event_join_recommendation_and_report_rank_follow_lua_flow() {
     assert_eq!(guild.guild.member[0].liveness, 23);
     drop((server, auth));
     let mut saved: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(saved["guild_requests"]["member_liveness"], 11);
     saved["guild_requests"]["boss_day"] = serde_json::Value::Null;
-    std::fs::write(&state_path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&saved).unwrap()).unwrap();
     let (server, unauth, mut auth) = common::launch(&path, &state_path, None);
     drop(unauth);
     common::login(&mut auth);
@@ -471,7 +471,7 @@ fn guild_boss_ranks_read_the_matching_saved_operation() {
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));
     let mut document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     document["guild_membership"] = serde_json::json!("joined");
     let started_at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -485,7 +485,7 @@ fn guild_boss_ranks_read_the_matching_saved_operation() {
             {"id": 43, "event_id": 1001, "event_type": 1, "operation_started_at": started_at, "score": 1, "status": 0}
         ]
     });
-    std::fs::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
     let (server, unauth, mut auth) = common::launch(&path, &state_path, None);
     drop(unauth);
     common::login(&mut auth);

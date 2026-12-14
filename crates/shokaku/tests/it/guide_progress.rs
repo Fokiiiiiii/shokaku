@@ -26,7 +26,7 @@ fn guide_progress_persists_and_projects_both_versions() {
     common::rejection_or_silence(&mut auth, 11016, &request(1, 19));
     common::rejection_or_silence(&mut auth, 11016, &request(1, 20));
     let doc: shokaku::player::document::PlayerDocument =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     let guide = doc.guide_progress.unwrap();
     assert_eq!((guide.old, guide.new), (Some(29), Some(19)));
     let original = shokaku::proto::Sc11003 {

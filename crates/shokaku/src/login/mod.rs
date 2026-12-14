@@ -1,7 +1,15 @@
+pub mod clock_rows;
+mod current;
+pub mod field_order;
+pub mod gallery;
 pub mod new_account;
+pub mod profile_rows;
+pub mod profile_stats;
 pub mod projection;
 pub mod roster;
 pub mod snapshot;
+pub mod tables;
+pub mod wire_form;
 
 pub(crate) fn monday_reference(region: Region) -> u32 {
     match region {
@@ -83,11 +91,22 @@ pub struct SdkAccount {
     channel: String,
     uid: String,
     id: NonZeroU32,
+    trust_uid: bool,
 }
 
 impl SdkAccount {
     pub fn new(channel: String, uid: String, id: NonZeroU32) -> Option<Self> {
-        (valid_channel(&channel) && valid_uid(&uid)).then_some(Self { channel, uid, id })
+        (valid_channel(&channel) && valid_uid(&uid)).then_some(Self {
+            channel,
+            uid,
+            id,
+            trust_uid: false,
+        })
+    }
+
+    pub fn with_trusted_uid(mut self) -> Self {
+        self.trust_uid = true;
+        self
     }
 
     pub fn id(&self) -> u32 {
@@ -492,22 +511,24 @@ impl Lobby {
         let account = self.sdk_account.as_ref().ok_or(INVALID_ACCOUNT)?;
         let channel = request.arg1.as_deref().ok_or(INVALID_ACCOUNT)?;
         let uid = request.arg2.as_deref().ok_or(INVALID_ACCOUNT)?;
-        let token = request
-            .arg3
-            .as_deref()
-            .filter(|value| !value.is_empty() && value.len() <= 512)
-            .ok_or(INVALID_ACCOUNT)?;
-        let check_key = request.check_key.as_deref().ok_or(INVALID_ACCOUNT)?;
         let expected_uid = uid_bytes(&account.uid);
         let received_uid = uid_bytes(uid);
         let uid_matches =
             bool::from(expected_uid.ct_eq(&received_uid)) && uid.len() == account.uid.len();
-        if channel != account.channel || !valid_uid(uid) || !uid_matches || token.is_empty() {
+        if channel != account.channel || !valid_uid(uid) || !(account.trust_uid || uid_matches) {
             return Err(INVALID_ACCOUNT);
         }
-        let expected_key = md5_hex(format!("{channel}{SDK_LOGIN_SUFFIX}").as_bytes());
-        if !bool::from(expected_key.as_bytes().ct_eq(check_key.as_bytes())) {
-            return Err(INVALID_ACCOUNT);
+        if !account.trust_uid {
+            request
+                .arg3
+                .as_deref()
+                .filter(|value| !value.is_empty() && value.len() <= 512)
+                .ok_or(INVALID_ACCOUNT)?;
+            let check_key = request.check_key.as_deref().ok_or(INVALID_ACCOUNT)?;
+            let expected_key = md5_hex(format!("{channel}{SDK_LOGIN_SUFFIX}").as_bytes());
+            if !bool::from(expected_key.as_bytes().ct_eq(check_key.as_bytes())) {
+                return Err(INVALID_ACCOUNT);
+            }
         }
         let mut pending = self.ticket.try_lock().map_err(|_| LOGIN_UNAVAILABLE)?;
         let mut entropy = [0; 16];

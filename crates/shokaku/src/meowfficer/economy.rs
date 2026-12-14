@@ -125,7 +125,7 @@ pub fn reserve(ctx: &Ctx<'_>, commander: Commander, request: Cs25018) -> Option<
         data.commander_material(2)?.use_item,
         data.commander_material(3)?.use_item,
     ];
-    let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
+    let inventory = Inventory::starting(snapshot)?;
     let initial_usage = crate::proto::Sc25001::decode(snapshot.payload(25001)?)
         .ok()?
         .usage_count;
@@ -181,7 +181,7 @@ mod tests {
 
     #[test]
     fn purchase_rarity_boundaries_and_daily_boundary() {
-        let inventory = Inventory::from_login(
+        let inventory = Inventory::import_packets(
             &Sc11003 {
                 resource_list: vec![Resource {
                     r#type: 1,
@@ -240,7 +240,7 @@ mod tests {
         }
         .encode_to_vec();
         let items = Sc15001::default().encode_to_vec();
-        let inventory = Inventory::from_login(&resources, &items).unwrap();
+        let inventory = Inventory::import_packets(&resources, &items).unwrap();
         let ledger = Default::default();
         let (ledger, state, awards) = purchase(
             &inventory,

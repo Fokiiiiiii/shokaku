@@ -50,6 +50,11 @@ pub fn valid(state: Option<&AutoRun>) -> bool {
 
 pub fn project(payload: &[u8], state: &AutoRun) -> Option<Vec<u8>> {
     let mut response = Sc13001::decode(payload).ok()?;
+    apply(&mut response, state)?;
+    Some(response.encode_to_vec())
+}
+
+pub(crate) fn apply(response: &mut Sc13001, state: &AutoRun) -> Option<()> {
     response.chapter_auto_battle_list = state.battles.iter().map(to_proto_battle).collect();
     response.chapter_auto_ticket_list = state
         .tickets
@@ -60,7 +65,7 @@ pub fn project(payload: &[u8], state: &AutoRun) -> Option<Vec<u8>> {
             num: ticket.num,
         })
         .collect();
-    Some(response.encode_to_vec())
+    Some(())
 }
 
 fn to_proto_battle(battle: &Battle) -> ChapterAutoBattle {

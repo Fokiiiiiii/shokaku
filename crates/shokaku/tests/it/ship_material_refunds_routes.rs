@@ -227,7 +227,8 @@ fn enhancing_and_remoulding_return_material_equipment_on_relogin() {
         if !remould {
             let ship = state
                 .read(Some(commander.0), |doc| {
-                    Shipinfo::decode(doc.ship_development[&target].as_slice()).unwrap()
+                    let roster = shokaku::login::roster::Roster::new(&snapshot, None, doc);
+                    Shipinfo::decode(roster.ship_bytes(target).unwrap().as_slice()).unwrap()
                 })
                 .unwrap();
             assert_eq!(

@@ -19,7 +19,7 @@ fn cat_home_closes_on_disconnect_and_same_process_reconnects() {
     std::fs::create_dir_all(&root).unwrap();
     let state = root.join("state.json");
     let slots: Vec<_> = (1..=8).map(|id| serde_json::json!({"id":id,"op_flag":7,"exp_time":0,"commander_id":0,"style":1,"commander_level":null,"commander_exp":null,"cache_exp":42})).collect();
-    std::fs::write(&state, serde_json::json!({"region":"JP","account_id":190001,"commander_id":profile.commander_id,"exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]},"guild_membership":"not_joined","meowfficer":{"home":{"level":2,"exp":0,"clean":0,"slots":slots}}}).to_string()).unwrap();
+    crate::support::state::write(&state, serde_json::json!({"region":"JP","account_id":190001,"commander_id":profile.commander_id,"exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]},"guild_membership":"not_joined","meowfficer":{"home":{"level":2,"exp":0,"clean":0,"slots":slots}}}).to_string()).unwrap();
     let (server, mut reconnect, mut client) = common::launch(&snapshot, &state, None);
     common::login(&mut client);
     common::send(
@@ -51,12 +51,12 @@ fn cat_home_closes_on_disconnect_and_same_process_reconnects() {
     assert_eq!(home.slots[0].style, 2);
     assert_eq!(home.slots[0].cache_exp, 0);
     let opened: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state).unwrap()).unwrap();
     assert_eq!(opened["meowfficer"]["home"]["scene_open"], true);
     drop(client);
     let closed = (0..100).any(|_| {
         let saved: shokaku::player::document::PlayerDocument =
-            serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+            serde_json::from_slice(&crate::support::state::read(&state).unwrap()).unwrap();
         if saved
             .meowfficer
             .and_then(|state| state.home)
@@ -81,7 +81,7 @@ fn cat_home_closes_on_disconnect_and_same_process_reconnects() {
     drop(reconnect);
     drop(server);
     let saved: shokaku::player::document::PlayerDocument =
-        serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state).unwrap()).unwrap();
     assert!(!saved.meowfficer.unwrap().home.unwrap().scene_open);
     std::fs::remove_file(snapshot).unwrap();
     std::fs::remove_dir_all(root).unwrap();
@@ -140,7 +140,7 @@ fn cat_home_reconnect_separates_online_and_offline_exp() {
         }),
         ..Default::default()
     };
-    std::fs::write(&state_path, serde_json::to_vec(&persisted).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&persisted).unwrap()).unwrap();
     let state =
         PlayerState::load(&state_path, Region::Jp, profile, snapshot.owned_ship_ids()).unwrap();
     let opened_at = FixedClock(100);

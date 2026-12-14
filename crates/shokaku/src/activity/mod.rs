@@ -15,6 +15,7 @@ pub mod new_server_shop;
 pub(crate) mod operations;
 pub mod permanent;
 pub mod routes;
+pub mod rows;
 pub mod task_progress;
 pub mod task_quick;
 pub mod tasks;

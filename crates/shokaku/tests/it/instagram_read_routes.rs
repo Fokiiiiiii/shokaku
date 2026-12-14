@@ -16,9 +16,9 @@ fn chat_read_deduplicates_and_rejects_unknown_atomically() {
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((unauth, auth, server));
     let mut document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     document["instagram_chat"] = serde_json::json!({"groups":{"100":{"skin_id":0,"favorite":false,"current_topic":10,"topics":{"10":{"operation_time":123,"read":false,"replies":[]},"11":{"operation_time":124,"read":false,"replies":[]}}}}});
-    std::fs::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
     let (server, _unauth, mut auth) = common::launch(&path, &state_path, None);
     common::login(&mut auth);
     for (ids, result) in [(vec![10, 99], 1), (vec![10, 10], 0)] {

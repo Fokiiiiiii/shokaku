@@ -65,13 +65,20 @@ fn ship_packets_require_auth_and_fields_and_persist_preference() {
         assert_eq!(result, if id == 12034 { rename_result } else { 0 });
     }
     let stored: serde_json::Value =
-        serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
-    assert_eq!(stored["ship_preferences"][ship_id.to_string()], 1);
-    assert_eq!(stored["ship_locks"][ship_id.to_string()], true);
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
+    let row: Vec<u8> =
+        serde_json::from_value(stored["ship_rows"][ship_id.to_string()]["body"].clone()).unwrap();
+    let ship = shokaku::wire::WireMessage::parse(&row).unwrap();
+    assert_eq!(ship.last_varint(20), Some(1));
+    assert_eq!(ship.last_varint(8), Some(1));
     if proposed_ship_id.is_some() {
-        assert_eq!(stored["ship_names"][rename_ship_id.to_string()]["name"], "");
+        let doc: shokaku::player::document::PlayerDocument =
+            serde_json::from_value(stored).unwrap();
+        assert_eq!(doc.saved_name(rename_ship_id).unwrap().name, "");
     } else {
-        assert!(stored["ship_names"][rename_ship_id.to_string()].is_null());
+        let doc: shokaku::player::document::PlayerDocument =
+            serde_json::from_value(stored).unwrap();
+        assert!(doc.saved_name(rename_ship_id).is_none());
     }
     fs::remove_file(state_path).unwrap();
 }

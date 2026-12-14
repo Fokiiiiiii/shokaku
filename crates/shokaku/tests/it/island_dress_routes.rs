@@ -62,9 +62,9 @@ fn island_dress_routes_persist() {
         color_list: vec![],
     });
     let mut doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     doc["island"]["snapshot"] = serde_json::to_value(s.encode_to_vec()).unwrap();
-    std::fs::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
     let data = common::gamedata_dir();
     std::fs::write(data.join("island_dress_template.json"), r#"{"10":{"belongto":2,"type":1,"related_dress":0},"20":{"belongto":1,"type":6,"related_dress":0}}"#).unwrap();
     std::fs::write(

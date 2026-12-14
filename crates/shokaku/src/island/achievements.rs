@@ -94,11 +94,24 @@ pub fn award(ctx: &Ctx<'_>, commander: Commander, req: Cs21050) -> Option<Sc2105
                     match kind {
                         1 => {
                             let ledger = doc.inventory.get_or_insert_with(Default::default);
-                            ledger.deltas.push(crate::inventory::ledger::Delta {
-                                kind: crate::inventory::ledger::DropKind::Resource,
-                                id,
-                                amount: i64::from(number),
-                            });
+                            if ledger.current.is_some() {
+                                *ledger = crate::inventory::ledger::Inventory::default()
+                                    .grant(
+                                        ledger,
+                                        &[crate::inventory::ledger::Drop {
+                                            kind: crate::inventory::ledger::DropKind::Resource,
+                                            id,
+                                            count: u64::from(number),
+                                        }],
+                                    )
+                                    .ok()?;
+                            } else {
+                                ledger.deltas.push(crate::inventory::ledger::Delta {
+                                    kind: crate::inventory::ledger::DropKind::Resource,
+                                    id,
+                                    amount: i64::from(number),
+                                });
+                            }
                         }
                         41 => {
                             if let Some(item) = private.item_list.iter_mut().find(|v| v.id == id) {

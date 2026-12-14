@@ -32,7 +32,7 @@ fn initial_cat_home_is_level_one_and_persisted() {
             .all(|slot| slot.style == 1 && slot.op_flag == 7)
     );
     let document: shokaku::player::document::PlayerDocument =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(document.meowfficer.unwrap().home.unwrap().level, 1);
     drop(server);
     std::fs::remove_file(state_path).unwrap();

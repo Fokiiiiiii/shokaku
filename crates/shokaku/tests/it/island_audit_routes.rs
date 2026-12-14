@@ -52,7 +52,7 @@ fn island_purchase_unlocks_item_book_and_preserves_collection_history() {
         std::fs::write(data.join(format!("{file}.json")), json).unwrap();
     }
     let mut doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     let seed = PbIslandItem { id: 1000, num: 10 };
     let island = Sc21201 {
         island: PbIsland {
@@ -71,7 +71,7 @@ fn island_purchase_unlocks_item_book_and_preserves_collection_history() {
         ..Default::default()
     };
     doc["island"] = serde_json::json!({ "snapshot": island.encode_to_vec() });
-    std::fs::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
     let (server, _, mut auth) = common::launch(&path, &state_path, Some(&data));
     common::login(&mut auth);
     let purchase = Cs21018 {
@@ -150,11 +150,11 @@ fn island_login_achievement_claim_uses_persisted_days() {
     )
     .unwrap();
     let mut doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     doc["island"]["snapshot"] = serde_json::to_value(island.encode_to_vec()).unwrap();
     let today = doc["island_login_day"].as_u64().unwrap();
     doc["island_login_day"] = (today - 86_400 * 3).into();
-    std::fs::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
     let (server, _, mut auth) = common::launch(&path, &state_path, Some(&data));
     common::login(&mut auth);
     let early: Sc21051 = request(
@@ -218,9 +218,9 @@ fn island_unlock_purchase_and_season_rank_survive_restart() {
     private.item_list.push(PbIslandItem { id: 1, num: 30 });
     private.season.pt = 27;
     let mut doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     doc["island"]["snapshot"] = serde_json::to_value(island.encode_to_vec()).unwrap();
-    std::fs::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
     let data = common::gamedata_dir();
     for (file, json) in [
         (
@@ -341,8 +341,10 @@ fn island_unlock_purchase_and_season_rank_survive_restart() {
     );
     assert_eq!(private.action_list, [2001]);
     let doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
-    assert_eq!(doc["shop_activity_points"]["990031"], 1);
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
+    let player: shokaku::player::document::PlayerDocument =
+        serde_json::from_value(doc.clone()).unwrap();
+    assert_eq!(player.activity_points(990031), 1);
     let page: Sc18202 = request(
         &mut auth,
         18201,

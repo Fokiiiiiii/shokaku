@@ -108,11 +108,7 @@ pub(crate) fn begin(
         let oil = super::boss_activation_and_auto_battle::oil_cost(ctx, boss.fight_count);
         if oil > 0 {
             let snapshot = ctx.snapshot.ok_or(())?;
-            let inventory = Inventory::from_login(
-                snapshot.payload(11003).ok_or(())?,
-                snapshot.payload(15001).ok_or(())?,
-            )
-            .ok_or(())?;
+            let inventory = Inventory::starting(snapshot).ok_or(())?;
             doc.inventory = Some(
                 inventory
                     .spend(

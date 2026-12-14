@@ -17,7 +17,7 @@ fn world_fleet_switch_and_positions_survive_relogin() {
     let (server, state_path, _, _) = common::start(&path, &snapshot);
     drop(server);
     let mut document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     document["world"] = serde_json::json!({
         "map_id": 5, "enter_map_id": 2, "camp": 1, "action_power": 100,
         "action_power_extra": 0, "last_recover_timestamp": 0, "exchange_count": 0,
@@ -25,7 +25,7 @@ fn world_fleet_switch_and_positions_survive_relogin() {
         "world_fleets": {"1": [10], "2": [11]},
         "fleet_positions": {"1": [4, 4], "2": [4, 5]}, "active_fleet": 1
     });
-    std::fs::write(&state_path, document.to_string()).unwrap();
+    crate::support::state::write(&state_path, document.to_string()).unwrap();
     let (server, _, mut auth) = common::launch(&path, &state_path, None);
     common::login(&mut auth);
     for (index, act, group_id, row, column) in [(1, 29, 2, None, None), (2, 1, 2, Some(4), Some(7))]

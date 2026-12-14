@@ -86,7 +86,7 @@ fn dorm3d_settings_persist_and_reject_unavailable_values() {
         }],
         ..Default::default()
     };
-    fs::write(&state_path, serde_json::json!({
+    crate::support::state::write(&state_path, serde_json::json!({
         "region":"JP", "account_id":190001, "commander_id":profile.commander_id,
         "exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]},
         "guild_membership":"not_joined", "dorm3d":{"ships":{"20220":ship.encode_to_vec()},"ins":{"20220":ins.encode_to_vec()},"rooms":{}}

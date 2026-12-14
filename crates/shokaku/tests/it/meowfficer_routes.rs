@@ -34,7 +34,7 @@ fn binary_rejects_overlarge_meowfficer_state_before_listening() {
             )
         })
         .collect();
-    std::fs::write(
+    crate::support::state::write(
         &state_path,
         serde_json::json!({
             "region": "JP", "account_id": 190001, "commander_id": profile.commander_id,
@@ -136,7 +136,7 @@ fn binary_serves_commander_home_boxes_and_login_state() {
         std::process::id(),
         profile.commander_id
     ));
-    std::fs::write(
+    crate::support::state::write(
         &state_path,
         serde_json::json!({
             "region": "JP",
@@ -247,7 +247,7 @@ fn quick_finish_route_consumes_tools_and_refreshes_boxes() {
     let gamedata = std::env::var_os("SHOKAKU_TEST_GAMEDATA").map(std::path::PathBuf::from);
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let profile = snapshot.authenticated_profile(190001).unwrap();
-    let inventory = Inventory::from_login(
+    let inventory = Inventory::import_packets(
         snapshot.payload(11003).unwrap(),
         snapshot.payload(15001).unwrap(),
     )
@@ -262,7 +262,7 @@ fn quick_finish_route_consumes_tools_and_refreshes_boxes() {
         std::process::id(),
         profile.commander_id
     ));
-    std::fs::write(&state_path, serde_json::json!({
+    crate::support::state::write(&state_path, serde_json::json!({
         "region":"JP", "account_id":190001, "commander_id":profile.commander_id,
         "exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]},
         "guild_membership":"not_joined", "inventory":{"deltas":[{"kind":"Item","id":20010,"amount":(if gamedata.is_some() { 3 } else { 2 })-base}]},

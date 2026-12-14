@@ -1,3 +1,5 @@
+pub mod state;
+
 use std::{
     fs,
     io::{self, BufRead, BufReader},

@@ -91,7 +91,7 @@ fn claim(
 
 pub fn route(ctx: &Ctx<'_>, commander: Commander, req: Cs12402) -> Option<Sc12403> {
     let snapshot = ctx.snapshot?;
-    let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
+    let inventory = Inventory::starting(snapshot)?;
     let config = &ctx.gamedata?.love_letter_rewards;
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let mut state = doc.love_letter.clone().unwrap_or_default();
@@ -128,7 +128,7 @@ mod tests {
     use prost::Message;
     #[test]
     fn love_letter_reward_claim_is_atomic_and_once_only() {
-        let inv = Inventory::from_login(
+        let inv = Inventory::import_packets(
             &Sc11003::default().encode_to_vec(),
             &Sc15001::default().encode_to_vec(),
         )

@@ -94,7 +94,8 @@ fn commander_rename_roundtrip() {
             .result,
         1
     );
-    let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+    let doc: serde_json::Value =
+        serde_json::from_slice(&crate::support::state::read(&state).unwrap()).unwrap();
     assert!(doc.get("commander").is_some());
     assert!(doc.get("inventory").is_some());
     drop(client);
@@ -136,7 +137,7 @@ fn snapshot_cooldown_is_enforced_without_document_timestamp() {
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (_server, state, _, mut client) = common::start(&path, &snapshot);
     common::login(&mut client);
-    let before = std::fs::read(&state).unwrap();
+    let before = crate::support::state::read(&state).unwrap();
     let req = Cs11007 {
         r#type: 1,
         name: "Newname".into(),
@@ -147,7 +148,7 @@ fn snapshot_cooldown_is_enforced_without_document_timestamp() {
             .result,
         1
     );
-    assert_eq!(std::fs::read(&state).unwrap(), before);
+    assert_eq!(crate::support::state::read(&state).unwrap(), before);
     std::fs::remove_file(path).unwrap();
     std::fs::remove_file(state).unwrap();
 }
@@ -172,9 +173,9 @@ fn saved_rename_cooldown_overrides_snapshot_on_reconnect() {
     drop(client);
     drop(server);
     let mut doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state).unwrap()).unwrap();
     doc["commander"] = serde_json::json!({"name": "Oldname", "renamed_at": now - 2_592_001});
-    std::fs::write(&state, serde_json::to_vec(&doc).unwrap()).unwrap();
+    crate::support::state::write(&state, serde_json::to_vec(&doc).unwrap()).unwrap();
     let (_server, _, mut client) = common::launch(&path, &state, None);
     common::login(&mut client);
     let player = Sc11003::decode(frame(&sync(&mut client), 11003)).unwrap();
@@ -246,7 +247,7 @@ fn forced_rename_clears_snapshot_flag_on_reconnect() {
         "Bad\nName",
         " Badname",
     ] {
-        let before = std::fs::read(&state).unwrap();
+        let before = crate::support::state::read(&state).unwrap();
         let invalid = Cs11007 {
             r#type: 2,
             name: bad_name.into(),
@@ -257,7 +258,7 @@ fn forced_rename_clears_snapshot_flag_on_reconnect() {
                 .result,
             1
         );
-        assert_eq!(std::fs::read(&state).unwrap(), before);
+        assert_eq!(crate::support::state::read(&state).unwrap(), before);
     }
     let req = Cs11007 {
         r#type: 2,
@@ -326,7 +327,7 @@ fn reject_rename(level: u32, items: u32, kind: u32, name: &str) {
     };
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (_server, state, _, mut client) = common::start(&path, &snapshot);
-    let before = std::fs::read(&state).unwrap();
+    let before = crate::support::state::read(&state).unwrap();
     common::login(&mut client);
     let req = Cs11007 {
         r#type: kind,
@@ -338,7 +339,7 @@ fn reject_rename(level: u32, items: u32, kind: u32, name: &str) {
             .result,
         1
     );
-    assert_eq!(std::fs::read(&state).unwrap(), before);
+    assert_eq!(crate::support::state::read(&state).unwrap(), before);
     std::fs::remove_file(path).unwrap();
     std::fs::remove_file(state).unwrap();
 }
@@ -620,7 +621,8 @@ fn empty_ship_lock_request_succeeds_without_creating_lock_state() {
             .result,
         0
     );
-    let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+    let doc: serde_json::Value =
+        serde_json::from_slice(&crate::support::state::read(&state).unwrap()).unwrap();
     assert!(doc.get("ship_locks").is_none());
     common::rejection_or_silence(
         &mut client,
@@ -781,9 +783,15 @@ fn random_flagship_and_like_are_saved() {
         .result,
         0
     );
-    let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+    let doc: serde_json::Value =
+        serde_json::from_slice(&crate::support::state::read(&state).unwrap()).unwrap();
     assert_eq!(doc["random_flagship"]["ships"][0]["ship_id"], id);
-    assert_eq!(doc["ship_likes"][0], group);
+    let row: Vec<u8> =
+        serde_json::from_value(doc["collection_groups"][group.to_string()]["bytes"].clone())
+            .unwrap();
+    let liked = WireMessage::parse(&row).unwrap();
+    assert_eq!(liked.last_varint(1), Some(u64::from(group)));
+    assert_eq!(liked.last_varint(3), Some(1));
     let mut other = reconnect(&client);
     let frames = sync(&mut other);
     assert_eq!(
@@ -812,13 +820,13 @@ fn random_flagship_remove_repairs_stale_entries_and_unowned_add_is_rejected() {
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (_server, state, _, mut client) = common::start(&path, &snapshot);
     let mut doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state).unwrap()).unwrap();
     doc["random_flagship"] = serde_json::json!({
         "enabled": false,
         "mode": 1,
         "ships": [{"ship_id": 999999, "shadow": 0}]
     });
-    std::fs::write(&state, serde_json::to_vec(&doc).unwrap()).unwrap();
+    crate::support::state::write(&state, serde_json::to_vec(&doc).unwrap()).unwrap();
     common::login(&mut client);
     let remove = Cs12208 {
         ship_shadow_list: vec![Kvdata2 {
@@ -833,7 +841,8 @@ fn random_flagship_remove_repairs_stale_entries_and_unowned_add_is_rejected() {
             .result,
         0
     );
-    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+    let saved: serde_json::Value =
+        serde_json::from_slice(&crate::support::state::read(&state).unwrap()).unwrap();
     assert!(
         saved["random_flagship"]["ships"]
             .as_array()
@@ -853,7 +862,8 @@ fn random_flagship_remove_repairs_stale_entries_and_unowned_add_is_rejected() {
             .result,
         1
     );
-    let after: serde_json::Value = serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+    let after: serde_json::Value =
+        serde_json::from_slice(&crate::support::state::read(&state).unwrap()).unwrap();
     assert!(
         after["random_flagship"]["ships"]
             .as_array()
@@ -949,7 +959,7 @@ fn audit_s60_trophy_unlocks_next_rank_and_survives_restart() {
     drop((client, server));
     std::fs::remove_file(path).unwrap();
     std::fs::remove_file(&state).unwrap();
-    std::fs::remove_file(state.with_extension("json.lock")).unwrap();
+    std::fs::remove_file(state.with_extension("redb.lock")).unwrap();
 }
 
 #[test]
@@ -986,7 +996,7 @@ fn like_push_reconnect_and_unknown_group() {
             original.heart_count + u32::from(original.heart_flag == 0)
         );
     }
-    let before = std::fs::read(&state).unwrap();
+    let before = crate::support::state::read(&state).unwrap();
     let payload = response(
         &mut client,
         17107,
@@ -996,7 +1006,7 @@ fn like_push_reconnect_and_unknown_group() {
         .encode_to_vec(),
     );
     assert_eq!(Sc17108::decode(payload.as_slice()).unwrap().result, 1);
-    assert_eq!(std::fs::read(&state).unwrap(), before);
+    assert_eq!(crate::support::state::read(&state).unwrap(), before);
     client
         .set_read_timeout(Some(Duration::from_millis(150)))
         .unwrap();

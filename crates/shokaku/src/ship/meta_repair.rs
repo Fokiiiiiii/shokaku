@@ -42,10 +42,7 @@ pub fn repair(ctx: &Ctx<'_>, commander: Commander, req: Cs63301) -> Option<Sc633
         return Some(Sc63302 { result: INVALID });
     };
     let snapshot = ctx.snapshot?;
-    let inventory = Inventory::from_login(
-        &snapshot.frame(11003)?.payload,
-        &snapshot.frame(15001)?.payload,
-    )?;
+    let inventory = Inventory::starting(snapshot)?;
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let repaired = doc
             .meta_ship_repairs
@@ -67,6 +64,7 @@ pub fn repair(ctx: &Ctx<'_>, commander: Commander, req: Cs63301) -> Option<Sc633
                 }],
             )
             .map_err(|_| ())?;
+        doc.store_ship_limits(req.ship_id).ok_or(())?;
         Ok(())
     })?;
     Some(Sc63302 {
@@ -83,10 +81,7 @@ pub fn repair_legacy(ctx: &Ctx<'_>, commander: Commander, req: Cs70001) -> Optio
         return Some(Sc70002 { result: INVALID });
     }
     let snapshot = ctx.snapshot?;
-    let inventory = Inventory::from_login(
-        &snapshot.frame(11003)?.payload,
-        &snapshot.frame(15001)?.payload,
-    )?;
+    let inventory = Inventory::starting(snapshot)?;
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let repaired = doc
             .meta_ship_repairs
@@ -117,6 +112,7 @@ pub fn repair_legacy(ctx: &Ctx<'_>, commander: Commander, req: Cs70001) -> Optio
         let ledger = doc.inventory.get_or_insert_with(Default::default);
         *ledger = inventory.spend(ledger, &costs).map_err(|_| ())?;
         *repaired = next;
+        doc.store_ship_limits(ship.id).ok_or(())?;
         Ok(())
     })?;
     Some(Sc70002 {

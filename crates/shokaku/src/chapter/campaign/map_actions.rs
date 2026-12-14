@@ -80,10 +80,7 @@ pub(super) fn open_box(
             if extra != 0 {
                 response.extra_drop_list = box_drops(data, extra)?;
             }
-            let inventory = Inventory::from_login(
-                ctx.snapshot?.payload(11003)?,
-                ctx.snapshot?.payload(15001)?,
-            )?;
+            let inventory = Inventory::starting(ctx.snapshot?)?;
             let ledger = doc.inventory.clone().unwrap_or_default();
             let drops = response
                 .drop_list
@@ -120,8 +117,7 @@ pub(super) fn open_box(
             response.map_update.push(cell.clone());
         }
         6 => {
-            let roster =
-                crate::login::roster::Roster::new(ctx.snapshot?, ctx.grant, doc).with_ship_index();
+            let roster = crate::login::roster::Roster::new(ctx.snapshot?, ctx.grant, doc);
             let max = fleet_ammo(
                 group,
                 data.chapter_templates.get(&chapter.id)?,

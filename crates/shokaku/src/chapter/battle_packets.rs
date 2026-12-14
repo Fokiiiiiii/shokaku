@@ -122,11 +122,11 @@ fn grant_scenario_ship(
         .into_iter()
         .find(|ship| ship.template_id == template_id)?;
     ship.id = id;
-    let stored = doc.support_shop.get_or_insert_with(Default::default);
-    if stored.ships.len() >= 4096 || stored.ships.contains_key(&id) {
+    if doc.reward_ships().count() >= 4096 || doc.reward_ships().any(|(existing, _)| *existing == id)
+    {
         return None;
     }
-    stored.ships.insert(id, ship.encode_to_vec());
+    doc.insert_reward_ship(id, ship.encode_to_vec());
     doc.chapter_dropped_ships
         .entry(chapter)
         .or_default()
@@ -213,11 +213,7 @@ pub fn battle_begin(
             .and_then(|state| {
                 state.write(Some(commander.0), |doc| {
                     let snapshot = ctx.snapshot.ok_or(())?;
-                    let inventory = Inventory::from_login(
-                        snapshot.payload(11003).ok_or(())?,
-                        snapshot.payload(15001).ok_or(())?,
-                    )
-                    .ok_or(())?;
+                    let inventory = Inventory::starting(snapshot).ok_or(())?;
                     let (battle, start, end) =
                         scenario_oil(ctx, doc, request.data, &request.ship_id_list).ok_or(())?;
                     let state = doc.battle_packets.get_or_insert_with(Default::default);
@@ -584,10 +580,7 @@ pub(crate) fn battle_finish_with_tasks(
                 for stat in &request.statistics {
                     let bytes = roster.ship_bytes(stat.ship_id).ok_or(())?;
                     let source = doc
-                        .academy
-                        .as_ref()
-                        .and_then(|academy| academy.ship_updates.get(&stat.ship_id))
-                        .cloned()
+                        .trained_ship(stat.ship_id)
                         .or_else(|| crate::login::snapshot::normalize_snapshot_ship(&bytes))
                         .ok_or(())?;
                     let mut ship =
@@ -611,11 +604,7 @@ pub(crate) fn battle_finish_with_tasks(
                     message.set_varint(4, u64::from(ship.exp));
                     updated.push((ship.id, message.encode()));
                 }
-                let inventory = crate::inventory::ledger::Inventory::from_login(
-                    snapshot.payload(11003).ok_or(())?,
-                    snapshot.payload(15001).ok_or(())?,
-                )
-                .ok_or(())?;
+                let inventory = crate::inventory::ledger::Inventory::starting(snapshot).ok_or(())?;
                 let grants = rewards
                     .iter()
                     .map(|drop| crate::inventory::ledger::Drop {
@@ -1053,7 +1042,7 @@ fn grant_daily_rewards(
     let data = ctx.gamedata?;
     let row = data.expedition(stage)?;
     let snapshot = ctx.snapshot?;
-    let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
+    let inventory = Inventory::starting(snapshot)?;
     let drops = resolve_daily_rewards(
         data,
         daily_rewards_from_awards(row.award_display.as_ref(), seed),
@@ -1078,17 +1067,24 @@ fn settle_daily_victory(
 ) -> Option<Vec<crate::proto::Dropinfo>> {
     let (daily_id, config, _) = daily_stage(ctx.gamedata?, stage)?;
     let limit = config.get("limit_time")?.as_u64()? as u32;
-    let base = ctx
-        .snapshot?
-        .payload(13201)
-        .and_then(shokaku_core::wire::WireMessage::parse);
+    let base_count = if let Some(rows) = &doc.daily_rows {
+        battle
+            .quick_counts
+            .get(&daily_id)
+            .copied()
+            .or_else(|| rows.first_count(daily_id))
+            .unwrap_or(0)
+    } else {
+        snapshot_daily_count(
+            ctx.snapshot?
+                .payload(13201)
+                .and_then(shokaku_core::wire::WireMessage::parse)
+                .as_ref(),
+            daily_id,
+        )
+    };
     let period = daily_period(config, ctx.clock.unix_seconds());
-    let count = daily_count(
-        battle,
-        daily_id,
-        period,
-        snapshot_daily_count(base.as_ref(), daily_id),
-    );
+    let count = daily_count(battle, daily_id, period, base_count);
     let (drops, ledger) = grant_daily_rewards(
         ctx,
         &doc.inventory.clone().unwrap_or_default(),
@@ -1142,19 +1138,34 @@ fn daily_quick_inner(
         return Some(fail());
     }
     let period = daily_period(daily, now);
-    let base = snapshot
-        .payload(13201)
-        .and_then(shokaku_core::wire::WireMessage::parse);
-    let base_unlocked = base.as_ref().is_some_and(|message| {
-        message.fields.iter().any(|field| {
-            field.tag == 5
-                && field.value == shokaku_core::wire::WireValue::Varint(u64::from(request.id))
-        })
-    });
-    let base_count = snapshot_daily_count(base.as_ref(), daily_id);
+    let legacy = || {
+        let base = snapshot
+            .payload(13201)
+            .and_then(shokaku_core::wire::WireMessage::parse);
+        let base_unlocked = base.as_ref().is_some_and(|message| {
+            message.fields.iter().any(|field| {
+                field.tag == 5
+                    && field.value == shokaku_core::wire::WireValue::Varint(u64::from(request.id))
+            })
+        });
+        (base_unlocked, snapshot_daily_count(base.as_ref(), daily_id))
+    };
     let seed = daily_reward_seed();
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let mut battle = doc.battle_packets.clone().unwrap_or_default();
+        let (base_unlocked, base_count) = if let Some(rows) = &doc.daily_rows {
+            (
+                rows.unlocked(request.id),
+                battle
+                    .quick_counts
+                    .get(&daily_id)
+                    .copied()
+                    .or_else(|| rows.first_count(daily_id))
+                    .unwrap_or(0),
+            )
+        } else {
+            legacy()
+        };
         if !battle.quick_stages.contains(&request.id) && !base_unlocked {
             return Err(());
         }

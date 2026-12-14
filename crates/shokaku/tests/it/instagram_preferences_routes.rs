@@ -17,9 +17,9 @@ fn chat_preferences_validate_and_survive_restart() {
     let (server, state_path, _, _) = common::start(&path, &snapshot);
     drop(server);
     let mut document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     document["instagram_chat"] = serde_json::json!({"groups":{"42":{"skin_id":0,"favorite":false,"current_topic":7,"topics":{"7":{"operation_time":10,"read":false,"replies":[]},"8":{"operation_time":11,"read":true,"replies":[]}}}}});
-    std::fs::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&document).unwrap()).unwrap();
     let (server, _, mut client) = common::launch(&path, &state_path, None);
     common::login(&mut client);
     for (group_id, value, expected) in [(42, 2, 1), (99, 1, 1), (42, 1, 0)] {

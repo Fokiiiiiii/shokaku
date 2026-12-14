@@ -30,10 +30,7 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs60026) -> Option<Re
         }
         let next_inventory = if request.r#type == 1 {
             let snapshot = ctx.snapshot.ok_or(ModifyError::InvalidRequest)?;
-            let resources = snapshot.payload(11003).ok_or(ModifyError::InvalidRequest)?;
-            let items = snapshot.payload(15001).ok_or(ModifyError::InvalidRequest)?;
-            let inventory =
-                Inventory::from_login(resources, items).ok_or(ModifyError::InvalidRequest)?;
+            let inventory = Inventory::starting(snapshot).ok_or(ModifyError::InvalidRequest)?;
             Some(
                 inventory
                     .spend(

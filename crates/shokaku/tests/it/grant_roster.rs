@@ -111,7 +111,7 @@ fn grant_roster_and_routes() {
         commander_id: profile.commander_id,
         ..Default::default()
     };
-    fs::write(&state_path, serde_json::to_vec(&state_doc).unwrap()).unwrap();
+    crate::support::state::write(&state_path, serde_json::to_vec(&state_doc).unwrap()).unwrap();
     let state = PlayerState::load(&state_path, Region::Jp, profile, &ids).unwrap();
     let clock = FixedClock(3_000_000);
     let ctx = Ctx {

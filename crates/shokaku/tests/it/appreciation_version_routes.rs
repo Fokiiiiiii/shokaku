@@ -21,7 +21,7 @@ fn appreciation_version_is_authenticated_silent_and_persisted() {
     .encode_to_vec();
     common::rejection_or_silence(&mut unauth, 15300, &message);
     assert!(
-        std::fs::read_to_string(&state_path)
+        String::from_utf8(crate::support::state::read(&state_path).unwrap())
             .unwrap()
             .find("version-42")
             .is_none()
@@ -31,7 +31,7 @@ fn appreciation_version_is_authenticated_silent_and_persisted() {
     common::send(&mut auth, 11800, 2, &Cs11800 { r#type: 0 }.encode_to_vec());
     assert_eq!(read_frame(&mut auth).unwrap().unwrap().packet_id, 11801);
     let saved: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(saved["appreciation_version"], "version-42");
     common::rejection_or_silence(
         &mut auth,
@@ -43,6 +43,6 @@ fn appreciation_version_is_authenticated_silent_and_persisted() {
         .encode_to_vec(),
     );
     let saved: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(saved["appreciation_version"], "version-42");
 }

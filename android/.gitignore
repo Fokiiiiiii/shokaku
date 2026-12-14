@@ -1,0 +1,7 @@
+.gradle/
+.kotlin/
+build/
+app/build/
+app/src/main/assets/gamedata.*
+app/src/main/jniLibs/
+local.properties

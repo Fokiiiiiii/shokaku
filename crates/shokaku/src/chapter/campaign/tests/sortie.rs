@@ -37,7 +37,10 @@ fn created_account_starts_real_first_chapter() {
         crate::login::Region::Jp,
     )
     .unwrap();
-    let path = std::env::temp_dir().join(format!("shokaku-chapter-created-{}", std::process::id()));
+    let path = std::env::temp_dir().join(format!(
+        "shokaku-chapter-created-{}.json",
+        std::process::id()
+    ));
     std::fs::write(&path, r#"{"region":"JP","account_id":77,"commander_id":77,"exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]},"guild_membership":"not_joined"}"#).unwrap();
     let player = crate::player::state::PlayerState::load(
         &path,
@@ -182,7 +185,8 @@ fn created_account_clears_first_chapter_and_unlocks_second() {
         crate::login::Region::Jp,
     )
     .unwrap();
-    let path = std::env::temp_dir().join(format!("shokaku-chapter-clear-{}", std::process::id()));
+    let path =
+        std::env::temp_dir().join(format!("shokaku-chapter-clear-{}.json", std::process::id()));
     std::fs::write(&path, r#"{"region":"JP","account_id":77,"commander_id":77,"exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]},"guild_membership":"not_joined"}"#).unwrap();
     let player = crate::player::state::PlayerState::load(
         &path,
@@ -393,6 +397,17 @@ fn created_account_clears_first_chapter_and_unlocks_second() {
         vec![ship_drop.id]
     );
     battle_result(&ctx, Commander(77), BattleRequest { arg: 0 }).unwrap();
+    let wiped_out = player
+        .read(Some(77), |doc| {
+            let chapter =
+                CurrentChapter::decode(doc.chapter_session.as_ref().unwrap().as_slice()).unwrap();
+            chapter
+                .cell_list
+                .iter()
+                .filter(|cell| matches!(cell.item_type, Some(ENEMY | super::super::session::ELITE)))
+                .all(|cell| cell.item_flag == Some(1))
+        })
+        .unwrap();
     let retreat = operation(
         &ctx,
         Commander(77),
@@ -415,6 +430,8 @@ fn created_account_clears_first_chapter_and_unlocks_second() {
         })
         .unwrap();
     assert_eq!(progress.progress, 100);
+    assert_eq!(progress.kill_boss_count, 1);
+    assert_eq!(progress.take_box_count, u32::from(wiped_out));
     let before = player
         .write(Some(77), |doc| {
             doc.chapter_auto_time = Some(crate::chapter::auto_time::AutoTime {
@@ -443,11 +460,7 @@ fn created_account_clears_first_chapter_and_unlocks_second() {
     )
     .unwrap();
     assert_eq!(start.result, 0);
-    let base = Inventory::from_login(
-        snapshot.payload(11003).unwrap(),
-        snapshot.payload(15001).unwrap(),
-    )
-    .unwrap();
+    let base = Inventory::starting(&snapshot).unwrap();
     let before = base.effective(&before);
     player
         .read(Some(77), |doc| {
@@ -488,11 +501,7 @@ fn created_account_clears_first_chapter_and_unlocks_second() {
     assert_eq!(proficiency, Some(5));
     let ship = crate::fleet::naval_academy::ship_from_state(&ctx, Commander(77), 1).unwrap();
     let skill = ship.skill_id_list.first().unwrap();
-    let inventory = Inventory::from_login(
-        snapshot.payload(11003).unwrap(),
-        snapshot.payload(15001).unwrap(),
-    )
-    .unwrap();
+    let inventory = Inventory::starting(&snapshot).unwrap();
     let ledger_before = crate::fleet::naval_academy::with_state(&ctx, Commander(77), |doc| {
         let ledger = inventory
             .grant(

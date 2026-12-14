@@ -28,10 +28,13 @@ pub(crate) struct Progress {
     attempts: u32,
     wins: u32,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    cleared: BTreeMap<u32, BTreeSet<u32>>,
+    pub(crate) cleared: BTreeMap<u32, BTreeSet<u32>>,
 }
 
 impl Progress {
+    pub(crate) fn counters(&self) -> (u32, u32, u32) {
+        (self.exp, self.attempts, self.wins)
+    }
     pub(super) fn is_empty(&self) -> bool {
         self.attempts == 0
     }
@@ -249,9 +252,7 @@ pub(super) fn ship_state(
         return None;
     }
     let bytes = doc
-        .academy
-        .as_ref()
-        .and_then(|state| state.ship_updates.get(&id).cloned())
+        .trained_ship(id)
         .or_else(|| normalize_snapshot_ship(&roster.ship_bytes(id)?))?;
     Some((
         Shipinfo::decode(bytes.as_slice()).ok()?,
@@ -278,7 +279,7 @@ fn end_oil(data: &GameData, ship: &Shipinfo) -> Option<u64> {
 
 fn inventory(ctx: &Ctx<'_>) -> Option<Inventory> {
     let snapshot = ctx.snapshot?;
-    Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)
+    Inventory::starting(snapshot)
 }
 
 pub(super) fn begin(ctx: &Ctx<'_>, commander: Commander, request: Cs40001) -> Sc40002 {

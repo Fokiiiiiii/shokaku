@@ -40,8 +40,7 @@ pub fn route(
                     return None;
                 }
                 let snapshot = ctx.snapshot?;
-                let roster =
-                    crate::login::roster::Roster::new(snapshot, ctx.grant, doc).with_ship_index();
+                let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, doc);
                 let captain = doc
                     .main_tutorial
                     .as_ref()

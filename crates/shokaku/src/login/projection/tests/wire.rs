@@ -14,6 +14,8 @@ fn shadow_skin_projection_preserves_independent_selections() {
     }
     .encode_to_vec();
     let snapshot = Snapshot {
+        ship_index: Default::default(),
+        inventory: Default::default(),
         region: Region::Jp,
         id: 1,
         frames: vec![Frame {
@@ -100,6 +102,8 @@ fn ship_projection_preserves_fields_and_order() {
         },
     );
     let snapshot = Snapshot {
+        ship_index: Default::default(),
+        inventory: Default::default(),
         region: crate::login::Region::Jp,
         id: 1,
         frames: vec![Frame {
@@ -162,6 +166,8 @@ fn projects_inventory_and_commander_with_unknown_fields() {
         },
     ];
     let snapshot = Snapshot {
+        ship_index: Default::default(),
+        inventory: Default::default(),
         region: crate::login::Region::Jp,
         id: 1,
         frames,
@@ -175,6 +181,7 @@ fn projects_inventory_and_commander_with_unknown_fields() {
             ..Commander::default()
         }),
         inventory: Some(Ledger {
+            current: None,
             deltas: vec![
                 Delta {
                     kind: DropKind::Resource,
@@ -248,6 +255,8 @@ fn empty_document_matches_fixture_bytes() {
 #[test]
 fn projects_current_time_into_both_login_time_frames() {
     let source = Snapshot {
+        ship_index: Default::default(),
+        inventory: Default::default(),
         region: crate::login::Region::Jp,
         id: 1,
         frames: vec![
@@ -319,6 +328,8 @@ fn projects_regional_fixed_monday_reference_in_both_time_packets() {
         (Region::En, 1_606_114_800),
     ] {
         let snapshot = Snapshot {
+            ship_index: Default::default(),
+            inventory: Default::default(),
             region,
             id: 1,
             frames: vec![

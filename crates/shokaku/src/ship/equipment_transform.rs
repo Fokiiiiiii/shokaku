@@ -3,7 +3,7 @@ use crate::{
     network::router::{Commander, Ctx},
     packet::Packet,
     proto::{Cs14013, Sc14014},
-    ship::equipment_build_quick::{EquippedItem, ShipEquipmentState, effective_slots},
+    ship::equipment_build_quick::{EquippedItem, effective_slots},
 };
 use serde_json::Value;
 
@@ -166,26 +166,15 @@ fn transform(
     if next_equipment == 0 {
         crate::ship::dockyard::adjust_equipment(doc, target, 1).ok_or(())?;
     }
-    let ship_equipment = doc
-        .ship_equipment_build
-        .get_or_insert_with(ShipEquipmentState::default);
-    ship_equipment
-        .ships
-        .entry(request.ship_id)
-        .or_default()
-        .insert(
-            request.pos,
-            EquippedItem {
-                id: next_equipment,
-                skin_id: current.skin_id,
-            },
-        );
-    if let Some(upgrades) = doc.ship_equipment_upgrades.get_mut(&request.ship_id) {
-        upgrades.remove(&request.pos);
-        if upgrades.is_empty() {
-            doc.ship_equipment_upgrades.remove(&request.ship_id);
-        }
-    }
+    doc.set_ship_slot(
+        request.ship_id,
+        request.pos,
+        EquippedItem {
+            id: next_equipment,
+            skin_id: current.skin_id,
+        },
+    )
+    .ok_or(())?;
     doc.inventory = Some(ledger);
     Ok(())
 }
@@ -197,7 +186,7 @@ pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs14013) -> Option<Sc
         return Some(response());
     };
     let (Some(base), Some(formula)) = (
-        Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?),
+        Inventory::starting(snapshot),
         data.world_table("equip_upgrade_data")?
             .get(&request.upgrade_id),
     ) else {

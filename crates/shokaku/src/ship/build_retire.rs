@@ -30,7 +30,148 @@ pub struct BuildEntry {
     pub finish_time: u32,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+pub struct BuildCounters {
+    pub slots: u32,
+    draw_one: u32,
+    draw_ten: u32,
+}
+
+impl BuildCounters {
+    pub(crate) fn current(&self, doc: &PlayerDocument) -> Option<proto::Sc12024> {
+        let empty = BuildQueue::default();
+        let mut p = self.packet(
+            doc.ship_build_queue.as_ref().unwrap_or(&empty),
+            doc.regular_build_exchange_count?,
+        );
+        if doc.ship_build_queue.is_none() {
+            p.worklist_list = doc
+                .collected_build_slots
+                .as_ref()?
+                .iter()
+                .map(|b| proto::Buildinfo::decode(b.as_slice()).ok())
+                .collect::<Option<_>>()?;
+        }
+        Some(p)
+    }
+    pub(crate) fn packet(&self, queue: &BuildQueue, exchange_count: u32) -> proto::Sc12024 {
+        proto::Sc12024 {
+            worklist_count: self.slots,
+            draw_count_1: self.draw_one,
+            draw_count_10: self.draw_ten,
+            exchange_count,
+            worklist_list: queue
+                .entries
+                .iter()
+                .map(|entry| proto::Buildinfo {
+                    time: entry.duration,
+                    finish_time: entry.finish_time,
+                    build_id: entry.pool_id,
+                })
+                .collect(),
+        }
+    }
+}
+
+pub(crate) fn import_builds(doc: &mut PlayerDocument, bytes: &[u8]) -> Option<()> {
+    let packet = proto::Sc12024::decode(bytes).ok()?;
+    if packet.encode_to_vec() != bytes {
+        return None;
+    }
+    let mut counters = BuildCounters {
+        slots: packet.worklist_count,
+        draw_one: packet.draw_count_1,
+        draw_ten: packet.draw_count_10,
+    };
+    let entry = |slot: proto::Buildinfo| BuildEntry {
+        pool_id: slot.build_id,
+        template_id: 1,
+        duration: slot.time,
+        finish_time: slot.finish_time,
+    };
+    let mut queue = if let Some(queue) = &doc.ship_build_queue {
+        counters.slots = 2;
+        queue.clone()
+    } else {
+        let slots = match &doc.collected_build_slots {
+            None => packet.worklist_list,
+            Some(slots) => slots
+                .iter()
+                .map(|s| proto::Buildinfo::decode(s.as_slice()).ok())
+                .collect::<Option<_>>()?,
+        };
+        BuildQueue {
+            entries: slots.into_iter().map(entry).collect(),
+        }
+    };
+    if !doc.ship_builds.is_empty() {
+        counters.slots = 2;
+        for (pos, slot) in queue.entries.iter_mut().enumerate() {
+            if let Some(time) = doc.ship_build_updates.get(&(pos as u32 + 1)) {
+                slot.finish_time = *time;
+            }
+        }
+        queue
+            .entries
+            .extend(doc.ship_builds.iter().map(|s| BuildEntry {
+                pool_id: s.build_id,
+                template_id: 1,
+                duration: super::build_queue::BUILDING_TIME,
+                finish_time: s.finish_time,
+            }));
+    }
+    doc.regular_build_exchange_count
+        .get_or_insert(packet.exchange_count);
+    if queue.valid() {
+        doc.collected_build_slots = None;
+        doc.ship_build_queue = Some(queue);
+    } else {
+        doc.collected_build_slots = Some(
+            counters
+                .packet(&queue, 0)
+                .worklist_list
+                .iter()
+                .map(Message::encode_to_vec)
+                .collect(),
+        );
+        doc.ship_build_queue = None;
+    }
+    doc.ship_builds.clear();
+    doc.ship_build_updates.clear();
+    doc.build_counters = Some(counters);
+    Some(())
+}
+
 impl BuildQueue {
+    pub(crate) fn current(
+        doc: &PlayerDocument,
+        snapshot: &crate::login::snapshot::Snapshot,
+    ) -> Option<Self> {
+        if let Some(q) = &doc.ship_build_queue {
+            return Some(q.clone());
+        }
+        let slots = if let Some(slots) = &doc.collected_build_slots {
+            slots
+                .iter()
+                .map(|s| proto::Buildinfo::decode(s.as_slice()).ok())
+                .collect::<Option<_>>()?
+        } else {
+            proto::Sc12024::decode(snapshot.payload(12024)?)
+                .ok()?
+                .worklist_list
+        };
+        Some(Self {
+            entries: slots
+                .into_iter()
+                .map(|s| BuildEntry {
+                    pool_id: s.build_id,
+                    template_id: 1,
+                    duration: s.time,
+                    finish_time: s.finish_time,
+                })
+                .collect(),
+        })
+    }
     pub fn valid(&self) -> bool {
         self.entries.len() <= MAX_BUILDS
             && self.entries.iter().all(|entry| {
@@ -59,10 +200,7 @@ impl Packet for Retire {
 }
 
 fn inventory(ctx: &Ctx<'_>) -> Option<inventory::Inventory> {
-    let base = inventory::Inventory::from_login(
-        ctx.snapshot?.payload(11003)?,
-        ctx.snapshot?.payload(15001)?,
-    )?;
+    let base = inventory::Inventory::starting(ctx.snapshot?)?;
     Some(base)
 }
 
@@ -168,17 +306,13 @@ fn queue_build(
         None
     };
     let now = ctx.clock.unix_seconds();
-    let snapshot_exchange_count = ctx
-        .snapshot?
-        .frame(12024)
-        .and_then(|frame| proto::Sc12024::decode(frame.payload.as_slice()).ok())
-        .map_or(0, |message| message.exchange_count);
-    let snapshot_builds = ctx
-        .snapshot?
-        .frame(12024)
-        .and_then(|frame| proto::Sc12024::decode(frame.payload.as_slice()).ok())
-        .map(|message| message.worklist_list)
-        .unwrap_or_default();
+    let snapshot = ctx.snapshot?;
+    let snapshot_exchange_count = || {
+        snapshot
+            .payload(12024)
+            .and_then(|b| proto::Sc12024::decode(b).ok())
+            .map_or(0, |p| p.exchange_count)
+    };
     let result = state.write(Some(commander.0), |doc| {
         update_activity(doc)?;
         if limited {
@@ -189,17 +323,7 @@ fn queue_build(
                 .ok_or(())?;
             event.builds += request.count;
         }
-        let mut queue = doc.ship_build_queue.clone().unwrap_or_else(|| BuildQueue {
-            entries: snapshot_builds
-                .iter()
-                .map(|info| BuildEntry {
-                    pool_id: info.build_id,
-                    template_id: 1,
-                    duration: info.time,
-                    finish_time: info.finish_time,
-                })
-                .collect(),
-        });
+        let mut queue = BuildQueue::current(doc, snapshot).ok_or(())?;
         if queue.entries.len() + request.count as usize > MAX_BUILDS {
             return Err(());
         }
@@ -272,17 +396,20 @@ fn queue_build(
             .ok_or(())?;
         let point_value = doc
             .regular_build_exchange_count
-            .unwrap_or(snapshot_exchange_count)
+            .unwrap_or_else(snapshot_exchange_count)
             .saturating_add(u32::try_from(points_delta).unwrap_or(u32::MAX))
             .min(400);
         if point_value
             != doc
                 .regular_build_exchange_count
-                .unwrap_or(snapshot_exchange_count)
+                .unwrap_or_else(snapshot_exchange_count)
         {
             doc.regular_build_exchange_count = Some(point_value);
         }
         doc.ship_build_queue = Some(queue);
+        if let Some(counters) = &mut doc.build_counters {
+            counters.slots = 2;
+        }
         Ok::<_, ()>(if weekly {
             crate::activity::tasks::record_weekly_progress(ctx, doc, &[(30, request.count)])
         } else {
@@ -423,7 +550,7 @@ pub(crate) fn retire_ships(
     let mut drops = Vec::new();
     let mut returned_equipment = std::collections::BTreeMap::<u32, u32>::new();
     let mut returned_skins = Vec::new();
-    let mut has_spweapon = doc.spweapons.is_some();
+    let mut has_spweapon = !doc.weapons_pristine && doc.spweapons.is_some();
     for &id in ids {
         let ship = roster.ship(id).ok_or(())?;
         if rewards.is_some() {
@@ -458,9 +585,8 @@ pub(crate) fn retire_ships(
             .map_err(|_| ())?;
         doc.inventory = Some(next);
     }
-    let equipment = doc
-        .equipment
-        .get_or_insert_with(crate::equipment::upgrade::EquipmentState::default);
+    let complete = doc.equipment_layout.is_some();
+    let equipment = doc.equipment_mut();
     for (&id, &count) in &equipment.counts {
         equipment_counts.insert(id, count);
     }
@@ -473,7 +599,7 @@ pub(crate) fn retire_ships(
             .ok_or(())?;
         equipment.counts.insert(*id, next);
     }
-    if !equipment.valid() {
+    if !equipment.valid_with(complete) {
         return Err(());
     }
     for skin_id in returned_skins {
@@ -489,6 +615,7 @@ pub(crate) fn retire_ships(
     if doc.retired_ships.len() > 65_536 {
         return Err(());
     }
+    doc.prune_consumed_ship_rows();
     Ok::<_, ()>(())
 }
 

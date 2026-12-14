@@ -14,7 +14,9 @@ impl Projection<'_> {
                     .cooperative_progress
                     .project_activities(&mut activities);
             }
-            crate::activity::operations::add_meta_activity(&mut activities, data);
+            if doc.account_creation.is_some() {
+                crate::activity::operations::add_meta_activity(&mut activities, data);
+            }
             crate::activity::love_letter::project(&mut activities, data, now, &doc.region);
             crate::fleet::technology_research::project_catchup_activity(
                 &mut activities,
@@ -43,10 +45,22 @@ impl Projection<'_> {
         {
             payload = crate::shop::charge::project_passes(&payload, charge, now)?;
         }
-        if !doc.shop_activity_points.is_empty() {
+        if !doc.shop_activity_points.is_empty()
+            || doc
+                .activity_rows
+                .values()
+                .any(|r| r.changed_amount().is_some())
+        {
             let mut activities = crate::proto::Sc11200::decode(payload.as_slice()).ok()?;
+            let mut amounts = doc.changed_amounts();
             for activity in &mut activities.activity_list {
-                if let Some(points) = doc.shop_activity_points.get(&activity.id) {
+                if let Some(n) = amounts
+                    .get_mut(&activity.id)
+                    .and_then(|q| q.pop_front())
+                    .flatten()
+                {
+                    activity.data1 = Some(n);
+                } else if let Some(points) = doc.shop_activity_points.get(&activity.id) {
                     activity.data1 =
                         Some(activity.data1.unwrap_or_default().saturating_add(*points));
                 }
@@ -68,6 +82,9 @@ impl Projection<'_> {
             }
         }
         for &id in &state.running {
+            if state.imported_running.contains(&id) && !state.fleets.contains_key(&id) {
+                continue;
+            }
             let mut info = state
                 .fleets
                 .get(&id)
@@ -109,22 +126,6 @@ impl Projection<'_> {
         Some(payload)
     }
 
-    pub(super) fn permanent_progress(&self, mut payload: Vec<u8>) -> Option<Vec<u8>> {
-        let doc = self.doc;
-        if let Some(state) = &doc.activity_permanent {
-            let mut permanent = crate::proto::Sc11210::decode(payload.as_slice()).ok()?;
-            permanent.permanent_activity = state.finished.iter().copied().collect();
-            permanent.permanent_now = state.running.iter().copied().collect();
-            permanent.progress = state
-                .progress
-                .iter()
-                .map(|(&key, &value)| crate::proto::Kvdata { key, value })
-                .collect();
-            payload = permanent.encode_to_vec();
-        }
-        Some(payload)
-    }
-
     pub(super) fn rerun_progress(&self, mut payload: Vec<u8>) -> Option<Vec<u8>> {
         let doc = self.doc;
         if let Some(state) = &doc.activity_permanent {
@@ -143,14 +144,12 @@ impl Projection<'_> {
         let data = self.data;
         let snapshot = self.snapshot;
         if let Some(data) = data {
-            payload = crate::activity::task_progress::login_tasks(
-                snapshot,
-                data,
-                now,
-                doc.activity_task_progress.as_ref(),
-            )?;
+            payload = crate::activity::task_progress::login_tasks(snapshot, data, now, doc)?;
         } else if let Some(progress) = &doc.activity_task_progress {
-            payload = crate::activity::task_progress::project(&payload, progress)?;
+            payload = match progress.wire_packet() {
+                Some(bytes) => bytes,
+                None => crate::activity::task_progress::project(&payload, progress)?,
+            };
         }
         Some(payload)
     }
@@ -158,7 +157,8 @@ impl Projection<'_> {
     pub(super) fn activity_task_delta(&self, mut payload: Vec<u8>) -> Option<Vec<u8>> {
         let data = self.data;
         if let Some(data) = data {
-            payload = crate::activity::task_progress::login_delta(&payload, data)?;
+            let initial = self.activity_tasks(self.snapshot.payload(20201)?.to_vec())?;
+            payload = crate::activity::task_progress::login_delta(&payload, &initial, data)?;
         }
         Some(payload)
     }
@@ -174,9 +174,11 @@ impl Projection<'_> {
                 doc.tasks.as_ref(),
                 now,
                 snapshot.region,
-                crate::proto::Sc11003::decode(snapshot.payload(11003)?)
-                    .ok()?
-                    .level,
+                doc.commander_level_exp(data).map(|p| p.0).or_else(|| {
+                    crate::proto::Sc11003::decode(snapshot.payload(11003)?)
+                        .ok()
+                        .map(|p| p.level)
+                })?,
                 data,
             )?;
         }
@@ -192,8 +194,13 @@ impl Projection<'_> {
         let now = self.now;
         let data = self.data;
         let snapshot = self.snapshot;
-        payload =
-            crate::activity::tasks::project_at(&payload, doc.tasks.as_ref(), now, snapshot.region)?;
+        let current = doc.tasks.as_ref().and_then(|state| state.packet());
+        let baseline = current.as_deref().unwrap_or(&original.payload);
+        payload = if current.is_some() {
+            crate::activity::tasks::expire_payload(baseline.to_vec(), now, snapshot.region)?
+        } else {
+            crate::activity::tasks::project_at(&payload, doc.tasks.as_ref(), now, snapshot.region)?
+        };
         if let Some(research) = &doc.technology_research
             && !research.task_progress.is_empty()
         {
@@ -213,7 +220,7 @@ impl Projection<'_> {
             .map(|(id, _, _)| id);
         payload = crate::dorm3d::weekly::project(
             &payload,
-            &original.payload,
+            baseline,
             doc.dorm3d.as_ref(),
             dorm_task_id,
             now,

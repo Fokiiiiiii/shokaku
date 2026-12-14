@@ -22,7 +22,7 @@ fn feed_and_fetch_talents_update_and_reuse_commander_state() {
         profile.commander_id
     ));
     let state_path = crate::support::temp_dir().join(format!(
-        "shokaku-meowfficer-upgrade-state-{}-{}",
+        "shokaku-meowfficer-upgrade-state-{}-{}.json",
         std::process::id(),
         profile.commander_id
     ));
@@ -55,7 +55,7 @@ fn feed_and_fetch_talents_update_and_reuse_commander_state() {
     ] {
         std::fs::write(config_dir.join(name), "{}").unwrap();
     }
-    std::fs::write(
+    crate::support::state::write(
         &state_path,
         serde_json::json!({
             "region": "JP", "account_id": 190001, "commander_id": profile.commander_id,
@@ -84,11 +84,12 @@ fn feed_and_fetch_talents_update_and_reuse_commander_state() {
     let (server, _unauthenticated, mut client) =
         common::launch(&snapshot_path, &state_path, Some(&config_dir));
     common::login(&mut client);
-    let gold_before: i64 =
-        serde_json::from_slice::<serde_json::Value>(&std::fs::read(&state_path).unwrap()).unwrap()
-            ["inventory"]["deltas"][0]["amount"]
-            .as_i64()
-            .unwrap();
+    let gold_before: i64 = serde_json::from_slice::<serde_json::Value>(
+        &crate::support::state::read(&state_path).unwrap(),
+    )
+    .unwrap()["inventory"]["deltas"][0]["amount"]
+        .as_i64()
+        .unwrap();
     common::send(
         &mut client,
         25008,
@@ -109,7 +110,7 @@ fn feed_and_fetch_talents_update_and_reuse_commander_state() {
     );
 
     let state: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert!(state["meowfficer"]["commanders"]["7002"].is_null());
     assert!(state["meowfficer"]["commanders"]["7004"].is_null());
     assert!(
@@ -182,7 +183,7 @@ fn feed_and_fetch_talents_update_and_reuse_commander_state() {
         Sc25013::decode(read_frame(&mut client).unwrap().unwrap().payload.as_slice()).unwrap();
     assert_eq!(learned.result, 0);
     let state: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     let cat = &state["meowfficer"]["commanders"]["7001"];
     assert_eq!(cat["ability"], serde_json::json!([102]));
     assert_eq!(cat["used_pt"], 1);

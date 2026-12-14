@@ -105,9 +105,9 @@ fn world_boss_extra_routes_complete_formation_activation_and_auto_battle() {
     drop(auth);
     drop(server);
     let mut document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     document["world_boss"] = serde_json::json!({"summon_pt_old": 100});
-    std::fs::write(&state_path, document.to_string()).unwrap();
+    crate::support::state::write(&state_path, document.to_string()).unwrap();
 
     let (server, _, mut auth) = common::launch(&path, &state_path, None);
     common::login(&mut auth);
@@ -199,7 +199,7 @@ fn world_boss_extra_routes_complete_formation_activation_and_auto_battle() {
     let frame = read_frame(&mut auth).unwrap().unwrap();
     assert_eq!(Sc40002::decode(frame.payload.as_slice()).unwrap().result, 0);
     let saved: shokaku::player::document::PlayerDocument =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(
         saved
             .world_boss
@@ -211,7 +211,7 @@ fn world_boss_extra_routes_complete_formation_activation_and_auto_battle() {
             .fight_count,
         2
     );
-    let inventory = shokaku::inventory::ledger::Inventory::from_login(
+    let inventory = shokaku::inventory::ledger::Inventory::import_packets(
         snapshot.payload(11003).unwrap(),
         snapshot.payload(15001).unwrap(),
     )
@@ -235,10 +235,10 @@ fn world_boss_extra_routes_complete_formation_activation_and_auto_battle() {
     drop(auth);
     drop(server);
     let mut doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     doc["world_boss"]["boss"]["fight_count"] = serde_json::json!(8);
     doc.as_object_mut().unwrap().remove("inventory");
-    std::fs::write(&state_path, doc.to_string()).unwrap();
+    crate::support::state::write(&state_path, doc.to_string()).unwrap();
     let (server, _, mut auth) = common::launch(&path, &state_path, None);
     common::login(&mut auth);
     common::send(
@@ -252,9 +252,9 @@ fn world_boss_extra_routes_complete_formation_activation_and_auto_battle() {
     assert_eq!(started.result, 0);
     assert!(started.auto_fight_finish_time > 0);
     let doc: shokaku::player::document::PlayerDocument =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     use shokaku::inventory::ledger::{DropKind, Inventory};
-    let inventory = Inventory::from_login(
+    let inventory = Inventory::import_packets(
         snapshot.payload(11003).unwrap(),
         snapshot.payload(15001).unwrap(),
     )
@@ -271,9 +271,9 @@ fn world_boss_extra_routes_complete_formation_activation_and_auto_battle() {
 
     drop(auth);
     drop(server);
-    std::fs::write(&state_path, {
+    crate::support::state::write(&state_path, {
         let mut document: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+            serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
         document["world_boss"]["auto_fight_finish_time"] = serde_json::json!(1);
         document.to_string()
     })

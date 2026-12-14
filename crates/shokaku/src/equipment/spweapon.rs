@@ -140,6 +140,9 @@ fn initial_state(
     ctx: &Ctx<'_>,
     doc: &crate::player::document::PlayerDocument,
 ) -> Option<SpWeaponState> {
+    if let Some(state) = &doc.spweapons {
+        return Some(state.clone());
+    }
     let snapshot = ctx.snapshot?;
     let mut state = SpWeaponState::default();
     let mut add_ship = |ship: crate::proto::Shipinfo| {
@@ -171,9 +174,6 @@ fn initial_state(
     for weapon in Sc14001::decode(equip).ok()?.spweapon_list {
         state.weapons.insert(weapon.id, weapon.encode_to_vec());
         state.owners.insert(weapon.id, 0);
-    }
-    if let Some(saved) = &doc.spweapons {
-        state = saved.clone();
     }
     Some(state)
 }
@@ -243,6 +243,7 @@ fn store_weapon(state: &mut SpWeaponState, info: &Spweaponinfo, owner: u32) {
 }
 
 fn store_state(doc: &mut crate::player::document::PlayerDocument, state: SpWeaponState) {
+    doc.weapons_pristine = false;
     doc.spweapons = Some(state);
 }
 
@@ -299,7 +300,12 @@ fn bag_capacity(
         .normal_shop
         .as_ref()
         .map_or(0, |shop| crate::shop::normal::capacity(shop, 0));
-    Some(bag.spweapon_bag_size.saturating_add(increase) as usize)
+    Some(
+        doc.equipment_layout
+            .as_ref()
+            .map_or(bag.spweapon_bag_size, |l| l.special_capacity())
+            .saturating_add(increase) as usize,
+    )
 }
 
 pub fn equip(ctx: &Ctx<'_>, commander: Commander, request: Cs14201) -> Option<Sc14202> {
@@ -340,7 +346,7 @@ pub fn equip(ctx: &Ctx<'_>, commander: Commander, request: Cs14201) -> Option<Sc
 
 pub fn upgrade(ctx: &Ctx<'_>, commander: Commander, request: Cs14203) -> Option<Sc14204> {
     let snapshot = ctx.snapshot?;
-    let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
+    let inventory = Inventory::starting(snapshot)?;
     let stats = spweapon_stats(ctx)?;
     let upgrades = rows_by_id(ctx, "spweapon_upgrade")?;
     let data = ctx.gamedata?;
@@ -456,7 +462,7 @@ pub fn upgrade(ctx: &Ctx<'_>, commander: Commander, request: Cs14203) -> Option<
 
 pub fn reforge(ctx: &Ctx<'_>, commander: Commander, request: Cs14205) -> Option<Sc14206> {
     let snapshot = ctx.snapshot?;
-    let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
+    let inventory = Inventory::starting(snapshot)?;
     let stats = spweapon_stats(ctx)?;
     let upgrades = rows_by_id(ctx, "spweapon_upgrade")?;
     let mut reply = Sc14206 {
@@ -527,7 +533,7 @@ pub fn confirm(ctx: &Ctx<'_>, commander: Commander, request: Cs14207) -> Option<
 
 pub fn craft(ctx: &Ctx<'_>, commander: Commander, request: Cs14209) -> Option<Sc14210> {
     let snapshot = ctx.snapshot?;
-    let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
+    let inventory = Inventory::starting(snapshot)?;
     let stats = spweapon_stats(ctx)?;
     let upgrades = rows(ctx, "spweapon_upgrade")?;
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
@@ -691,7 +697,7 @@ pub fn craft(ctx: &Ctx<'_>, commander: Commander, request: Cs14209) -> Option<Sc
         if !state.valid() {
             return Err(());
         }
-        doc.spweapons = Some(state);
+        store_state(doc, state);
         doc.inventory = Some(ledger);
         Ok::<Spweaponinfo, ()>(info)
     });

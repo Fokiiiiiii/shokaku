@@ -66,6 +66,27 @@ pub fn validate(state: &MeowfficerState) -> bool {
     })
 }
 
+pub(crate) fn login_packet(state: &MeowfficerState) -> crate::proto::Sc25001 {
+    crate::proto::Sc25001 {
+        commanders: state
+            .commanders
+            .iter()
+            .map(|(id, cat)| crate::meowfficer::overview::commander_info(*id, cat))
+            .collect(),
+        r#box: state
+            .boxes
+            .iter()
+            .map(crate::meowfficer::overview::box_info)
+            .collect(),
+        usage_count: state.usage_count,
+        presets: state
+            .presets
+            .iter()
+            .map(crate::meowfficer::overview::preset_info)
+            .collect(),
+    }
+}
+
 pub fn commander_info(id: u32, cat: &Meowfficer) -> Commanderinfo {
     Commanderinfo {
         id,

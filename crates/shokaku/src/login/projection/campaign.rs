@@ -43,7 +43,14 @@ impl Projection<'_> {
     pub(super) fn chapter_progress(&self, mut payload: Vec<u8>) -> Option<Vec<u8>> {
         let doc = self.doc;
         let now = self.now;
-        if !doc.chapter_progress.is_empty() {
+        if let Some(layout) = &doc.chapter_layout {
+            payload = crate::chapter::rows::packet(
+                layout,
+                &doc.chapter_progress,
+                doc.chapter_records_changed
+                    .map(|_| &doc.chapter_auto_records),
+            )?;
+        } else if !doc.chapter_progress.is_empty() {
             let mut message = WireMessage::parse(&payload)?;
             message.fields.retain(|field| {
                 if field.tag != 1 {

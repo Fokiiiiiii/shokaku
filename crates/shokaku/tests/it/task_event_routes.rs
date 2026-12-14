@@ -17,9 +17,6 @@ fn avatar_frame_task_submission_awards_points_only_once() {
     else {
         return;
     };
-    let original = Snapshot::load(&path, Region::Jp, 190001).unwrap();
-    let (server, state_path, _, _) = common::start(&path, &original);
-    drop(server);
     let tables = common::gamedata_dir();
     for (name, value) in [
         (
@@ -62,11 +59,15 @@ fn avatar_frame_task_submission_awards_points_only_once() {
     std::fs::write(&snapshot_path, saved).unwrap();
     let snapshot = Snapshot::load(&snapshot_path, Region::Jp, 190001).unwrap();
     let data = GameData::load(&tables).unwrap();
-    let state = PlayerState::load(
+    let state_path = tables.join("avatar.redb");
+    let state = PlayerState::load_account(
         &state_path,
         Region::Jp,
         snapshot.authenticated_profile(190001).unwrap(),
         snapshot.owned_ship_ids(),
+        None,
+        Some(&snapshot),
+        |_| Ok(()),
     )
     .unwrap();
     let now = 1773543600;
@@ -99,7 +100,7 @@ fn avatar_frame_task_submission_awards_points_only_once() {
     assert_eq!(submit(&ctx, 5), 0);
     assert_eq!(submit(&ctx, 5), 1);
     assert_eq!(
-        state.read(Some(190001), |doc| doc.shop_activity_points[&50470]),
+        state.read(Some(190001), |doc| doc.activity_points(50470)),
         Some(800)
     );
     let projected = state
@@ -162,7 +163,7 @@ fn tcp_minigame_event_saves_task_progress() {
         0
     );
     let doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(doc["tasks"]["entries"]["998001"]["progress"], 2);
     let _ = std::fs::remove_file(state_path);
     let _ = std::fs::remove_dir_all(data);
@@ -178,9 +179,10 @@ fn tcp_weekly_submit_batch_and_reward_persist() {
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));
     let mut doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
-    doc["tasks"] = serde_json::json!({"entries":{},"weekly":{"tasks":{"10001":5,"10011":2},"pt":0,"reward_lv":0}});
-    std::fs::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
+    doc["tasks"]["weekly"] =
+        serde_json::json!({"tasks":{"10001":5,"10011":2},"pt":0,"reward_lv":0});
+    crate::support::state::write(&state_path, serde_json::to_vec(&doc).unwrap()).unwrap();
     let data = common::gamedata_dir();
     std::fs::write(data.join("weekly_task_template.json"), r#"{"10001":{"target_num":1,"award_display":[8,59012,10]},"10002":{"target_num":5,"award_display":[8,59012,20]},"10011":{"target_num":2,"award_display":[8,59012,20]}}"#).unwrap();
     let gameset_path = data.join("gameset.json");
@@ -214,7 +216,7 @@ fn tcp_weekly_submit_batch_and_reward_persist() {
     assert_eq!(response.result, 0);
     assert_eq!(response.award_list[0].number, 3);
     let doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(doc["tasks"]["weekly"]["reward_lv"], 50);
     let _ = std::fs::remove_file(state_path);
     let _ = std::fs::remove_dir_all(data);

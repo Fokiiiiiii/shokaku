@@ -107,7 +107,7 @@ impl Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
-        let _ = std::fs::remove_file(self.path.with_extension("json.lock"));
+        let _ = std::fs::remove_file(self.path.with_extension("redb.lock"));
     }
 }
 
@@ -313,7 +313,7 @@ fn limited_build_charges_and_persists_queue_and_activity_count() {
         arg2: Some(0),
         ..Default::default()
     };
-    let base = Inventory::from_login(
+    let base = Inventory::import_packets(
         fixture.snapshot.payload(11003).unwrap(),
         fixture.snapshot.payload(15001).unwrap(),
     )
@@ -713,7 +713,7 @@ fn feast_fetch_restores_the_party_and_refresh_time_after_reload() {
 }
 
 fn assert_inventory(fixture: &Fixture, state: &PlayerState, drops: &[Dropinfo]) {
-    let inventory = Inventory::from_login(
+    let inventory = Inventory::import_packets(
         fixture.snapshot.payload(11003).unwrap(),
         fixture.snapshot.payload(15001).unwrap(),
     )

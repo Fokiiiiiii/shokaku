@@ -61,7 +61,7 @@ fn mini_game_success_data_is_saved_by_hub() {
         }
     }
     let state: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        serde_json::from_slice(&crate::support::state::read(&state_path).unwrap()).unwrap();
     assert_eq!(
         state["mini_games"]["success_data"]["58"],
         serde_json::json!([0, 1, 30])

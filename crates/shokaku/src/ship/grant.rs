@@ -179,6 +179,14 @@ pub fn build_one(
     build_selected(data, config, Some(template_id), false)
 }
 
+pub(crate) fn build_one_or_all(
+    data: &GameData,
+    config: &GrantConfig,
+    template_id: Option<u32>,
+) -> Result<GrantPlan, GrantError> {
+    build_selected(data, config, template_id, false)
+}
+
 pub(crate) fn build_base(
     data: &GameData,
     config: &GrantConfig,

@@ -420,10 +420,7 @@ fn complete_stage(
         return Some(failure());
     }
     let snapshot = ctx.snapshot?;
-    let inventory = crate::inventory::ledger::Inventory::from_login(
-        snapshot.payload(11003)?,
-        snapshot.payload(15001)?,
-    )?;
+    let inventory = crate::inventory::ledger::Inventory::starting(snapshot)?;
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let state = doc.mini_games.get_or_insert_with(MiniGameState::default);
         let hub = state
@@ -505,10 +502,7 @@ fn claim_ultimate(ctx: &Ctx<'_>, commander: Commander, req: &Cs26103) -> Option<
         return Some(failure());
     };
     let snapshot = ctx.snapshot?;
-    let inventory = crate::inventory::ledger::Inventory::from_login(
-        snapshot.payload(11003)?,
-        snapshot.payload(15001)?,
-    )?;
+    let inventory = crate::inventory::ledger::Inventory::starting(snapshot)?;
     let equipment = snapshot
         .payload(14001)
         .and_then(|payload| <Sc14001 as prost::Message>::decode(payload).ok());
@@ -546,7 +540,7 @@ fn claim_ultimate(ctx: &Ctx<'_>, commander: Commander, req: &Cs26103) -> Option<
                         .filter(|equip| equip.id == item.id)
                         .map(|equip| equip.count)
                         .sum::<u32>();
-                    let counts = &mut doc.equipment.get_or_insert_with(Default::default).counts;
+                    let counts = &mut doc.equipment_mut().counts;
                     let count = counts.entry(item.id).or_insert(count);
                     *count = count.checked_add(item.number).ok_or(())?;
                 }
@@ -644,10 +638,7 @@ fn shrine_operation(
         return Some(failure());
     };
     let snapshot = ctx.snapshot?;
-    let inventory = crate::inventory::ledger::Inventory::from_login(
-        snapshot.payload(11003)?,
-        snapshot.payload(15001)?,
-    )?;
+    let inventory = crate::inventory::ledger::Inventory::starting(snapshot)?;
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
         let day = crate::meowfficer::economy::day(ctx.clock.unix_seconds(), &doc.region);
         let state = doc.mini_games.get_or_insert_with(MiniGameState::default);

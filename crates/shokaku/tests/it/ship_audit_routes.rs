@@ -202,7 +202,19 @@ fn audit_s60_collection_award_uses_current_stars_and_sends_ship_push() {
             *payload = collection.encode_to_vec();
         }
     });
-    let state = load_state(&dir, &snapshot);
+    let open = || {
+        PlayerState::load_account(
+            dir.join("player.redb"),
+            Region::Jp,
+            snapshot.authenticated_profile(COMMANDER.0).unwrap(),
+            snapshot.owned_ship_ids(),
+            None,
+            Some(&snapshot),
+            |_| Ok(()),
+        )
+        .unwrap()
+    };
+    let state = open();
     state
         .write(Some(COMMANDER.0), |doc| {
             doc.ship_collection
@@ -238,7 +250,24 @@ fn audit_s60_collection_award_uses_current_stars_and_sends_ship_push() {
     assert_eq!(push.ship_list[0].template_id, 401231);
     assert_ne!(request(3).response.result, 0);
     drop(state);
-    let state = load_state(&dir, &snapshot);
+    let tables = shokaku::player::database::dump_file(&dir.join("player.redb")).unwrap();
+    assert!(tables["collection_awards_current"].get("2").is_some());
+    assert!(!tables.contains_key("collection_awards"));
+    let state = open();
+    assert_ne!(
+        shokaku::ship::collection::collection_award(
+            &ctx(&snapshot, &state, &data),
+            COMMANDER,
+            Cs17005 {
+                id: 2,
+                award_index: 3
+            },
+        )
+        .unwrap()
+        .response
+        .result,
+        0
+    );
     let ships = projected_login(&snapshot, &state, 12001);
     assert!(
         Sc12001::decode(ships.as_slice())
@@ -325,7 +354,7 @@ fn ctx<'a>(snapshot: &'a Snapshot, state: &'a PlayerState, data: &'a GameData) -
 }
 
 fn inventory(snapshot: &Snapshot) -> Inventory {
-    Inventory::from_login(
+    Inventory::import_packets(
         snapshot.payload(11003).unwrap(),
         snapshot.payload(15001).unwrap(),
     )
@@ -630,8 +659,20 @@ fn newly_owned_meta_ship_can_repair_break_out_and_train() {
     );
     assert_eq!(
         state
-            .read(Some(COMMANDER.0), |doc| doc.meta_ship_repairs[&ship_id]
-                .clone())
+            .read(Some(COMMANDER.0), |doc| {
+                let roster = shokaku::login::roster::Roster::new(&snapshot, None, doc);
+                let bytes = roster.ship_bytes(ship_id).unwrap();
+                let repaired = shokaku::wire::WireMessage::parse(&bytes).unwrap();
+                doc.meta_ship_repairs
+                    .get(&ship_id)
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        repaired
+                            .repeated(22)
+                            .map(|v| v.as_varint().unwrap() as u32)
+                            .collect()
+                    })
+            })
             .unwrap(),
         [700]
     );

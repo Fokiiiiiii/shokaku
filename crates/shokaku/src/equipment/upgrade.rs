@@ -21,7 +21,11 @@ pub struct EquipmentState {
 
 impl EquipmentState {
     pub fn valid(&self) -> bool {
-        self.counts.len() <= MAX_EQUIPMENT_OVERRIDES && self.counts.keys().all(|id| *id != 0)
+        self.valid_with(false)
+    }
+    pub(crate) fn valid_with(&self, current: bool) -> bool {
+        (current || self.counts.len() <= MAX_EQUIPMENT_OVERRIDES)
+            && self.counts.keys().all(|id| *id != 0)
     }
 }
 
@@ -143,15 +147,16 @@ fn evaluate(
 
 pub fn route(ctx: &Ctx<'_>, commander: Commander, request: Cs14004) -> Option<Sc14005> {
     let snapshot = ctx.snapshot?;
-    let inventory = Inventory::from_login(snapshot.payload(11003)?, snapshot.payload(15001)?)?;
-    let base = base_counts(snapshot.payload(14001)?)?;
+    let inventory = Inventory::starting(snapshot)?;
+    let bag = snapshot.payload(14001)?;
     let rows = &ctx.gamedata?.equipment_templates;
     let result = ctx.player_state?.write(Some(commander.0), |doc| {
+        let base = doc.bag_counts(bag).ok_or(())?;
         let state = doc.equipment.clone().unwrap_or_default();
         let ledger = doc.inventory.clone().unwrap_or_default();
         let (next, ledger) =
             evaluate(&request, rows, &base, &state, &inventory, &ledger).ok_or(())?;
-        doc.equipment = Some(next);
+        *doc.equipment_mut() = next;
         doc.inventory = Some(ledger);
         Ok::<_, ()>(())
     })?;

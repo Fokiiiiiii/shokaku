@@ -47,12 +47,17 @@ fn remove(fleets: &mut [FleetInfo], ship_id: u32) {
 
 pub fn project(payload: &[u8], state: &EliteFleets) -> Option<Vec<u8>> {
     let mut message = Sc13001::decode(payload).ok()?;
+    apply(&mut message, state)?;
+    Some(message.encode_to_vec())
+}
+
+pub(crate) fn apply(message: &mut Sc13001, state: &EliteFleets) -> Option<()> {
     message.fleet_list = state
         .fleets
         .iter()
         .map(|bytes| FleetInfo::decode(bytes.as_slice()).ok())
         .collect::<Option<_>>()?;
-    Some(message.encode_to_vec())
+    Some(())
 }
 
 pub(crate) fn update(

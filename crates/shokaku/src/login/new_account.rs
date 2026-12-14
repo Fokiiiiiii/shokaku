@@ -283,6 +283,8 @@ fn generate_base(
         });
     }
     Some(Snapshot {
+        ship_index: Default::default(),
+        inventory: Default::default(),
         region,
         id: account.account_id,
         frames,

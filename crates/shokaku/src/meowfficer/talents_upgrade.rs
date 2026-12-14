@@ -17,7 +17,7 @@ const TALENT_COST: u64 = 0;
 const TALENT_LIMIT: usize = 5;
 
 fn inventory(ctx: &Ctx<'_>) -> Option<Inventory> {
-    Inventory::from_login(ctx.snapshot?.payload(11003)?, ctx.snapshot?.payload(15001)?)
+    Inventory::starting(ctx.snapshot?)
 }
 
 fn set_gold(ledger: &mut Ledger, inventory: &Inventory, amount: u64) -> Result<(), ()> {
@@ -289,7 +289,7 @@ mod tests {
 
     #[test]
     fn feed_consumes_material_and_updates_target_atomically() {
-        let inventory = Inventory::from_login(
+        let inventory = Inventory::import_packets(
             &Sc11003 {
                 resource_list: vec![Resource {
                     r#type: 1,

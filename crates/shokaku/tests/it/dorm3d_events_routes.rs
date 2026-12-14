@@ -40,7 +40,7 @@ fn dorm3d_events_unlock_once_and_survive_reconnect() {
         ship_group: 20220,
         ..Default::default()
     };
-    fs::write(&state_path, serde_json::json!({"region":"JP", "account_id":190001, "commander_id":profile.commander_id, "exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]}, "guild_membership":"not_joined", "dorm3d":{"ships":{"20220":ship.encode_to_vec()}}}).to_string()).unwrap();
+    crate::support::state::write(&state_path, serde_json::json!({"region":"JP", "account_id":190001, "commander_id":profile.commander_id, "exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]}, "guild_membership":"not_joined", "dorm3d":{"ships":{"20220":ship.encode_to_vec()}}}).to_string()).unwrap();
     {
         let (_server, _unauth, mut auth) = common::launch(&path, &state_path, Some(&data_path));
         common::login(&mut auth);

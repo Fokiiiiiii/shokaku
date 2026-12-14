@@ -3,10 +3,12 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 mod catalog;
+mod lazy;
 mod load;
 mod models;
 
 pub(crate) use catalog::{Catalog, list_entries, list_entry, numbered_values, value_entries_from};
+pub(crate) use lazy::LazyTables;
 pub(crate) use models::Expedition;
 pub use models::{
     ArenaShopConfig, BlueprintStrengthen, CommanderAbilityGroup, CommanderAbilityTemplate,
@@ -66,8 +68,8 @@ pub struct GameData {
     dorm3d: BTreeMap<String, BTreeMap<u32, Value>>,
     dorm3d_settings: BTreeMap<String, Value>,
     world_tasks: BTreeMap<u32, Value>,
-    world_tables: BTreeMap<String, BTreeMap<u32, Value>>,
-    backyard_tables: BTreeMap<String, BTreeMap<u32, Value>>,
+    world_tables: LazyTables,
+    backyard_tables: LazyTables,
     mini_games: BTreeMap<u32, MiniGameConfig>,
     arena_shops: BTreeMap<u32, ArenaShopConfig>,
     mini_game_hubs: BTreeMap<u32, Value>,
@@ -169,9 +171,10 @@ impl GameData {
     }
 
     pub(crate) fn starter_furniture(&self) -> impl Iterator<Item = u32> + '_ {
-        self.backyard_tables["furniture_init_data_template"]
-            .keys()
-            .copied()
+        self.backyard_tables
+            .get("furniture_init_data_template")
+            .into_iter()
+            .flat_map(|rows| rows.keys().copied())
     }
 
     pub(crate) fn shop_templates(&self) -> impl Iterator<Item = (&u32, &Value)> {
