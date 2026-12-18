@@ -67,7 +67,8 @@ impl Projection<'_> {
         if let Some(charge) = &doc.charge_state
             && (charge.month_left_date != 0
                 || !charge.combat_ui.is_empty()
-                || !charge.icon_frames.is_empty())
+                || !charge.icon_frames.is_empty()
+                || !charge.cg_skins.is_empty())
         {
             payload = crate::shop::charge::project_profile(&payload, charge, now)?;
         }

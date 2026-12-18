@@ -878,3 +878,112 @@ fn world_sector_event_and_treasure_survive_relogin() {
     drop(server);
     fs::remove_file(state_path).unwrap();
 }
+
+#[test]
+fn world_new_shop_batch_purchase_is_all_or_nothing() {
+    use shokaku::network::router::{Commander, Ctx, FixedClock};
+    use shokaku::player::{
+        commander_lookup::AuthenticatedProfile, gamedata::GameData, state::PlayerState,
+    };
+    let tables = common::gamedata_dir();
+    fs::write(
+        tables.join("world_newshop_data.json"),
+        r#"{"11":{"frequency":2,"price_type":12,"price_id":100,"price_num":1,"item_type":12,"item_id":101,"item_num":3},"12":{"frequency":1,"price_type":12,"price_id":100,"price_num":2,"item_type":12,"item_id":102,"item_num":1}}"#,
+    )
+    .unwrap();
+    let data = GameData::load(&tables).unwrap();
+    let state_path = tables.join("state.json");
+    fs::write(&state_path, r#"{"region":"JP","account_id":77,"commander_id":77,"exercise":{"score":0,"rank":0,"fight_count":5,"fight_count_reset_time":0,"flash_target_count":3,"vanguard_ship_id_list":[],"main_ship_id_list":[],"target_list":[]},"guild_membership":"not_joined"}"#).unwrap();
+    let state = PlayerState::load(
+        &state_path,
+        Region::Jp,
+        AuthenticatedProfile {
+            account_id: 77,
+            commander_id: 77,
+            level: 1,
+        },
+        &Default::default(),
+    )
+    .unwrap();
+    assert!(
+        state
+            .write(Some(77), |doc| {
+                let mut world = shokaku::world::state::WorldProgress::default();
+                world.world_items.insert(100, 4);
+                doc.world = Some(world);
+                Ok::<_, ()>(())
+            })
+            .unwrap()
+            .is_ok()
+    );
+    let ctx = Ctx {
+        player_state: Some(&state),
+        snapshot: None,
+        grant: None,
+        gamedata: Some(&data),
+        clock: &FixedClock(1_706_713_200),
+    };
+    let buy = |goods: &[(u32, u32)]| {
+        shokaku::world::economy::batch_shopping(
+            &ctx,
+            Commander(77),
+            Cs33411 {
+                shop_type: 2,
+                goods_list: goods
+                    .iter()
+                    .map(|&(key, value)| Kvdata { key, value })
+                    .collect(),
+            },
+        )
+        .unwrap()
+    };
+    let items = || {
+        state
+            .read(Some(77), |doc| {
+                let world = doc.world.as_ref().unwrap();
+                (
+                    world.world_items.get(&100).copied(),
+                    world.world_items.get(&101).copied(),
+                    world.world_items.get(&102).copied(),
+                )
+            })
+            .unwrap()
+    };
+
+    let bought = buy(&[(11, 2), (12, 1)]);
+    assert_eq!(bought.result, 0);
+    assert_eq!(
+        bought
+            .drop_list
+            .iter()
+            .map(|drop| (drop.r#type, drop.id, drop.number))
+            .collect::<Vec<_>>(),
+        vec![(12, 101, 6), (12, 102, 1)]
+    );
+    assert_eq!(items(), (Some(0), Some(6), Some(1)));
+
+    // Sold-out, unknown, empty and zero-count baskets are rejected without spending.
+    assert!(
+        state
+            .write(Some(77), |doc| {
+                doc.world.as_mut().unwrap().world_items.insert(100, 5);
+                Ok::<_, ()>(())
+            })
+            .unwrap()
+            .is_ok()
+    );
+    for goods in [
+        &[(11, 1)][..],
+        &[(12, 1)][..],
+        &[][..],
+        &[(99, 1)][..],
+        &[(11, 0)][..],
+    ] {
+        let rejected = buy(goods);
+        assert_ne!(rejected.result, 0);
+        assert!(rejected.drop_list.is_empty());
+    }
+    assert_eq!(items(), (Some(5), Some(6), Some(1)));
+    drop(state);
+    fs::remove_dir_all(tables).unwrap();
+}

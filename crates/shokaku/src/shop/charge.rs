@@ -52,6 +52,10 @@ pub struct ChargeState {
     pub icon_frames: BTreeSet<u32>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub passes: BTreeMap<u32, Vec<u8>>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub cg_skins: BTreeSet<u32>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cg_character: u32,
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -63,6 +67,9 @@ impl ChargeState {
         self.ming_shi_taps <= MING_SHI_DAILY_TAPS
             && self.ming_shi_exp_added <= 1_000_000
             && self.redeemed_codes.len() <= 256
+            && self.cg_skins.len() <= 256
+            && !self.cg_skins.contains(&0)
+            && (self.cg_character == 0 || self.cg_skins.contains(&self.cg_character))
             && self
                 .passes
                 .values()
@@ -404,7 +411,61 @@ pub(crate) fn project_profile(payload: &[u8], charge: &ChargeState, now: u32) ->
             ),
         });
     }
+    if !charge.cg_skins.is_empty() {
+        let existing = profile.illus.into_iter().next();
+        let mut owned = existing
+            .as_ref()
+            .map(|illus| illus.illus_list.iter().copied().collect::<BTreeSet<_>>())
+            .unwrap_or_default();
+        owned.extend(charge.cg_skins.iter().copied());
+        let id = if charge.cg_character != 0 {
+            charge.cg_character
+        } else {
+            existing.map_or(0, |illus| illus.id)
+        };
+        wire.fields.retain(|field| field.tag != 56);
+        wire.fields.push(crate::wire::WireField {
+            tag: 56,
+            value: crate::wire::WireValue::LengthDelimited(
+                SkinIllus {
+                    id,
+                    illus_list: owned.into_iter().collect(),
+                }
+                .encode_to_vec(),
+            ),
+        });
+    }
     Some(wire.encode())
+}
+
+pub struct ChangeCgPainting;
+impl Packet for ChangeCgPainting {
+    const REQUEST: u16 = 11036;
+    const RESPONSE: u16 = 11037;
+    type Request = Cs11036;
+    type Response = Sc11037;
+}
+
+pub fn change_cg_painting(
+    ctx: &Ctx<'_>,
+    commander: Commander,
+    request: Cs11036,
+) -> Option<Sc11037> {
+    let result = match ctx.player_state.map(|state| {
+        state.write(Some(commander.0), |doc| {
+            let charge = doc.charge_state.get_or_insert_with(Default::default);
+            if !charge.cg_skins.contains(&request.id) {
+                return Err(RESULT_FAILED);
+            }
+            charge.cg_character = request.id;
+            Ok(())
+        })
+    }) {
+        Some(Some(Ok(()))) => 0,
+        Some(Some(Err(crate::player::store::StoreError::Rejected(code)))) => code,
+        _ => RESULT_FAILED,
+    };
+    Some(Sc11037 { result })
 }
 
 pub(crate) fn project_passes(payload: &[u8], charge: &ChargeState, now: u32) -> Option<Vec<u8>> {
@@ -609,6 +670,7 @@ fn free_charge(
                 }
                 14 => styles_changed |= charge.icon_frames.insert(reward),
                 31 => styles_changed |= charge.combat_ui.insert(reward),
+                34 if reward != 0 => styles_changed |= charge.cg_skins.insert(reward),
                 1 | 2 => mail_rewards.push(Dropinfo {
                     r#type: kind,
                     id: reward,
@@ -887,6 +949,7 @@ pub fn router(router: crate::network::router::Router) -> crate::network::router:
         .authed_with_pushes::<ExchangeCode, _>(exchange_code)
         .authed_silent::<ChargeFailed, _>(charge_failed)
         .authed_with_pushes::<RefundCharge, _>(refund_charge)
+        .authed::<ChangeCgPainting, _>(change_cg_painting)
 }
 
 #[cfg(test)]
@@ -935,6 +998,62 @@ mod tests {
         };
         let state = PlayerState::load(&path, Region::Jp, profile, &Default::default()).unwrap();
         (temp, state)
+    }
+
+    #[test]
+    fn cg_painting_needs_an_owned_cg_and_projects_into_the_profile() {
+        let (_temp, player) = player();
+        let ctx = Ctx {
+            player_state: Some(&player),
+            grant: None,
+            snapshot: None,
+            gamedata: None,
+            clock: &FixedClock(1_700_000_000),
+        };
+        let change = |id| change_cg_painting(&ctx, Commander(77), Cs11036 { id }).unwrap();
+        assert_ne!(change(1).result, 0);
+        assert!(
+            player
+                .write(Some(77), |doc| {
+                    doc.charge_state
+                        .get_or_insert_with(Default::default)
+                        .cg_skins
+                        .insert(1);
+                    Ok::<_, ()>(())
+                })
+                .unwrap()
+                .is_ok()
+        );
+        assert_ne!(change(2).result, 0);
+        assert_eq!(change(1).result, 0);
+        let charge = player
+            .read(Some(77), |doc| doc.charge_state.clone())
+            .flatten()
+            .unwrap();
+        assert_eq!(charge.cg_character, 1);
+        assert!(charge.valid());
+
+        let base = Sc11003 {
+            illus: vec![SkinIllus {
+                id: 0,
+                illus_list: vec![3],
+            }],
+            ..Default::default()
+        }
+        .encode_to_vec();
+        let projected =
+            Sc11003::decode(project_profile(&base, &charge, 0).unwrap().as_slice()).unwrap();
+        assert_eq!(
+            projected.illus,
+            vec![SkinIllus {
+                id: 1,
+                illus_list: vec![1, 3],
+            }]
+        );
+
+        let mut unowned = charge.clone();
+        unowned.cg_character = 2;
+        assert!(!unowned.valid());
     }
 
     #[test]

@@ -27,6 +27,9 @@ pub(crate) fn register(router: Router, gm_enabled: bool) -> Router {
         .authed::<crate::world::economy::WorldItemUse, _>(crate::world::economy::use_item)
         .authed::<crate::world::economy::WorldPortRequest, _>(crate::world::economy::port_request)
         .authed::<crate::world::economy::WorldPortShopping, _>(crate::world::economy::shopping)
+        .authed::<crate::world::economy::WorldPortBatchShopping, _>(
+            crate::world::economy::batch_shopping,
+        )
         .authed_silent::<crate::world::economy::WorldFleetChange, _>(
             crate::world::economy::fleet_change,
         )

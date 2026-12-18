@@ -26,6 +26,14 @@ impl Packet for WorldPortShopping {
     type Response = proto::Sc33404;
 }
 
+pub struct WorldPortBatchShopping;
+impl Packet for WorldPortBatchShopping {
+    const REQUEST: u16 = 33411;
+    const RESPONSE: u16 = 33412;
+    type Request = proto::Cs33411;
+    type Response = proto::Sc33412;
+}
+
 pub struct WorldFleetChange;
 impl Packet for WorldFleetChange {
     const REQUEST: u16 = 33405;
@@ -273,57 +281,7 @@ pub fn shopping(
     request: proto::Cs33403,
 ) -> Option<proto::Sc33404> {
     let outcome = ctx.player_state?.write(Some(commander.0), |doc| {
-        (|| {
-            let world = doc.world.as_mut().filter(|world| world.valid())?;
-            let data = ctx.gamedata?;
-            let table = match request.shop_type {
-                1 if port_id(data, world)? == request.shop_id / 10_000 => "world_goods_data",
-                2 => "world_newshop_data",
-                _ => return None,
-            };
-            if request.count == 0 {
-                return None;
-            }
-            let row = data.world_config(table, request.shop_id)?;
-            let frequency = number(row, "frequency")?;
-            if request.shop_type == 1 {
-                refresh_port(world, request.shop_id / 10_000, ctx.clock.unix_seconds());
-                let stock = world.port_goods.entry(request.shop_id).or_insert(frequency);
-                *stock = stock.checked_sub(request.count)?;
-            } else {
-                let bought = world.newshop_buys.entry(request.shop_id).or_default();
-                *bought = bought
-                    .checked_add(request.count)
-                    .filter(|&n| n <= frequency)?;
-            }
-            let price_type = number(row, "price_type")?;
-            let price_id = number(row, "price_id")?;
-            let price = number(row, "price_num")?.checked_mul(request.count)?;
-            if price_type == 12 {
-                let amount = world.world_items.entry(price_id).or_default();
-                *amount = amount.checked_sub(price)?;
-            } else if matches!(price_type, 1 | 2) {
-                let snapshot = ctx.snapshot?;
-                let inventory = crate::inventory::ledger::Inventory::starting(snapshot)?;
-                let ledger = doc.inventory.get_or_insert_with(Default::default);
-                *ledger = inventory
-                    .spend(
-                        ledger,
-                        &[crate::inventory::ledger::Cost {
-                            kind: crate::inventory::ledger::DropKind::from_lua(price_type),
-                            id: price_id,
-                            count: u64::from(price),
-                        }],
-                    )
-                    .ok()?;
-            } else {
-                return None;
-            }
-            let drop = world_drop(row, request.count)?;
-            grant_drop(ctx, &mut doc.inventory, world, &drop)?;
-            Some(drop)
-        })()
-        .ok_or(())
+        buy(ctx, doc, request.shop_type, request.shop_id, request.count).ok_or(())
     })?;
     Some(match outcome {
         Ok(drop) => proto::Sc33404 {
@@ -335,6 +293,97 @@ pub fn shopping(
             drop_list: Vec::new(),
         },
     })
+}
+
+pub fn batch_shopping(
+    ctx: &crate::network::router::Ctx<'_>,
+    commander: crate::network::router::Commander,
+    request: proto::Cs33411,
+) -> Option<proto::Sc33412> {
+    let mut seen = std::collections::BTreeSet::new();
+    let unique = !request.goods_list.is_empty()
+        && request.goods_list.len() <= 256
+        && request
+            .goods_list
+            .iter()
+            .all(|goods| seen.insert(goods.key));
+    let outcome = if unique {
+        ctx.player_state?.write(Some(commander.0), |doc| {
+            request
+                .goods_list
+                .iter()
+                .map(|goods| buy(ctx, doc, request.shop_type, goods.key, goods.value))
+                .collect::<Option<Vec<_>>>()
+                .ok_or(())
+        })?
+    } else {
+        Err(crate::player::store::StoreError::Rejected(()))
+    };
+    Some(match outcome {
+        Ok(drop_list) => proto::Sc33412 {
+            result: 0,
+            drop_list,
+        },
+        Err(_) => proto::Sc33412 {
+            result: 1,
+            drop_list: Vec::new(),
+        },
+    })
+}
+
+fn buy(
+    ctx: &crate::network::router::Ctx<'_>,
+    doc: &mut crate::player::document::PlayerDocument,
+    shop_type: u32,
+    shop_id: u32,
+    count: u32,
+) -> Option<proto::Dropinfo> {
+    let world = doc.world.as_mut().filter(|world| world.valid())?;
+    let data = ctx.gamedata?;
+    let table = match shop_type {
+        1 if port_id(data, world)? == shop_id / 10_000 => "world_goods_data",
+        2 => "world_newshop_data",
+        _ => return None,
+    };
+    if count == 0 {
+        return None;
+    }
+    let row = data.world_config(table, shop_id)?;
+    let frequency = number(row, "frequency")?;
+    if shop_type == 1 {
+        refresh_port(world, shop_id / 10_000, ctx.clock.unix_seconds());
+        let stock = world.port_goods.entry(shop_id).or_insert(frequency);
+        *stock = stock.checked_sub(count)?;
+    } else {
+        let bought = world.newshop_buys.entry(shop_id).or_default();
+        *bought = bought.checked_add(count).filter(|&n| n <= frequency)?;
+    }
+    let price_type = number(row, "price_type")?;
+    let price_id = number(row, "price_id")?;
+    let price = number(row, "price_num")?.checked_mul(count)?;
+    if price_type == 12 {
+        let amount = world.world_items.entry(price_id).or_default();
+        *amount = amount.checked_sub(price)?;
+    } else if matches!(price_type, 1 | 2) {
+        let snapshot = ctx.snapshot?;
+        let inventory = crate::inventory::ledger::Inventory::starting(snapshot)?;
+        let ledger = doc.inventory.get_or_insert_with(Default::default);
+        *ledger = inventory
+            .spend(
+                ledger,
+                &[crate::inventory::ledger::Cost {
+                    kind: crate::inventory::ledger::DropKind::from_lua(price_type),
+                    id: price_id,
+                    count: u64::from(price),
+                }],
+            )
+            .ok()?;
+    } else {
+        return None;
+    }
+    let drop = world_drop(row, count)?;
+    grant_drop(ctx, &mut doc.inventory, world, &drop)?;
+    Some(drop)
 }
 
 fn gear_value<'a>(row: &'a Value, base: Option<&'a Value>, key: &str) -> Option<&'a Value> {

@@ -12223,6 +12223,8 @@ pub struct Sc11003 {
     pub loading_pic_id_list_1: Vec<u32>,
     #[prost(uint32, repeated, tag = "55", packed = "false")]
     pub loading_pic_id_list_2: Vec<u32>,
+    #[prost(message, repeated, tag = "56")]
+    pub illus: Vec<SkinIllus>,
 }
 
 impl crate::packet::Required for Sc11003 {
@@ -21869,6 +21871,62 @@ impl crate::packet::Required for WorldItemInfo {
     const REQUIRED: &'static [u32] = &[1, 2];
 }
 
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Cs11036 {
+    #[prost(uint32, required, tag = "1")]
+    pub id: u32,
+}
+
+impl crate::packet::Required for Cs11036 {
+    const REQUIRED: &'static [u32] = &[1];
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Sc11037 {
+    #[prost(uint32, required, tag = "1")]
+    pub result: u32,
+}
+
+impl crate::packet::Required for Sc11037 {
+    const REQUIRED: &'static [u32] = &[1];
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct SkinIllus {
+    #[prost(uint32, required, tag = "1")]
+    pub id: u32,
+    #[prost(uint32, repeated, tag = "2", packed = "false")]
+    pub illus_list: Vec<u32>,
+}
+
+impl crate::packet::Required for SkinIllus {
+    const REQUIRED: &'static [u32] = &[1];
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Cs33411 {
+    #[prost(uint32, required, tag = "1")]
+    pub shop_type: u32,
+    #[prost(message, repeated, tag = "2")]
+    pub goods_list: Vec<Kvdata>,
+}
+
+impl crate::packet::Required for Cs33411 {
+    const REQUIRED: &'static [u32] = &[1];
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Sc33412 {
+    #[prost(uint32, required, tag = "1")]
+    pub result: u32,
+    #[prost(message, repeated, tag = "2")]
+    pub drop_list: Vec<Dropinfo>,
+}
+
+impl crate::packet::Required for Sc33412 {
+    const REQUIRED: &'static [u32] = &[1];
+}
+
 pub struct Descriptor {
     pub name: &'static str,
     pub decode: fn(&[u8]) -> Option<String>,
@@ -31064,6 +31122,34 @@ pub fn describe(packet_id: u16) -> Option<Descriptor> {
             name: "SC_12302",
             decode: |bytes| {
                 let message = <Sc12302 as prost::Message>::decode(bytes).ok()?;
+                Some(format!("{message:?}"))
+            },
+        }),
+        11036 => Some(Descriptor {
+            name: "CS_11036",
+            decode: |bytes| {
+                let message = <Cs11036 as prost::Message>::decode(bytes).ok()?;
+                Some(format!("{message:?}"))
+            },
+        }),
+        11037 => Some(Descriptor {
+            name: "SC_11037",
+            decode: |bytes| {
+                let message = <Sc11037 as prost::Message>::decode(bytes).ok()?;
+                Some(format!("{message:?}"))
+            },
+        }),
+        33411 => Some(Descriptor {
+            name: "CS_33411",
+            decode: |bytes| {
+                let message = <Cs33411 as prost::Message>::decode(bytes).ok()?;
+                Some(format!("{message:?}"))
+            },
+        }),
+        33412 => Some(Descriptor {
+            name: "SC_33412",
+            decode: |bytes| {
+                let message = <Sc33412 as prost::Message>::decode(bytes).ok()?;
                 Some(format!("{message:?}"))
             },
         }),
