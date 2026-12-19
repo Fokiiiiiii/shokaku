@@ -21927,6 +21927,36 @@ impl crate::packet::Required for Sc33412 {
     const REQUIRED: &'static [u32] = &[1];
 }
 
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct SkillInfo {
+    #[prost(uint32, required, tag = "1")]
+    pub ship_id: u32,
+    #[prost(uint32, required, tag = "2")]
+    pub skill_id: u32,
+    #[prost(uint32, required, tag = "3")]
+    pub skill_level: u32,
+    #[prost(uint32, required, tag = "4")]
+    pub skill_exp: u32,
+    #[prost(uint32, required, tag = "5")]
+    pub day_exp: u32,
+    #[prost(uint32, required, tag = "6")]
+    pub add_exp: u32,
+}
+
+impl crate::packet::Required for SkillInfo {
+    const REQUIRED: &'static [u32] = &[1, 2, 3, 4, 5, 6];
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Sc63316 {
+    #[prost(message, repeated, tag = "1")]
+    pub skill_info_list: Vec<SkillInfo>,
+}
+
+impl crate::packet::Required for Sc63316 {
+    const REQUIRED: &'static [u32] = &[];
+}
+
 pub struct Descriptor {
     pub name: &'static str,
     pub decode: fn(&[u8]) -> Option<String>,
@@ -31150,6 +31180,13 @@ pub fn describe(packet_id: u16) -> Option<Descriptor> {
             name: "SC_33412",
             decode: |bytes| {
                 let message = <Sc33412 as prost::Message>::decode(bytes).ok()?;
+                Some(format!("{message:?}"))
+            },
+        }),
+        63316 => Some(Descriptor {
+            name: "SC_63316",
+            decode: |bytes| {
+                let message = <Sc63316 as prost::Message>::decode(bytes).ok()?;
                 Some(format!("{message:?}"))
             },
         }),

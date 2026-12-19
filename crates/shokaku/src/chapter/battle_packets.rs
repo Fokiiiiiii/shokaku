@@ -472,6 +472,7 @@ pub(crate) fn battle_finish_with_tasks(
             doc.world.as_ref().is_some_and(|world| world.map_id != 0)
         })?
     {
+        let mut meta_update = Vec::new();
         let result = state.write(Some(commander.0), |doc| {
             let ships: Vec<_> = request.statistics.iter().map(|stat| stat.ship_id).collect();
             let submarines = world_submarines(ctx, doc, &ships);
@@ -502,21 +503,22 @@ pub(crate) fn battle_finish_with_tasks(
                     })
                     .and_then(|row| row["expedition_level"].as_u64())
                     .unwrap_or(0);
-                crate::ship::meta_character::record_battle_training(
+                meta_update = crate::ship::meta_character::record_battle_training(
                     ctx, doc, &request, true, level,
                 );
             }
             world_battle_exp(ctx, doc, &request, &mut reply, scripted, &submarines);
             Ok::<_, ()>(reply)
         })?;
-        return Some(
-            result
-                .unwrap_or(Sc40004 {
-                    result: 1,
-                    ..Default::default()
-                })
-                .into(),
-        );
+        let reply: crate::network::router::Reply<Sc40004> = match result {
+            Ok(reply) => meta_skill_push(reply.into(), meta_update),
+            Err(_) => Sc40004 {
+                result: 1,
+                ..Default::default()
+            }
+            .into(),
+        };
+        return Some(reply);
     }
     if request.system == crate::operations::challenge2_packets::SYSTEM_CHALLENGE {
         return crate::operations::challenge2_packets::finish(ctx, commander, request);
@@ -541,6 +543,7 @@ pub(crate) fn battle_finish_with_tasks(
     let mut weekly_task = None;
     let mut event_update = None;
     let mut dropped_ship = None;
+    let mut meta_update = Vec::new();
     if let Some(state) = ctx.player_state {
         let outcome = state.write(Some(commander.0), |doc| {
             let mut weekly_oil = 0;
@@ -670,7 +673,7 @@ pub(crate) fn battle_finish_with_tasks(
                     .and_then(|data| data.expedition(request.data))
                     .and_then(|row| row.level)
                     .unwrap_or(0);
-                crate::ship::meta_character::record_battle_training(
+                meta_update = crate::ship::meta_character::record_battle_training(
                     ctx, doc, &request, false, level,
                 );
             }
@@ -765,10 +768,23 @@ pub(crate) fn battle_finish_with_tasks(
     if let Some(push) = weekly_task {
         reply.pushes.push(push);
     }
+    let reply = meta_skill_push(reply, meta_update);
     Some(match daily_task {
         Some(task) => task.with_pushes(reply),
         None => reply,
     })
+}
+
+/// META tactics experience earned in a battle reaches the client as 63316, which updates the
+/// ship's skill and shows the tactics toast.
+fn meta_skill_push(
+    reply: crate::network::router::Reply<Sc40004>,
+    skill_info_list: Vec<crate::proto::SkillInfo>,
+) -> crate::network::router::Reply<Sc40004> {
+    if skill_info_list.is_empty() {
+        return reply;
+    }
+    reply.with_push(63316, &crate::proto::Sc63316 { skill_info_list })
 }
 
 pub(crate) fn project_daily(

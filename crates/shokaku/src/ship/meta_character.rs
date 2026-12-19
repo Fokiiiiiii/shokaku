@@ -295,13 +295,13 @@ pub(crate) fn record_battle_training(
     request: &crate::proto::Cs40003,
     world: bool,
     level: u64,
-) {
+) -> Vec<crate::proto::SkillInfo> {
     if doc.meta_tactics.is_empty() {
-        return;
+        return Vec::new();
     }
     let groups = {
         let (Some(snapshot), Some(data)) = (ctx.snapshot, ctx.gamedata) else {
-            return;
+            return Vec::new();
         };
         let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, doc);
         request
@@ -329,16 +329,17 @@ pub(crate) fn record_battle_training(
             (false, Some(11)) | (true, Some(300)) => kills,
             _ => 0,
         }
-    });
+    })
 }
 
 pub(crate) fn record_training(
     ctx: &Ctx<'_>,
     doc: &mut crate::player::document::PlayerDocument,
     amount: impl Fn(&serde_json::Value) -> u32,
-) {
+) -> Vec<crate::proto::SkillInfo> {
+    let mut gained = Vec::new();
     let (Some(snapshot), Some(data)) = (ctx.snapshot, ctx.gamedata) else {
-        return;
+        return gained;
     };
     let trained = {
         let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, doc);
@@ -367,6 +368,7 @@ pub(crate) fn record_training(
             .get_mut(&id)
             .expect("selected tactics state");
         state.reset_day(day(ctx));
+        let mut added = 0u32;
         for task in tasks {
             let Some(task_id) = task[0].as_u64().and_then(|id| u32::try_from(id).ok()) else {
                 continue;
@@ -406,6 +408,7 @@ pub(crate) fn record_training(
                 .min(META_SKILL_DAILY_EXP_MAX - state.day_exp - base);
             state.day_exp += base + bonus;
             state.double_exp += bonus;
+            added = added.saturating_add(base + bonus);
             let exp = state
                 .skill_exp
                 .entry(skill.skill_id)
@@ -414,7 +417,18 @@ pub(crate) fn record_training(
                 .saturating_add(base + bonus)
                 .min(number(config, "need_exp").unwrap_or(META_SKILL_DAILY_EXP_MAX));
         }
+        if added > 0 {
+            gained.push(crate::proto::SkillInfo {
+                ship_id: id,
+                skill_id: skill.skill_id,
+                skill_level: skill.skill_lv,
+                skill_exp: state.skill_exp.get(&skill.skill_id).copied().unwrap_or(0),
+                day_exp: state.day_exp,
+                add_exp: added,
+            });
+        }
     }
+    gained
 }
 
 pub fn switch(ctx: &Ctx<'_>, commander: Commander, req: Cs63307) -> Option<Sc63308> {
@@ -853,6 +867,88 @@ fn advance_skill(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn training_reports_the_experience_each_meta_ship_gained() {
+        let dir = std::env::temp_dir().join(format!("shokaku-meta-train-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, json) in [
+            ("gameset", "{}"),
+            ("item_data_statistics", "{}"),
+            ("ship_skin_template", "{}"),
+            ("ship_data_template", r#"{"101171":{"group_type":10117}}"#),
+            (
+                "ship_data_statistics",
+                r#"{"101171":{"name":"Ship","nationality":1}}"#,
+            ),
+            ("skill_data_template", r#"{"800040":{"max_level":10}}"#),
+            (
+                "ship_meta_skilltask",
+                r#"{"1":{"id":1,"level":2,"need_exp":4000,"skill_ID":800040,"skill_levelup_task":[[3,30,30]]}}"#,
+            ),
+            (
+                "task_meta_data_template",
+                r#"{"3":{"id":3,"sub_type":20,"target_id":"0","target_id_2":""}}"#,
+            ),
+        ] {
+            std::fs::write(dir.join(format!("{name}.json")), json).unwrap();
+        }
+        let data = crate::player::gamedata::GameData::load(&dir).unwrap();
+        let snapshot = crate::login::new_account::generate_created_without_data(
+            crate::login::new_account::NewAccount {
+                name: "Player".into(),
+                ship_id: 101171,
+                account_id: 77,
+                now: 50,
+            },
+            crate::login::Region::Jp,
+        )
+        .unwrap();
+        let ship_id = 501001;
+        let mut doc = crate::player::document::PlayerDocument::default();
+        doc.meta_ship_updates.insert(
+            ship_id,
+            Shipinfo {
+                id: ship_id,
+                template_id: 101171,
+                skill_id_list: vec![crate::proto::Shipskill {
+                    skill_id: 800040,
+                    skill_lv: 2,
+                    skill_exp: 100,
+                }],
+                ..Default::default()
+            }
+            .encode_to_vec(),
+        );
+        doc.meta_tactics.insert(
+            ship_id,
+            MetaTacticsState {
+                selected_skill: 800040,
+                ..MetaTacticsState::default()
+            },
+        );
+        let ctx = Ctx {
+            player_state: None,
+            grant: None,
+            snapshot: Some(&snapshot),
+            gamedata: Some(&data),
+            clock: &crate::network::router::FixedClock(50),
+        };
+        let gained = record_training(&ctx, &mut doc, |rule| {
+            u32::from(rule["sub_type"].as_u64() == Some(20))
+        });
+        assert_eq!(gained.len(), 1);
+        let info = &gained[0];
+        assert_eq!(
+            (info.ship_id, info.skill_id, info.skill_level),
+            (ship_id, 800040, 2)
+        );
+        assert!(info.add_exp >= 30);
+        assert_eq!(info.skill_exp, 100 + info.add_exp);
+        assert_eq!(info.day_exp, doc.meta_tactics[&ship_id].day_exp);
+        assert!(record_training(&ctx, &mut doc, |_| 0).is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn quick_tactics_ignores_unselected_books() {

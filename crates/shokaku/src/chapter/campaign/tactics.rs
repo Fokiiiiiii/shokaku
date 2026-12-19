@@ -56,6 +56,22 @@ pub(super) fn use_strategy(
                 });
                 group.strategy_ids.push(id);
             }
+            (11, _) => {
+                // A special formation is kept on the client and chosen in battle from the
+                // group's formation entry, so the server only checks that a ship it needs
+                // is still afloat in this fleet.
+                let roster =
+                    crate::login::roster::Roster::new(ctx.snapshot.ok_or(())?, ctx.grant, doc);
+                let groups = chapter.main_group_list[index]
+                    .ship_list
+                    .iter()
+                    .filter(|ship| ship.hp_rant > 0)
+                    .filter_map(|ship| data.ship_template(roster.ship(ship.id)?.template_id))
+                    .map(|template| template.group_type);
+                if !special_form_ready(strategy, groups) {
+                    return Err(());
+                }
+            }
             (2, 4) => {
                 let percent = strategy
                     .get("arg")
@@ -91,6 +107,20 @@ pub(super) fn use_strategy(
         }
     }
     Ok(())
+}
+
+fn special_form_ready(strategy: &Value, mut groups: impl Iterator<Item = u32>) -> bool {
+    let needed: Vec<u32> = strategy
+        .get("arg")
+        .and_then(Value::as_array)
+        .map(|arg| {
+            arg.iter()
+                .filter_map(Value::as_u64)
+                .map(|id| id as u32)
+                .collect()
+        })
+        .unwrap_or_default();
+    !needed.is_empty() && groups.any(|group| needed.contains(&group))
 }
 
 fn consume_strategy(group: &mut ChapterGroup, id: u32) {
@@ -327,4 +357,15 @@ fn targeted_tactics_use_the_correct_group_and_persist_the_map_and_uses() {
     assert_eq!(action.act_type, Some(4));
     assert_eq!(chapter.cell_list[0].item_type, Some(NONE));
     assert_eq!(chapter.cell_list[2].item_data, Some(4000));
+}
+
+#[cfg(test)]
+#[test]
+fn special_formation_needs_a_listed_ship_group_afloat() {
+    let strategy = serde_json::json!({"id": 80110, "type": 11, "arg": [80110]});
+    assert!(special_form_ready(&strategy, [10117, 80110].into_iter()));
+    assert!(!special_form_ready(&strategy, [10117].into_iter()));
+    assert!(!special_form_ready(&strategy, std::iter::empty()));
+    let empty = serde_json::json!({"id": 1, "type": 11, "arg": []});
+    assert!(!special_form_ready(&empty, [80110].into_iter()));
 }
