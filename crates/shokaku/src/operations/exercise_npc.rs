@@ -76,6 +76,16 @@ fn targets(doc: &PlayerDocument) -> Vec<Targetinfo> {
         .target_list
         .iter()
         .filter_map(|bytes| Targetinfo::decode(bytes.as_slice()).ok())
+        .map(|mut target| {
+            for ship in target
+                .vanguard_ship_list
+                .iter_mut()
+                .chain(&mut target.main_ship_list)
+            {
+                crate::ship::equipment_build_quick::fill_empty_slots(&mut ship.equip_info_list);
+            }
+            target
+        })
         .collect()
 }
 
@@ -142,7 +152,7 @@ fn redraw(ctx: &Ctx<'_>, doc: &mut PlayerDocument, generation: u32) -> Option<Ve
 
 fn basic_ship(data: &GameData, id: u32, level: u32) -> Option<Shipinfo> {
     let template = data.ship_template(id)?;
-    let equip_info_list = [
+    let mut equip_info_list = [
         &template.equip_id_1,
         &template.equip_id_2,
         &template.equip_id_3,
@@ -156,6 +166,7 @@ fn basic_ship(data: &GameData, id: u32, level: u32) -> Option<Shipinfo> {
         skin_id: 0,
     })
     .collect();
+    crate::ship::equipment_build_quick::fill_empty_slots(&mut equip_info_list);
     Some(Shipinfo {
         template_id: id,
         level,

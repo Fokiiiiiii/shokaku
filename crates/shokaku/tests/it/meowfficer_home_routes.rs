@@ -8,9 +8,7 @@ use shokaku::{
 
 #[test]
 fn cat_home_closes_on_disconnect_and_same_process_reconnects() {
-    let Some(snapshot) = common::rewrite_fixture_custom(10, 2, false, |_| {}) else {
-        return;
-    };
+    let snapshot = common::rewrite_fixture_custom(10, 2, false, |_| {});
     let profile = Snapshot::load(&snapshot, Region::Jp, 190001)
         .unwrap()
         .authenticated_profile(190001)
@@ -94,9 +92,7 @@ fn cat_home_reconnect_separates_online_and_offline_exp() {
         network::router::{Commander, Ctx, FixedClock},
         player::{document::*, gamedata::GameData, state::PlayerState},
     };
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
+    let path = crate::support::snapshot_file();
     let account = 190001;
     let snapshot = Snapshot::load(std::path::Path::new(&path), Region::Jp, account).unwrap();
     let profile = snapshot.authenticated_profile(account).unwrap();

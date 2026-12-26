@@ -17,10 +17,7 @@ fn request<R: Message + Default>(stream: &mut TcpStream, id: u16, message: impl 
 
 #[test]
 fn island_purchase_unlocks_item_book_and_preserves_collection_history() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let login = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let id = login.authenticated_profile(190001).unwrap().commander_id;
     let (server, state_path, _, _) = common::start(&path, &login);
@@ -123,10 +120,7 @@ fn island_purchase_unlocks_item_book_and_preserves_collection_history() {
 
 #[test]
 fn island_login_achievement_claim_uses_persisted_days() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let login = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let id = login.authenticated_profile(190001).unwrap().commander_id;
     let (server, state_path, _, mut auth) = common::start(&path, &login);
@@ -203,10 +197,7 @@ fn island_login_achievement_claim_uses_persisted_days() {
 
 #[test]
 fn island_unlock_purchase_and_season_rank_survive_restart() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let login = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let id = login.authenticated_profile(190001).unwrap().commander_id;
     let (server, state_path, _, mut auth) = common::start(&path, &login);

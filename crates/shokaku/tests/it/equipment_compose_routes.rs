@@ -10,9 +10,7 @@ use std::fs;
 
 #[test]
 fn equipment_compose_spends_material_and_persists() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
+    let path = crate::support::snapshot_file();
     let mut input = fs::read(path).unwrap().as_slice().to_vec();
     let mut source = input.as_slice();
     let mut output = Vec::new();

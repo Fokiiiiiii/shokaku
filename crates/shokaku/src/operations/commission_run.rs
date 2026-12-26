@@ -243,7 +243,7 @@ fn commander_level(snapshot: &Snapshot, doc: &PlayerDocument, data: &GameData) -
     let payload = snapshot.payload(11003)?;
     let level = doc.gm.as_ref().and_then(|gm| gm.commander_level);
     let projected = match level {
-        Some(level) => crate::gm::command::project_level(payload, level)?,
+        Some(level) => crate::gm::command::project_level(payload, level, 0)?,
         None => payload.to_vec(),
     };
     let projected = match &doc.battle_packets {

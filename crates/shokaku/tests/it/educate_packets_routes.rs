@@ -18,11 +18,7 @@ use shokaku::{
 
 #[test]
 fn educate_profile_shop_target_award_and_task_progress_persist() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, _, _) = common::start(&path, &snapshot);
     drop(server);
@@ -148,11 +144,7 @@ fn educate_profile_shop_target_award_and_task_progress_persist() {
 
 #[test]
 fn educate_extra_attr_character_shop_data_and_options_work() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, _, _) = common::start(&path, &snapshot);
     drop(server);
@@ -278,11 +270,7 @@ fn educate_extra_attr_character_shop_data_and_options_work() {
 
 #[test]
 fn educate_shop_relogin_and_weekly_restock() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, _, _) = common::start(&path, &snapshot);
     drop(server);

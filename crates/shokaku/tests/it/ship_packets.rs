@@ -10,11 +10,7 @@ use std::fs;
 
 #[test]
 fn ship_packets_require_auth_and_fields_and_persist_preference() {
-    let Some(snapshot_path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let snapshot_path = std::path::PathBuf::from(snapshot_path);
+    let snapshot_path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&snapshot_path, Region::Jp, 190001).unwrap();
     let ship_id = *snapshot.owned_ship_ids().iter().next().unwrap();
     let proposed_ship_id = snapshot.ship_rename_info().iter().find_map(|(id, info)| {

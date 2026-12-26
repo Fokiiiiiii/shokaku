@@ -11,11 +11,7 @@ use shokaku::{
 
 #[test]
 fn binary_rejects_overlarge_meowfficer_state_before_listening() {
-    let Some(snapshot_path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let snapshot_path = std::path::PathBuf::from(snapshot_path);
+    let snapshot_path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&snapshot_path, Region::Jp, 190001).unwrap();
     let profile = snapshot.authenticated_profile(190001).unwrap();
     let state_path = crate::support::temp_dir().join(format!(
@@ -82,11 +78,7 @@ fn binary_rejects_overlarge_meowfficer_state_before_listening() {
 
 #[test]
 fn projection_keeps_snapshot_commander_frame_without_override() {
-    let Some(snapshot_path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let snapshot_path = std::path::PathBuf::from(snapshot_path);
+    let snapshot_path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&snapshot_path, Region::Jp, 190001).unwrap();
     let request = Frame {
         packet_id: 11001,
@@ -124,11 +116,7 @@ fn projection_keeps_snapshot_commander_frame_without_override() {
 
 #[test]
 fn binary_serves_commander_home_boxes_and_login_state() {
-    let Some(snapshot_path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let snapshot_path = std::path::PathBuf::from(snapshot_path);
+    let snapshot_path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&snapshot_path, Region::Jp, 190001).unwrap();
     let profile = snapshot.authenticated_profile(190001).unwrap();
     let state_path = crate::support::temp_dir().join(format!(
@@ -239,11 +227,7 @@ fn quick_finish_route_consumes_tools_and_refreshes_boxes() {
         inventory::ledger::{DropKind, Inventory},
         proto::{Cs15002, Cs25037, Sc15003, Sc25038},
     };
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let gamedata = std::env::var_os("SHOKAKU_TEST_GAMEDATA").map(std::path::PathBuf::from);
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let profile = snapshot.authenticated_profile(190001).unwrap();

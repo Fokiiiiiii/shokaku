@@ -430,6 +430,22 @@ impl GameData {
                 && row.get("level").and_then(Value::as_u64) == Some(u64::from(level))
         })
     }
+    pub(crate) fn meta_repair_ids(&self, template_id: u32) -> Vec<u32> {
+        let Some(config) = self.meta_strengthens.get(&(template_id / 10)) else {
+            return Vec::new();
+        };
+        [
+            "repair_cannon",
+            "repair_torpedo",
+            "repair_air",
+            "repair_reload",
+        ]
+        .iter()
+        .filter_map(|name| value_entries_from(config.get(*name)?.clone()).ok())
+        .flatten()
+        .filter_map(|id| u32::try_from(id.as_u64()?).ok())
+        .collect()
+    }
     pub fn meta_repair_is_next(&self, template_id: u32, done: &[u32], repair_id: u32) -> bool {
         let Some(config) = self.meta_strengthens.get(&(template_id / 10)) else {
             return false;

@@ -16,6 +16,7 @@ pub struct Row {
     grant_seed: Option<u64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     trained: bool,
+    /// Older saves kept the energy left after a joint battle here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     combat_energy: Option<u32>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -131,6 +132,19 @@ pub(crate) fn import(doc: &mut PlayerDocument, snapshot: &Snapshot) -> Option<()
     Some(())
 }
 
+/// Completes the ships of saves from older versions.
+pub fn repair_for_login(ctx: &crate::network::router::Ctx<'_>, id: u32) -> Option<()> {
+    ctx.player_state?
+        .write(Some(id), |doc| {
+            doc.add_missing_intimacy();
+            if let (Some(data), Some(snapshot)) = (ctx.gamedata, ctx.snapshot) {
+                doc.link_owned_blueprints(data, snapshot);
+            }
+            Ok::<_, ()>(())
+        })?
+        .ok()
+}
+
 impl Row {
     pub(super) fn select_body(&mut self, bytes: Vec<u8>, separate: bool) -> Option<()> {
         if self.advanced || self.meta_updated {
@@ -209,6 +223,22 @@ impl Row {
         self.body = new.encode();
         Some(())
     }
+    pub(crate) fn drop_combat_energy(&mut self) {
+        self.combat_energy = None;
+    }
+
+    /// `change` gets the energy and whether the ship has taken the oath.
+    pub(crate) fn update_energy(&mut self, change: impl FnOnce(u32, bool) -> u32) -> Option<()> {
+        let mut ship = WireMessage::parse(&self.body)?;
+        let energy = u32::try_from(ship.last_varint(6)?).ok()?;
+        let changed = change(energy, ship.last_varint(16).is_some_and(|oath| oath != 0));
+        if changed != energy {
+            ship.set_varint(6, u64::from(changed));
+            self.body = ship.encode();
+        }
+        Some(())
+    }
+
     pub(crate) fn payload(
         &self,
         id: u32,

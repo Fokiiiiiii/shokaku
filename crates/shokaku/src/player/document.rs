@@ -112,6 +112,9 @@ pub struct PlayerDocument {
     pub empty_permanent_list: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clock_rows: Option<crate::login::clock_rows::ClockRows>,
+    /// When ship energy was last given back, in Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ship_energy_at: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commander_stats: Option<crate::login::profile_stats::Stats>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -765,6 +768,7 @@ impl Default for PlayerDocument {
             manga_words: BTreeMap::new(),
             empty_permanent_list: false,
             clock_rows: None,
+            ship_energy_at: None,
             commander_stats: None,
             handbook_rows: None,
             formation_fields: None,

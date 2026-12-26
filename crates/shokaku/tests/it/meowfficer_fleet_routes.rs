@@ -10,9 +10,7 @@ use shokaku::{
 
 #[test]
 fn cat_names_and_presets_persist_over_relogin() {
-    let Some(snapshot) = common::rewrite_fixture_custom(10, 2, false, |_| {}) else {
-        return;
-    };
+    let snapshot = common::rewrite_fixture_custom(10, 2, false, |_| {});
     let profile = Snapshot::load(&snapshot, Region::Jp, 190001)
         .unwrap()
         .authenticated_profile(190001)

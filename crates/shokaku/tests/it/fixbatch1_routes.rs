@@ -21,9 +21,7 @@ fn request<T: Message + Default>(client: &mut TcpStream, packet: u16, body: impl
 
 #[test]
 fn imported_account_can_remould_open_tactics_feed_decorate_learn_and_compose() {
-    let Some(fixture) = common::rewrite_fixture(100, 10, false) else {
-        return;
-    };
+    let fixture = common::rewrite_fixture(100, 10, false);
     let dir = common::gamedata_dir();
     for (file, contents) in [
         (

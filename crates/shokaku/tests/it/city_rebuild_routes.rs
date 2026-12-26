@@ -9,10 +9,7 @@ use shokaku::{
 
 #[test]
 fn city_rebuild_gets_builds_recruits_and_upgrades_buffs() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));

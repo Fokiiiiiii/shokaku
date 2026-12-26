@@ -49,6 +49,25 @@ impl PlayerDocument {
         }
         Some((level, xp.min(u32::MAX.into()) as u32))
     }
+    /// The commander level that battles and the GM console have reached, if
+    /// either has moved it from the level in the login snapshot.
+    pub fn commander_level(&self, data: Option<&GameData>) -> Option<u32> {
+        self.commander_progress(data).map(|(level, _)| level)
+    }
+
+    pub(crate) fn commander_progress(&self, data: Option<&GameData>) -> Option<(u32, u32)> {
+        self.commander_level_exp(data)
+            .or_else(|| Some((self.gm.as_ref()?.commander_level?, 0)))
+    }
+
+    pub(crate) fn set_commander_level(&mut self, level: u32) {
+        self.gm.get_or_insert_with(Default::default).commander_level = Some(level);
+        if let Some(stats) = &mut self.commander_stats {
+            stats.level = level;
+            stats.values[0] = 0;
+        }
+    }
+
     pub(crate) fn counters(&self) -> Counters {
         let (mut xp, mut battles, mut wins) = (0, 0, 0);
         if let Some(b) = &self.battle_packets {
@@ -116,7 +135,7 @@ impl PlayerDocument {
             && let Some(level) = after.gm
         {
             s.level = level;
-            s.values[0] = after.values[0];
+            s.values[0] = after.values[0].saturating_sub(before.values[0]);
         }
     }
 }

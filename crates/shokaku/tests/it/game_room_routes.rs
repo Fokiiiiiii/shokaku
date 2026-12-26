@@ -8,11 +8,7 @@ use shokaku::{
 
 #[test]
 fn game_room_settlement_persists_and_rejects_invalid_request() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let profile = snapshot.authenticated_profile(190001).unwrap();
     let state_path =

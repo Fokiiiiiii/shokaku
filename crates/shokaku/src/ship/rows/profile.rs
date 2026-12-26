@@ -141,6 +141,35 @@ impl PlayerDocument {
         Some(())
     }
 
+    /// Raises the ships that older versions created with no affection. Their
+    /// rows hold only what they gained since, so the starting value is added
+    /// to it. Ships from the login snapshot or a grant file keep their value.
+    pub(crate) fn add_missing_intimacy(&mut self) -> Option<()> {
+        let start = crate::ship::grant::NEW_SHIP_INTIMACY;
+        for (id, row) in &mut self.ship_rows {
+            if !matches!(
+                row.origin,
+                Some(Origin::Build | Origin::Reward | Origin::Research | Origin::Meta)
+            ) {
+                continue;
+            }
+            let mut ship = WireMessage::parse(&row.body)?;
+            let saved = u32::try_from(ship.last_varint(11).unwrap_or_default()).ok()?;
+            if saved < start {
+                ship.set_varint(11, (saved + start).into());
+                row.body = ship.encode();
+                row.intimacy_changed = true;
+            }
+            if let Some(academy) = &mut self.academy
+                && let Some(value) = academy.world_intimacy.get_mut(id)
+                && *value < start
+            {
+                *value += start;
+            }
+        }
+        Some(())
+    }
+
     pub fn saved_name(&self, id: u32) -> Option<crate::player::document::ShipProgress> {
         self.ship_names.get(&id).cloned().or_else(|| {
             let row = self.ship_rows.get(&id).filter(|row| row.renamed)?;

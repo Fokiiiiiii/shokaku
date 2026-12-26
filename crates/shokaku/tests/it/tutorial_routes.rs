@@ -8,10 +8,7 @@ use shokaku::{
 
 #[test]
 fn tutorial_requests_save_progress_across_restart() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, unauth, mut auth) = common::start(&path, &snapshot);
     common::login(&mut auth);
@@ -77,12 +74,10 @@ fn story_reward_is_granted_once_and_restored_on_login() {
     const STORY: u32 = 7922;
     const IMPORTED_STORY: u32 = 7923;
     const ITEM: u32 = 20001;
-    let Some(path) = common::rewrite_fixture_custom(30, 0, false, |player| {
+    let path = common::rewrite_fixture_custom(30, 0, false, |player| {
         player.story_list.retain(|id| *id != STORY);
         player.story_list.push(IMPORTED_STORY);
-    }) else {
-        return;
-    };
+    });
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let item_count = |payload: &[u8]| {
         Sc15001::decode(payload)

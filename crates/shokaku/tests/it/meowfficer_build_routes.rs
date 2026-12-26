@@ -9,11 +9,7 @@ use shokaku::{
 
 #[test]
 fn build_claim_and_sync_over_tcp() {
-    let Some(snapshot) =
-        common::rewrite_fixture_custom(10, 2, false, |p| p.commander_bag_max = 250)
-    else {
-        return;
-    };
+    let snapshot = common::rewrite_fixture_custom(10, 2, false, |p| p.commander_bag_max = 250);
     let profile = Snapshot::load(&snapshot, Region::Jp, 190001)
         .unwrap()
         .authenticated_profile(190001)

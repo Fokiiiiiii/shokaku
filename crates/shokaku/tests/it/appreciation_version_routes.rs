@@ -8,10 +8,7 @@ use shokaku::{
 
 #[test]
 fn appreciation_version_is_authenticated_silent_and_persisted() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (_server, state_path, mut unauth, mut auth) = common::start(&path, &snapshot);
     let message = Cs15300 {

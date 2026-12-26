@@ -8,9 +8,7 @@ use shokaku::{
 
 #[test]
 fn music_likes_require_unlock_for_addition() {
-    let Some(path) = common::rewrite_fixture(30, 2, true) else {
-        return;
-    };
+    let path = common::rewrite_fixture(30, 2, true);
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state, _, _) = common::start(&path, &snapshot);
     drop(server);
@@ -67,9 +65,7 @@ fn music_likes_require_unlock_for_addition() {
 
 #[test]
 fn appreciation_unlocks_likes_and_persists() {
-    let Some(path) = common::rewrite_fixture(30, 2, true) else {
-        return;
-    };
+    let path = common::rewrite_fixture(30, 2, true);
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state, _, _) = common::start(&path, &snapshot);
     drop(server);
@@ -154,9 +150,7 @@ fn appreciation_unlocks_likes_and_persists() {
 
 #[test]
 fn music_settings_validate_and_persist() {
-    let Some(path) = common::rewrite_fixture(30, 2, true) else {
-        return;
-    };
+    let path = common::rewrite_fixture(30, 2, true);
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state, _, _) = common::start(&path, &snapshot);
     drop(server);

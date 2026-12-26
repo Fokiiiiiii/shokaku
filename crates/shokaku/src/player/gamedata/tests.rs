@@ -143,13 +143,12 @@ fn loads_numbered_and_array_lists() {
     assert!(serde_json::from_str::<ShipLevel>(r#"{"need_item_rarity2":{"1":{"1":2}}}"#).is_err());
 }
 #[test]
-fn loads_real_gamedata_when_configured() {
-    match std::env::var_os("SHOKAKU_TEST_GAMEDATA") {
-        Some(path) => {
-            GameData::load(path).unwrap();
-        }
-        None => eprintln!("SHOKAKU_TEST_GAMEDATA is not set; real gamedata test skipped"),
-    }
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
+fn loads_real_gamedata() {
+    GameData::load(
+        std::env::var_os("SHOKAKU_TEST_GAMEDATA").expect("SHOKAKU_TEST_GAMEDATA is not set"),
+    )
+    .unwrap();
 }
 #[test]
 fn loads_game_room_shop_configuration() {
@@ -455,11 +454,9 @@ fn gamedata_real_catalog_audit() {
 }
 
 #[test]
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
 fn lazy_tables_all_parse_with_real_gamedata() {
-    let Some(root) = std::env::var_os("SHOKAKU_TEST_GAMEDATA") else {
-        eprintln!("SHOKAKU_TEST_GAMEDATA is not set; lazy table check skipped");
-        return;
-    };
+    let root = std::env::var_os("SHOKAKU_TEST_GAMEDATA").expect("SHOKAKU_TEST_GAMEDATA is not set");
     let root = std::path::PathBuf::from(root);
     let source = Catalog::new(&root);
     for name in load::WORLD_TABLES.iter().chain(load::BACKYARD_TABLES) {

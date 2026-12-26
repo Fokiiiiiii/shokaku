@@ -8,7 +8,7 @@ use shokaku::{
     },
     protocol::{encode_frame, read_frame},
 };
-use std::{fs, io::Cursor, path::PathBuf};
+use std::{fs, io::Cursor};
 
 fn write_snapshot_without_room(source: &std::path::Path, output: &std::path::Path, room_id: u32) {
     let bytes = fs::read(source).unwrap();
@@ -28,10 +28,7 @@ fn write_snapshot_without_room(source: &std::path::Path, output: &std::path::Pat
 
 #[test]
 fn dorm3d_settings_persist_and_reject_unavailable_values() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let source_snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let profile = source_snapshot.authenticated_profile(190001).unwrap();
     let root =

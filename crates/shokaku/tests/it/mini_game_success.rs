@@ -9,10 +9,7 @@ use shokaku::{
 
 #[test]
 fn mini_game_success_data_is_saved_by_hub() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));
@@ -73,10 +70,7 @@ fn mini_game_success_data_is_saved_by_hub() {
 
 #[test]
 fn mini_game_batch_accepts_success_data_for_other_hubs() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));

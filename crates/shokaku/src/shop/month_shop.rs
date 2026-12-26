@@ -528,10 +528,7 @@ mod tests {
             player::{commander_lookup::AuthenticatedProfile, state::PlayerState},
         };
         use prost::Message;
-        let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-            return;
-        };
-        let snapshot = Snapshot::load(path, Region::Jp, 190001).unwrap();
+        let snapshot = Snapshot::for_tests();
         let player = proto::Sc11003::decode(snapshot.payload(11003).unwrap()).unwrap();
         let resource = 1;
         let root = std::env::temp_dir().join(format!("month-shop-{}", std::process::id()));

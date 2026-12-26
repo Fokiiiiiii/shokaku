@@ -102,7 +102,7 @@ impl Clients {
             writer,
             account_id: AtomicU32::new(0),
         });
-        let mut entries = self.entries.lock().unwrap();
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         entries.retain(|client| client.strong_count() > 0);
         entries.push(Arc::downgrade(&client));
         client
@@ -111,7 +111,7 @@ impl Clients {
     fn active(&self) -> Vec<Arc<Client>> {
         self.entries
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .iter()
             .filter_map(Weak::upgrade)
             .collect()
@@ -323,10 +323,7 @@ impl Api {
         kick: bool,
         apply: impl FnOnce(&shokaku::network::router::Ctx<'_>) -> Result<Reply<Sc11101>, Error>,
     ) -> Result<Value, Error> {
-        let _turn = (!kick)
-            .then(|| self.clients.order.lock())
-            .transpose()
-            .map_err(|_| Error::new(500, "game operations poisoned"))?;
+        let _turn = (!kick).then(|| self.clients.order.lock().unwrap_or_else(|e| e.into_inner()));
         self.handlers.with_context(Some(commander.0), |ctx| {
             self.finish(commander, apply(ctx)?, admin::gm_unavailable(ctx))
         })

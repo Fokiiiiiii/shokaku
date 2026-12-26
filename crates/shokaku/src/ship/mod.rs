@@ -19,6 +19,7 @@ pub mod lock;
 pub mod meta_character;
 pub mod meta_character_unlock;
 pub mod meta_repair;
+pub mod morale;
 pub mod oath;
 pub mod phantom;
 pub mod preference;

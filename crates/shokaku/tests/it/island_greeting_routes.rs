@@ -12,10 +12,7 @@ fn read<T: Message + Default>(stream: &mut std::net::TcpStream) -> T {
 
 #[test]
 fn island_greeting_animation_and_award_persist() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let base = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let id = base.authenticated_profile(190001).unwrap().commander_id;
     let (server, _, _, mut auth) = common::start(&path, &base);

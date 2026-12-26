@@ -3,7 +3,8 @@ param(
     [switch]$NoEmulator,
     [switch]$Offline,
     [switch]$Stop,
-    [switch]$NoUpdate
+    [switch]$NoUpdate,
+    [switch]$FrameLog
 )
 
 $ErrorActionPreference = 'Stop'
@@ -254,7 +255,11 @@ try {
     $env:SHOKAKU_PLAYER_STATE = $config.state
     $env:SHOKAKU_ADVERTISE = $config.advertise
     $env:SHOKAKU_ADMIN_API = "127.0.0.1:$($config.adminPort)"
-    $env:SHOKAKU_FRAME_LOG = Join-Path $work 'frames.log'
+    if ($FrameLog) {
+        $env:SHOKAKU_FRAME_LOG = Join-Path $work 'frames.log'
+    } else {
+        Remove-Item -LiteralPath 'Env:\SHOKAKU_FRAME_LOG' -ErrorAction SilentlyContinue
+    }
     $env:SHOKAKU_PACKET_TRACE = '1'
     $env:PYTHONDONTWRITEBYTECODE = '1'
     if ($Offline) {

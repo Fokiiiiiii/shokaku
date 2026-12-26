@@ -8,6 +8,7 @@ use prost::Message;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+pub mod story;
 mod wire_rows;
 
 const QUICK_TICKET: u32 = 15013;
@@ -628,13 +629,7 @@ fn claim(
         state.set_entry(id, entry);
         claimed.push(id);
         drops.extend(awards(row));
-        let next = row.get("next_task").and_then(Value::as_str).unwrap_or("0");
-        let next: Vec<u32> = if next.starts_with('[') {
-            serde_json::from_str(next).unwrap_or_default()
-        } else {
-            next.parse().ok().into_iter().collect()
-        };
-        for next in next {
+        for next in story::next_ids(row) {
             if next != 0 && rows.contains_key(&next) && state.get(next, base).is_none() {
                 let entry = TaskEntry {
                     progress: 0,
@@ -1639,10 +1634,10 @@ pub fn weekly_reward(
 mod weekly_tests {
     use super::*;
     #[test]
+    #[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
     fn jp_weekly_submissions_and_task_ship_rewards_persist() {
-        let Some(dir) = std::env::var_os("SHOKAKU_TEST_GAMEDATA") else {
-            return;
-        };
+        let dir =
+            std::env::var_os("SHOKAKU_TEST_GAMEDATA").expect("SHOKAKU_TEST_GAMEDATA is not set");
         let data = crate::player::gamedata::GameData::load(dir).unwrap();
         let clock = crate::network::router::FixedClock(1_780_000_000);
         let now = clock.0;

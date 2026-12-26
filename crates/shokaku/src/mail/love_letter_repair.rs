@@ -281,10 +281,10 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
     fn jp_data_distinguishes_fixed_and_grouped_legacy_items() {
-        let Some(path) = std::env::var_os("SHOKAKU_TEST_GAMEDATA") else {
-            return;
-        };
+        let path =
+            std::env::var_os("SHOKAKU_TEST_GAMEDATA").expect("SHOKAKU_TEST_GAMEDATA is not set");
         let data = GameData::load(std::path::PathBuf::from(path)).unwrap();
         assert_eq!(
             variants(&data, 44001, 10103),

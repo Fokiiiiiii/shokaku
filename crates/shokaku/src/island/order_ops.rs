@@ -476,10 +476,10 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
     fn firm_order_sync_starts_active_groups_and_preserves_progress() {
-        let Some(path) = std::env::var_os("SHOKAKU_TEST_GAMEDATA") else {
-            return;
-        };
+        let path =
+            std::env::var_os("SHOKAKU_TEST_GAMEDATA").expect("SHOKAKU_TEST_GAMEDATA is not set");
         let data = crate::player::gamedata::GameData::load(std::path::Path::new(&path)).unwrap();
         let c = &data.island;
         let mut s = super::super::snapshot::initial(1, Some(&data));

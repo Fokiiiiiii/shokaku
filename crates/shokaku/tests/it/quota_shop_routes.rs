@@ -38,11 +38,7 @@ fn purchase(stream: &mut std::net::TcpStream, index: u16, id: u32) -> Sc16202 {
 
 #[test]
 fn quota_shop_counts_existing_equipment_furniture_and_skins_then_rejects_duplicates() {
-    let Some(snapshot_path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let snapshot_path = std::path::PathBuf::from(snapshot_path);
+    let snapshot_path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&snapshot_path, Region::Jp, 190001).unwrap();
     let profile = snapshot.authenticated_profile(190001).unwrap();
     let equipment = Sc14001::decode(snapshot.payload(14001).unwrap()).unwrap();
@@ -162,11 +158,7 @@ fn quota_shop_counts_existing_equipment_furniture_and_skins_then_rejects_duplica
 
 #[test]
 fn activity_ship_goods_10027_and_11006_push_saved_shipinfo() {
-    let Some(snapshot_path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let snapshot_path = std::path::PathBuf::from(snapshot_path);
+    let snapshot_path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&snapshot_path, Region::Jp, 190001).unwrap();
     let profile = snapshot.authenticated_profile(190001).unwrap();
     let data_path = common::gamedata_dir();

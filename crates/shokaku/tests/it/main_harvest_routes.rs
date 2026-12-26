@@ -10,7 +10,7 @@ use std::fs;
 
 #[test]
 fn harvest_resource_uses_saved_guild_technology_capacity() {
-    let Some(snapshot_path) = common::rewrite_fixture_custom(100, 0, false, |player| {
+    let snapshot_path = common::rewrite_fixture_custom(100, 0, false, |player| {
         player.resource_list = vec![
             Resource {
                 r#type: 1,
@@ -26,9 +26,7 @@ fn harvest_resource_uses_saved_guild_technology_capacity() {
                 num: 310,
             },
         ];
-    }) else {
-        return;
-    };
+    });
     let snapshot = Snapshot::load(&snapshot_path, Region::Jp, 190001).unwrap();
     let profile = snapshot.authenticated_profile(190001).unwrap();
     let state_path = crate::support::temp_dir().join("harvest-guild-technology.json");
@@ -105,11 +103,7 @@ fn harvest_resource_uses_saved_guild_technology_capacity() {
 
 #[test]
 fn harvest_resource_transfers_to_level_capacity_and_persists() {
-    let Some(source) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let source = std::path::PathBuf::from(source);
+    let source = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&source, Region::Jp, 190001).unwrap();
     let level = Sc11003::decode(snapshot.frame(11003).unwrap().payload.as_slice())
         .unwrap()

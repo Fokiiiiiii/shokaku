@@ -43,16 +43,12 @@ fn exercise_status(router: &Router, ctx: &Ctx<'_>) -> Sc18002 {
 }
 
 #[test]
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
 fn cooperative_boss_settles_experience_rewards_and_costs_once() {
     use shokaku::inventory::ledger::{Drop, DropKind, Inventory};
 
-    let (Some(snapshot_path), Some(data_path)) = (
-        std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE"),
-        std::env::var_os("SHOKAKU_TEST_GAMEDATA"),
-    ) else {
-        return;
-    };
-    let snapshot_path = std::path::PathBuf::from(snapshot_path);
+    let snapshot_path = crate::support::snapshot_file();
+    let data_path = crate::support::real_gamedata();
     let snapshot = Snapshot::load(&snapshot_path, Region::Jp, 190001).unwrap();
     let profile = snapshot.authenticated_profile(190001).unwrap();
     let (server, path, _, _) = common::start(&snapshot_path, &snapshot);
@@ -201,16 +197,12 @@ fn cooperative_boss_settles_experience_rewards_and_costs_once() {
 }
 
 #[test]
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
 fn cooperative_boss_persists_selected_commander_experience() {
     use shokaku::inventory::ledger::{Drop, DropKind, Inventory};
 
-    let (Some(snapshot_path), Some(data_path)) = (
-        std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE"),
-        std::env::var_os("SHOKAKU_TEST_GAMEDATA"),
-    ) else {
-        return;
-    };
-    let snapshot_path = std::path::PathBuf::from(snapshot_path);
+    let snapshot_path = crate::support::snapshot_file();
+    let data_path = crate::support::real_gamedata();
     let snapshot = Snapshot::load(&snapshot_path, Region::Jp, 190001).unwrap();
     let profile = snapshot.authenticated_profile(190001).unwrap();
     let (server, path, _, _) = common::start(&snapshot_path, &snapshot);
@@ -329,16 +321,13 @@ fn cooperative_boss_persists_selected_commander_experience() {
 }
 
 #[test]
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
 fn cooperative_boss_rejects_snapshot_fleet_after_saved_formation_changes() {
     use shokaku::inventory::ledger::{Drop, DropKind, Inventory};
 
-    let (Some(snapshot_path), Some(data_path)) = (
-        std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE"),
-        std::env::var_os("SHOKAKU_TEST_GAMEDATA"),
-    ) else {
-        return;
-    };
-    let original_path = std::path::PathBuf::from(snapshot_path);
+    let snapshot_path = crate::support::snapshot_file();
+    let data_path = crate::support::real_gamedata();
+    let original_path = snapshot_path;
     let original = Snapshot::load(&original_path, Region::Jp, 190001).unwrap();
     let profile = original.authenticated_profile(190001).unwrap();
     let data = GameData::load(data_path).unwrap();
@@ -472,14 +461,10 @@ fn cooperative_boss_rejects_snapshot_fleet_after_saved_formation_changes() {
 }
 
 #[test]
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
 fn fleet_power_matches_the_player_row_and_self_rank() {
-    let (Some(snapshot_path), Some(data_path)) = (
-        std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE"),
-        std::env::var_os("SHOKAKU_TEST_GAMEDATA"),
-    ) else {
-        return;
-    };
-    let snapshot_path = std::path::PathBuf::from(snapshot_path);
+    let snapshot_path = crate::support::snapshot_file();
+    let data_path = crate::support::real_gamedata();
     let snapshot = Snapshot::load(&snapshot_path, Region::Jp, 190001).unwrap();
     let profile = snapshot.authenticated_profile(190001).unwrap();
     let (server, path, _, _) = common::start(&snapshot_path, &snapshot);
@@ -521,14 +506,10 @@ fn fleet_power_matches_the_player_row_and_self_rank() {
 }
 
 #[test]
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
 fn exercise_npcs_refresh_and_persist_win_loss_score_and_attempts() {
-    let (Some(snapshot_path), Some(data_path)) = (
-        std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE"),
-        std::env::var_os("SHOKAKU_TEST_GAMEDATA"),
-    ) else {
-        return;
-    };
-    let snapshot_path = std::path::PathBuf::from(snapshot_path);
+    let snapshot_path = crate::support::snapshot_file();
+    let data_path = crate::support::real_gamedata();
     let snapshot = Snapshot::load(&snapshot_path, Region::Jp, 190001).unwrap();
     let profile = snapshot.authenticated_profile(190001).unwrap();
     let (server, path, _, _) = common::start(&snapshot_path, &snapshot);
@@ -645,14 +626,10 @@ fn exercise_npcs_refresh_and_persist_win_loss_score_and_attempts() {
 }
 
 #[test]
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
 fn world_intro_retreat_persists_events_and_training_victory_opens_port() {
-    let (Some(snapshot_path), Some(data_path)) = (
-        std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE"),
-        std::env::var_os("SHOKAKU_TEST_GAMEDATA"),
-    ) else {
-        return;
-    };
-    let snapshot_path = std::path::PathBuf::from(snapshot_path);
+    let snapshot_path = crate::support::snapshot_file();
+    let data_path = crate::support::real_gamedata();
     let snapshot = Snapshot::load(&snapshot_path, Region::Jp, 190001).unwrap();
     let profile = snapshot.authenticated_profile(190001).unwrap();
     let (server, path, _, _) = common::start(&snapshot_path, &snapshot);
@@ -831,13 +808,10 @@ fn world_intro_retreat_persists_events_and_training_victory_opens_port() {
 }
 
 #[test]
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
 fn new_server_shop_grants_jp_rewards_and_projects_them_on_relogin() {
-    let (Some(snapshot_path), Some(data_path)) = (
-        std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE"),
-        std::env::var_os("SHOKAKU_TEST_GAMEDATA"),
-    ) else {
-        return;
-    };
+    let snapshot_path = crate::support::snapshot_file();
+    let data_path = crate::support::real_gamedata();
     use serde_json::json;
     use shokaku::protocol::{encode_frame, read_frame};
     let actual = GameData::load(data_path).unwrap();
@@ -1119,9 +1093,7 @@ fn new_server_shop_grants_jp_rewards_and_projects_them_on_relogin() {
 
 #[test]
 fn repair_box_uses_each_ships_durability_and_persists_the_result() {
-    let Some(snapshot_path) = common::rewrite_fixture(100, 0, false) else {
-        return;
-    };
+    let snapshot_path = common::rewrite_fixture(100, 0, false);
     use serde_json::json;
     let dir = common::gamedata_dir();
     for (name, value) in [

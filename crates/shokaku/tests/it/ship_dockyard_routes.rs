@@ -12,11 +12,7 @@ use std::fs;
 
 #[test]
 fn dockyard_upgrade_skin_awaken_and_query_flow() {
-    let Some(snapshot_path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let snapshot_path = std::path::PathBuf::from(snapshot_path);
+    let snapshot_path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&snapshot_path, Region::Jp, 190001).unwrap();
     let (server, state_path, _, _) = common::start(&snapshot_path, &snapshot);
     drop(server);

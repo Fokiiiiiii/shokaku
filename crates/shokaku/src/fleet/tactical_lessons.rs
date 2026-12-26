@@ -854,10 +854,10 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
     fn handbook_projection_counts_finished_tasks_instead_of_using_the_config_pt() {
-        let Some(path) = std::env::var_os("SHOKAKU_TEST_GAMEDATA") else {
-            return;
-        };
+        let path =
+            std::env::var_os("SHOKAKU_TEST_GAMEDATA").expect("SHOKAKU_TEST_GAMEDATA is not set");
         let data = crate::player::gamedata::GameData::load(path).unwrap();
         let base = Sc22300 {
             handbooks: vec![Tuthandbook {

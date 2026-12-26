@@ -76,17 +76,19 @@ fn configured_ship(ctx: &Ctx<'_>, key: &str, commander: u32) -> Option<proto::Sh
     if config.id == 0 || config.level == 0 {
         return None;
     }
+    let mut equip_info_list = config
+        .equipment
+        .into_iter()
+        .map(|id| proto::EquipskinInfo { id, skin_id: 0 })
+        .collect();
+    crate::ship::equipment_build_quick::fill_empty_slots(&mut equip_info_list);
     Some(proto::Shipinfo {
         id: config.id,
         template_id: config.template_id,
         level: config.level,
         max_level: config.level.max(100),
         skin_id: stats.skin_id.unwrap_or(0),
-        equip_info_list: config
-            .equipment
-            .into_iter()
-            .map(|id| proto::EquipskinInfo { id, skin_id: 0 })
-            .collect(),
+        equip_info_list,
         ..Default::default()
     })
 }

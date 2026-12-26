@@ -35,9 +35,7 @@ fn route<R: Message + Default>(auth: &mut std::net::TcpStream, id: u16, body: im
 #[test]
 fn development_and_item_unlock_share_roster_without_blocking_other_development() {
     use shokaku::proto::*;
-    let Some(path) = common::rewrite_fixture(100, 5, false) else {
-        return;
-    };
+    let path = common::rewrite_fixture(100, 5, false);
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));
@@ -206,9 +204,7 @@ fn development_and_item_unlock_share_roster_without_blocking_other_development()
 
 #[test]
 fn completed_research_is_claimed_once_and_saves_reward() {
-    let Some(path) = common::rewrite_fixture(100, 0, false) else {
-        return;
-    };
+    let path = common::rewrite_fixture(100, 0, false);
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let profile = snapshot.authenticated_profile(190001).unwrap();
     let state_path = crate::support::temp_dir().join(format!(
@@ -337,9 +333,7 @@ fn completed_research_is_claimed_once_and_saves_reward() {
 #[test]
 fn focused_research_candidates_and_active_timer_survive_login() {
     use shokaku::proto::{Cs63011, Sc63012};
-    let Some(path) = common::rewrite_fixture(100, 0, false) else {
-        return;
-    };
+    let path = common::rewrite_fixture(100, 0, false);
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));
@@ -458,9 +452,7 @@ fn focused_research_candidates_and_active_timer_survive_login() {
 
 #[test]
 fn research_refresh_focus_start_and_stop_follow_lua_flow() {
-    let Some(path) = common::rewrite_fixture(100, 0, false) else {
-        return;
-    };
+    let path = common::rewrite_fixture(100, 0, false);
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, unauth, mut auth) = common::start(&path, &snapshot);
     drop(unauth);
@@ -543,9 +535,7 @@ fn research_refresh_focus_start_and_stop_follow_lua_flow() {
 
 #[test]
 fn queue_moves_running_research_and_delays_next_project() {
-    let Some(path) = common::rewrite_fixture(100, 0, false) else {
-        return;
-    };
+    let path = common::rewrite_fixture(100, 0, false);
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, unauth, mut auth) = common::start(&path, &snapshot);
     drop(unauth);

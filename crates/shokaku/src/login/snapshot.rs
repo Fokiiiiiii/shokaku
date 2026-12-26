@@ -124,6 +124,22 @@ impl Snapshot {
         Self::from_bytes(&bytes, region, id)
     }
 
+    /// The snapshot in `SHOKAKU_TEST_SNAPSHOT_FILE`, or one of a new account.
+    #[cfg(test)]
+    pub(crate) fn for_tests() -> Self {
+        use super::new_account::{NewAccount, generate_created_without_data, starter_ships};
+        if let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") {
+            return Self::load(path, Region::Jp, 190_001).unwrap();
+        }
+        let account = NewAccount {
+            name: "Tester".into(),
+            ship_id: starter_ships(Region::Jp)[0],
+            account_id: 190_001,
+            now: 1_700_000_000,
+        };
+        generate_created_without_data(account, Region::Jp).unwrap()
+    }
+
     pub(crate) fn from_bytes(bytes: &[u8], region: Region, id: u32) -> io::Result<Self> {
         let expected_monday = u64::from(super::monday_reference(region));
         let mut reader = Cursor::new(bytes);
@@ -234,7 +250,7 @@ impl Snapshot {
     }
 
     pub fn with_commander_level(&self, level: u32) -> Option<Self> {
-        let player = crate::gm::command::project_level(self.payload(11003)?, level)?;
+        let player = crate::gm::command::project_level(self.payload(11003)?, level, 0)?;
         let frames = self
             .frames
             .iter()

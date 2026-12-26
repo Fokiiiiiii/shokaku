@@ -9,11 +9,7 @@ use shokaku::{
 
 #[test]
 fn tcp_switch_world_boss_archives_persists_selection() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (_server, state_path, _unauthenticated, mut authenticated) =
         common::start(&path, &snapshot);

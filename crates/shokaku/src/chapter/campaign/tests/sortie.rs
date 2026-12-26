@@ -20,11 +20,9 @@ use prost::Message;
 use std::collections::BTreeSet;
 
 #[test]
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
 fn created_account_starts_real_first_chapter() {
-    let Ok(path) = std::env::var("SHOKAKU_TEST_GAMEDATA") else {
-        eprintln!("skipped: SHOKAKU_TEST_GAMEDATA is not set");
-        return;
-    };
+    let path = std::env::var_os("SHOKAKU_TEST_GAMEDATA").expect("SHOKAKU_TEST_GAMEDATA is not set");
     let data = crate::player::gamedata::GameData::load(path).unwrap();
     let snapshot = crate::login::new_account::generate_created(
         crate::login::new_account::NewAccount {
@@ -168,11 +166,9 @@ fn created_account_starts_real_first_chapter() {
 }
 
 #[test]
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
 fn created_account_clears_first_chapter_and_unlocks_second() {
-    let Ok(path) = std::env::var("SHOKAKU_TEST_GAMEDATA") else {
-        eprintln!("skipped: SHOKAKU_TEST_GAMEDATA is not set");
-        return;
-    };
+    let path = std::env::var_os("SHOKAKU_TEST_GAMEDATA").expect("SHOKAKU_TEST_GAMEDATA is not set");
     let data = crate::player::gamedata::GameData::load(path).unwrap();
     let snapshot = crate::login::new_account::generate_created(
         crate::login::new_account::NewAccount {

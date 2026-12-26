@@ -106,11 +106,7 @@ pub(super) fn accept(
                 })
             })
             .ok_or(1u32)?;
-        let level = doc
-            .gm
-            .as_ref()
-            .and_then(|gm| gm.commander_level)
-            .unwrap_or(profile.level);
+        let level = doc.commander_level(ctx.gamedata).unwrap_or(profile.level);
         if template["config_id"]
             .as_u64()
             .is_none_or(|min| u64::from(level) < min)

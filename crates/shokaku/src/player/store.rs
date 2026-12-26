@@ -57,10 +57,7 @@ impl<D: Serialize + DeserializeOwned + Clone> Store<D> {
         f: impl FnOnce(&mut D) -> Result<(R, Option<crate::login::snapshot::Snapshot>), E>,
         prepare: impl FnOnce(&mut D) -> io::Result<()>,
     ) -> Result<R, StoreError<E>> {
-        let mut doc = self
-            .document
-            .lock()
-            .map_err(|_| StoreError::Persist(io::Error::other("store lock poisoned")))?;
+        let mut doc = self.document.lock().unwrap_or_else(|e| e.into_inner());
         let mut updated = doc.0.clone();
         let (result, seed) = f(&mut updated).map_err(StoreError::Rejected)?;
         prepare(&mut updated).map_err(StoreError::Persist)?;

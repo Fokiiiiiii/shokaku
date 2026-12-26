@@ -16,6 +16,7 @@ pub(crate) fn register(router: Router) -> Router {
         .authed_with_pushes::<crate::shop::charge::RefundCharge, _>(
             crate::shop::charge::refund_charge,
         )
+        .authed::<crate::shop::charge::ChangeCgPainting, _>(crate::shop::charge::change_cg_painting)
         .authed::<crate::shop::arena::MilitaryShop, _>(crate::shop::arena::route)
         .authed::<crate::shop::medal_catalog::MedalShop, _>(
             crate::shop::protocols::medal_shop_response,

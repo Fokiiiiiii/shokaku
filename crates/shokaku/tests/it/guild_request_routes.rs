@@ -9,10 +9,10 @@ use shokaku::{
     protocol::read_frame,
 };
 
-fn fixture() -> Option<(std::path::PathBuf, Snapshot)> {
-    let path = common::rewrite_fixture(100, 0, false)?;
+fn fixture() -> (std::path::PathBuf, Snapshot) {
+    let path = common::rewrite_fixture(100, 0, false);
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
-    Some((path, snapshot))
+    (path, snapshot)
 }
 
 fn launch_authenticated(
@@ -27,9 +27,7 @@ fn launch_authenticated(
 
 #[test]
 fn inform_and_theme_author_return_client_contract_responses() {
-    let Some((path, snapshot)) = fixture() else {
-        return;
-    };
+    let (path, snapshot) = fixture();
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));
     let mut saved: serde_json::Value =
@@ -81,9 +79,7 @@ fn inform_and_theme_author_return_client_contract_responses() {
 
 #[test]
 fn guild_operation_and_assault_fleet_persist_valid_changes() {
-    let Some((path, snapshot)) = fixture() else {
-        return;
-    };
+    let (path, snapshot) = fixture();
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));
     let mut document: serde_json::Value =
@@ -177,9 +173,7 @@ fn guild_operation_and_assault_fleet_persist_valid_changes() {
 
 #[test]
 fn guild_event_and_assault_fleet_reads_return_client_shapes() {
-    let Some((path, snapshot)) = fixture() else {
-        return;
-    };
+    let (path, snapshot) = fixture();
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));
     let mut document: serde_json::Value =

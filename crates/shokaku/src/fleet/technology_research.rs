@@ -569,10 +569,10 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
     fn projects_grant_configured_rewards_and_cap_catchup_blueprints() {
-        let Ok(path) = std::env::var("SHOKAKU_TEST_GAMEDATA") else {
-            return;
-        };
+        let path =
+            std::env::var_os("SHOKAKU_TEST_GAMEDATA").expect("SHOKAKU_TEST_GAMEDATA is not set");
         let data = crate::player::gamedata::GameData::load(path).unwrap();
         let inventory = Inventory::default();
         let mut ledger = Ledger::default();
@@ -608,10 +608,10 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
     fn event_catchup_caps_rewards_and_projects_saved_progress() {
-        let Ok(path) = std::env::var("SHOKAKU_TEST_GAMEDATA") else {
-            return;
-        };
+        let path =
+            std::env::var_os("SHOKAKU_TEST_GAMEDATA").expect("SHOKAKU_TEST_GAMEDATA is not set");
         let data = crate::player::gamedata::GameData::load(path).unwrap();
         let config = data.activity_template(51688).unwrap();
         let start = crate::activity::permanent::timer_timestamp(&config["time"][1], "JP").unwrap();

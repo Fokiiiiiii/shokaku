@@ -1617,10 +1617,9 @@ pub fn give_up_choice(
 
 #[cfg(test)]
 #[test]
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
 fn jp_map_catalog_resolves_all_displayed_destinations() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_GAMEDATA") else {
-        return;
-    };
+    let path = std::env::var_os("SHOKAKU_TEST_GAMEDATA").expect("SHOKAKU_TEST_GAMEDATA is not set");
     let data = GameData::load(path).unwrap();
     for (character, events, normal_range) in [(1, 248, 1..=6), (2, 295, 7..=12)] {
         let event_ids: Vec<_> = displayed_sites(&data, character, 5).collect();

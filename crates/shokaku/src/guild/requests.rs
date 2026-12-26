@@ -572,7 +572,7 @@ fn player_info(ctx: &Ctx<'_>, commander: Commander, id: u32) -> Option<PlayerInf
                 if let Some(name) = doc.commander.as_ref().and_then(|state| state.name.as_ref()) {
                     info.name.clone_from(name);
                 }
-                if let Some(level) = doc.gm.as_ref().and_then(|state| state.commander_level) {
+                if let Some(level) = doc.commander_level(ctx.gamedata) {
                     info.lv = level;
                 }
                 if let Some(skin) = doc
@@ -999,6 +999,7 @@ fn assault_shipinfo(
         .into_iter()
         .map(|(id, skin_id)| crate::proto::EquipskinInfo { id, skin_id })
         .collect();
+    crate::ship::equipment_build_quick::fill_empty_slots(&mut ship.equip_info_list);
     ship.is_locked = u32::from(view.effective_locked);
     ship.skin_id = view.current_skin_id;
     ship.propose = u32::from(view.proposed);

@@ -1,6 +1,7 @@
 use crate::protocol::{Frame, read_frame};
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex};
@@ -36,10 +37,7 @@ impl GameWriter {
     }
 
     pub fn send(&self, bytes: &[u8]) -> io::Result<()> {
-        let _guard = self
-            .lock
-            .lock()
-            .map_err(|_| io::Error::other("game writer poisoned"))?;
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         if self.kicked.load(Ordering::Relaxed) {
             return Err(ErrorKind::NotConnected.into());
         }
@@ -139,12 +137,17 @@ where
                         let order = order.clone();
                         let handle = Arc::clone(&handle);
                         let worker = thread::Builder::new().spawn(move || {
-                            let _ = receive(
+                            let received = receive(
                                 stream,
                                 &writer,
                                 order.as_deref(),
                                 handle(peer, Arc::clone(&writer)),
                             );
+                            if let Err(error) = received
+                                && error.kind() == ErrorKind::Other
+                            {
+                                eprintln!("connection {peer} closed: {error}");
+                            }
                             let _ = writer.stream.shutdown(Shutdown::Both);
                         })?;
                         connections.push(Connection { socket, worker });
@@ -242,14 +245,16 @@ fn receive(
         let Some(frame) = read_frame(&mut reader)? else {
             break;
         };
-        let _turn = order
-            .map(Mutex::lock)
-            .transpose()
-            .map_err(|_| io::Error::other("game operations poisoned"))?;
+        // A failed handler leaves nothing half done here: the player store
+        // works on a copy and keeps it only once it is saved.
+        let _turn = order.map(|order| order.lock().unwrap_or_else(|e| e.into_inner()));
         if writer.kicked.load(Ordering::Relaxed) {
             break;
         }
-        if let Some(reply) = handle(frame) {
+        let packet_id = frame.packet_id;
+        let reply = catch_unwind(AssertUnwindSafe(|| handle(frame)))
+            .map_err(|_| io::Error::other(format!("handler for packet {packet_id} panicked")))?;
+        if let Some(reply) = reply {
             writer.send(&reply)?;
         }
     }
@@ -313,6 +318,45 @@ mod deadline_tests {
         assert_eq!(read_frame(&mut server2).unwrap().unwrap().packet_id, 10100);
         worker.join().unwrap();
     }
+    #[test]
+    fn a_failed_handler_closes_only_its_own_connection() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (stop_tx, stop_rx) = std::sync::mpsc::channel();
+        let order = Arc::new(Mutex::new(()));
+        let worker = thread::spawn(move || {
+            serve_many_with_pushes(vec![listener], stop_rx, Some(order), |_, _| {
+                |frame: Frame| {
+                    assert_ne!(frame.packet_id, 10101, "a broken handler");
+                    crate::protocol::encode_frame(frame.packet_id, 1, &[])
+                }
+            })
+            .unwrap();
+        });
+        let connect = || {
+            let client = TcpStream::connect(address).unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            client
+        };
+        let send = |mut client: &TcpStream, id| {
+            client
+                .write_all(&crate::protocol::encode_frame(id, 1, &[]).unwrap())
+                .unwrap();
+        };
+        let (mut open, mut broken) = (connect(), connect());
+        send(&broken, 10101);
+        assert_eq!(broken.read(&mut [0]).unwrap(), 0);
+        send(&open, 10100);
+        assert_eq!(read_frame(&mut open).unwrap().unwrap().packet_id, 10100);
+        let mut later = connect();
+        send(&later, 10100);
+        assert_eq!(read_frame(&mut later).unwrap().unwrap().packet_id, 10100);
+        stop_tx.send(()).unwrap();
+        worker.join().unwrap();
+    }
+
     #[test]
     fn connections_over_limit_are_rejected() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

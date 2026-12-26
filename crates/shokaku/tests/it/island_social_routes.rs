@@ -12,10 +12,7 @@ use shokaku::{
 
 #[test]
 fn island_social_routes_save_and_restore() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let id = snapshot.authenticated_profile(190001).unwrap().commander_id;
     let (server, state_path, unauth, mut auth) = common::start(&path, &snapshot);
@@ -123,10 +120,7 @@ fn island_social_routes_save_and_restore() {
 
 #[test]
 fn island_peer_gift_claim_updates_both_states_and_rejects_locked_host() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let login = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let visitor_id = login.authenticated_profile(190001).unwrap().commander_id;
     let (server, visitor_path, unauth, auth) = common::start(&path, &login);
@@ -253,10 +247,7 @@ fn island_peer_gift_claim_updates_both_states_and_rejects_locked_host() {
 
 #[test]
 fn island_agora_upgrade_route_spends_and_persists() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let base = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let id = base.authenticated_profile(190001).unwrap().commander_id;
     let (server, state_path, unauth, mut auth) = common::start(&path, &base);

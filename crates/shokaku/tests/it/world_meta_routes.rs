@@ -9,10 +9,7 @@ use shokaku::{
 
 #[test]
 fn world_meta_routes_respond_and_persist_world_star_claims() {
-    let Some(path) = common::rewrite_fixture(100, 3, false) else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
+    let path = common::rewrite_fixture(100, 3, false);
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, _, _) = common::start(&path, &snapshot);
     drop(server);

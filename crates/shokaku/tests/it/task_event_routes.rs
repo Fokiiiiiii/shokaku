@@ -13,10 +13,7 @@ fn avatar_frame_task_submission_awards_points_only_once() {
         player::{gamedata::GameData, state::PlayerState},
         protocol::encode_frame,
     };
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE").map(std::path::PathBuf::from)
-    else {
-        return;
-    };
+    let path = crate::support::snapshot_file();
     let tables = common::gamedata_dir();
     for (name, value) in [
         (
@@ -123,10 +120,7 @@ fn avatar_frame_task_submission_awards_points_only_once() {
 
 #[test]
 fn tcp_minigame_event_saves_task_progress() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));
@@ -171,10 +165,7 @@ fn tcp_minigame_event_saves_task_progress() {
 
 #[test]
 fn tcp_weekly_submit_batch_and_reward_persist() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));

@@ -9,10 +9,7 @@ use shokaku::{
 
 #[test]
 fn chat_skin_validates_and_survives_restart() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let group = 12001;
     let retrofit_skin = 12204;

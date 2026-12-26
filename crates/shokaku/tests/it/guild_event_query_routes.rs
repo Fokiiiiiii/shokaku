@@ -13,9 +13,7 @@ use shokaku::{
 
 #[test]
 fn guild_event_refresh_animation_boss_and_rank_queries_follow_lua_flow() {
-    let Some(path) = common::rewrite_fixture(100, 0, false) else {
-        return;
-    };
+    let path = common::rewrite_fixture(100, 0, false);
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));
@@ -103,7 +101,7 @@ fn guild_event_refresh_animation_boss_and_rank_queries_follow_lua_flow() {
 
 #[test]
 fn guild_event_join_recommendation_and_report_rank_follow_lua_flow() {
-    let Some(path) = common::rewrite_fixture_custom(100, 0, false, |profile| {
+    let path = common::rewrite_fixture_custom(100, 0, false, |profile| {
         profile
             .resource_list
             .retain(|resource| resource.r#type != 2);
@@ -111,9 +109,7 @@ fn guild_event_join_recommendation_and_report_rank_follow_lua_flow() {
             r#type: 2,
             num: 100,
         });
-    }) else {
-        return;
-    };
+    });
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));
@@ -464,9 +460,7 @@ fn guild_event_join_recommendation_and_report_rank_follow_lua_flow() {
 
 #[test]
 fn guild_boss_ranks_read_the_matching_saved_operation() {
-    let Some(path) = common::rewrite_fixture(100, 0, false) else {
-        return;
-    };
+    let path = common::rewrite_fixture(100, 0, false);
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));

@@ -9,10 +9,7 @@ use shokaku::{
 
 #[test]
 fn island_snapshot_is_initialized_and_restored_after_restart() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let id = snapshot.authenticated_profile(190001).unwrap().commander_id;
     let (server, state_path, mut unauth, mut auth) = common::start(&path, &snapshot);
@@ -43,10 +40,7 @@ fn island_snapshot_is_initialized_and_restored_after_restart() {
 
 #[test]
 fn island_snapshot_loads_saved_peer_and_resets_old_invite_flag() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let id = snapshot.authenticated_profile(190001).unwrap().commander_id;
     let (server, state_path, _, mut auth) = common::start(&path, &snapshot);

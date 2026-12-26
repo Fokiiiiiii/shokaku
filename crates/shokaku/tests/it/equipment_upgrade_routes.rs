@@ -9,9 +9,7 @@ use std::fs;
 
 #[test]
 fn equipment_upgrade_spends_and_persists() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
+    let path = crate::support::snapshot_file();
     let data = fs::read(path).unwrap();
     let mut input = data.as_slice();
     let mut output = Vec::new();

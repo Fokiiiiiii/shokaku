@@ -8,10 +8,7 @@ use shokaku::{
 
 #[test]
 fn island_order_submit_replace_and_urgent_routes_persist() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let base = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let id = base.authenticated_profile(190001).unwrap().commander_id;
     let (server, state_path, _, auth) = common::start(&path, &base);

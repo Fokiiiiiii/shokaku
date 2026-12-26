@@ -19,7 +19,6 @@ use shokaku_core::wire::WireMessage;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) const SYSTEM: u32 = 9;
-const VICTORY_PLAYER_EXP: u32 = 65;
 const VICTORY_GOLD: u32 = 44;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -305,6 +304,7 @@ pub(super) fn begin(ctx: &Ctx<'_>, commander: Commander, request: Cs40001) -> Sc
             {
                 return Ok(battle.key);
             }
+            crate::ship::morale::recover(ctx, doc);
             let roster = Roster::new(snapshot, ctx.grant, doc);
             let mut start_oil = 0;
             let mut end = 0;
@@ -520,7 +520,11 @@ pub(super) fn finish(ctx: &Ctx<'_>, commander: Commander, request: Cs40003) -> S
                 };
                 let state = doc.battle_packets.as_mut().ok_or(())?;
                 state.cooperative_started = None;
-                let player_exp = if won { VICTORY_PLAYER_EXP } else { 0 };
+                let player_exp = if won {
+                    super::battle_packets::COMMANDER_EXP_S
+                } else {
+                    0
+                };
                 let progress = &mut state.cooperative_progress;
                 progress.exp = progress.exp.saturating_add(player_exp);
                 progress.attempts = progress.attempts.saturating_add(1);

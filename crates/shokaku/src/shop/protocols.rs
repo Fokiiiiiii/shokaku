@@ -635,7 +635,7 @@ pub(crate) fn build_ship(
     config.ships.mode = crate::ship::grant::ShipMode::Groups;
     config.ships.groups = vec![template.group_type];
     config.level = crate::ship::grant::Maximum::Value(1);
-    config.intimacy = crate::ship::grant::Maximum::Value(0);
+    config.intimacy = crate::ship::grant::Maximum::Value(crate::ship::grant::NEW_SHIP_INTIMACY);
     config.oath = false;
     config.retrofit = crate::ship::grant::Retrofit::None;
     config.strength = crate::ship::grant::Retrofit::None;
@@ -834,10 +834,10 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
     fn requisition_can_assign_an_instance_id_below_the_ship_group_id() {
-        let Some(path) = std::env::var_os("SHOKAKU_TEST_GAMEDATA") else {
-            return;
-        };
+        let path =
+            std::env::var_os("SHOKAKU_TEST_GAMEDATA").expect("SHOKAKU_TEST_GAMEDATA is not set");
         let data = crate::player::gamedata::GameData::load(std::path::Path::new(&path)).unwrap();
         let id = 3427;
         let template_id = data

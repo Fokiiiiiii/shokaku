@@ -9,9 +9,7 @@ use shokaku::{
 
 #[test]
 fn snapshot_cats_and_boxes_are_shared_by_refresh_and_lock() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
+    let path = crate::support::snapshot_file();
     let bytes = std::fs::read(path).unwrap();
     let mut input = bytes.as_slice();
     let mut output = Vec::new();

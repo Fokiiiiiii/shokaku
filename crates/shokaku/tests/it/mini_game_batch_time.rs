@@ -9,10 +9,7 @@ use shokaku::{
 
 #[test]
 fn mini_game_rank_uses_saved_display_and_score() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));
@@ -42,10 +39,7 @@ fn mini_game_rank_uses_saved_display_and_score() {
 
 #[test]
 fn mini_game_operations_refresh_tickets_without_hub_request() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));
@@ -103,10 +97,7 @@ fn mini_game_operations_refresh_tickets_without_hub_request() {
 
 #[test]
 fn mini_game_large_batch_and_time_persist() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (_server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop(unauth);
@@ -167,10 +158,7 @@ fn mini_game_large_batch_and_time_persist() {
 
 #[test]
 fn mini_game_stage_completion_grants_and_persists() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));
@@ -235,10 +223,7 @@ fn mini_game_stage_completion_grants_and_persists() {
 
 #[test]
 fn mini_game_ultimate_grants_once_and_returns_updated_hub() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));

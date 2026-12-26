@@ -146,9 +146,12 @@ pub fn account(ctx: &Ctx<'_>, commander: Commander) -> Result<Value, Error> {
                 json!({"id": id, "name": name, "count": resource.num})
             })
             .collect();
+        let (level, exp) = doc
+            .commander_progress(ctx.gamedata)
+            .unwrap_or((player.level, player.exp));
         Some(json!({
             "account_id": doc.account_id, "commander_id": player.id,
-            "name": player.name, "level": player.level, "exp": player.exp, "resources": resources
+            "name": player.name, "level": level, "exp": exp, "resources": resources
         }))
     })
 }

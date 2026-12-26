@@ -9,10 +9,7 @@ use shokaku::{
 
 #[test]
 fn island_invitation_tags_and_theme_persist() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let id = snapshot.authenticated_profile(190001).unwrap().commander_id;
     let (server, state_path, unauth, mut auth) = common::start(&path, &snapshot);
@@ -119,10 +116,7 @@ fn island_invitation_tags_and_theme_persist() {
 
 #[test]
 fn island_peer_gift_tags_and_overview_use_configured_state() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop(auth);

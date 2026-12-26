@@ -10,11 +10,7 @@ use shokaku::{
 
 #[test]
 fn tracking_mark_and_attire_routes_work() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (_server, state_path, mut unauth, mut auth) = common::start(&path, &snapshot);
     let tracking = Cs10993 {

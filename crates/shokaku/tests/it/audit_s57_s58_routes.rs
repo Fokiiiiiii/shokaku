@@ -28,9 +28,8 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new() -> Option<Self> {
-        let data =
-            GameData::load(PathBuf::from(std::env::var_os("SHOKAKU_TEST_GAMEDATA")?)).unwrap();
+    fn new() -> Self {
+        let data = GameData::load(crate::support::real_gamedata()).unwrap();
         let snapshot = generate_created(
             NewAccount {
                 name: "Player".into(),
@@ -42,11 +41,11 @@ impl Fixture {
             Region::Jp,
         )
         .unwrap();
-        Some(Self {
+        Self {
             data,
             snapshot,
             path: crate::support::temp_dir().join("s57-s58.json"),
-        })
+        }
     }
 
     fn add_snapshot_activity(&mut self, info: Activityinfo) {
@@ -148,8 +147,9 @@ impl Fixture {
 }
 
 #[test]
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
 fn audit_s57_s58_minigame_awards_and_tracking_survive_reload() {
-    let Some(f) = Fixture::new() else { return };
+    let f = Fixture::new();
     let state = f.init(PlayerDocument {
         mini_games: Some(MiniGameState {
             hubs: [(39, 6), (68, 3)]
@@ -267,8 +267,9 @@ fn audit_s57_s58_minigame_awards_and_tracking_survive_reload() {
 }
 
 #[test]
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
 fn audit_s57_s58_love_letter_activity_follows_jp_schedule() {
-    let Some(f) = Fixture::new() else { return };
+    let f = Fixture::new();
     let state = f.init(PlayerDocument::default());
     for (now, expected) in [
         (FEB_12 - 1, false),
@@ -290,8 +291,9 @@ fn audit_s57_s58_love_letter_activity_follows_jp_schedule() {
 }
 
 #[test]
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
 fn audit_s57_s58_love_letter_mail_claim_persists_group_and_flag() {
-    let Some(mut f) = Fixture::new() else { return };
+    let mut f = Fixture::new();
     f.snapshot = f.snapshot.with_commander_level(15).unwrap();
     f.add_snapshot_activity(Activityinfo {
         id: 6024,
@@ -357,8 +359,9 @@ fn audit_s57_s58_love_letter_mail_claim_persists_group_and_flag() {
 }
 
 #[test]
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
 fn audit_s57_s58_boss_rush_rank_reads_only_the_requested_event() {
-    let Some(f) = Fixture::new() else { return };
+    let f = Fixture::new();
     let mut doc = PlayerDocument::default();
     doc.activity_permanent
         .get_or_insert_with(Default::default)

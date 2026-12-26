@@ -92,6 +92,7 @@ pub fn apply(ctx: &Ctx<'_>, commander: Commander, request: Cs60005) -> Option<Sc
         if now < document.guild_wait_until.unwrap_or_default() {
             return Err(JOIN_COOLDOWN);
         }
+        let level = document.commander_level(ctx.gamedata);
         let actions = document
             .guild_member_actions
             .get_or_insert_with(Default::default);
@@ -114,11 +115,7 @@ pub fn apply(ctx: &Ctx<'_>, commander: Commander, request: Cs60005) -> Option<Sc
                         .as_ref()
                         .and_then(|c| c.name.clone())
                         .unwrap_or(profile.name),
-                    lv: document
-                        .gm
-                        .as_ref()
-                        .and_then(|gm| gm.commander_level)
-                        .unwrap_or(profile.level),
+                    lv: level.unwrap_or(profile.level),
                     display: profile.display,
                 },
                 content: request.content.clone(),

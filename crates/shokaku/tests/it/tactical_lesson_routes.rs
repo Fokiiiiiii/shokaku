@@ -21,10 +21,9 @@ use shokaku::{
 };
 
 #[test]
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
 fn tactical_lesson_acceleration_uses_event_allowance_and_manual_cancel_awards_partial_exp() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_GAMEDATA") else {
-        return;
-    };
+    let path = crate::support::real_gamedata();
     let data = GameData::load(path).unwrap();
     let clock = FixedClock(1_796_000_000);
     let commander = Commander(77);

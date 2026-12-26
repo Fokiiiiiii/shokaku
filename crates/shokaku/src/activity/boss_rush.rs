@@ -365,6 +365,10 @@ pub(crate) fn begin(ctx: &Ctx<'_>, commander: Commander, req: Cs40001) -> Option
         }
         consume(&base, doc, start)?;
         run.key = Some(key);
+        if let Some(data) = ctx.gamedata {
+            let cost = crate::ship::morale::battle_cost(data, req.system);
+            crate::ship::morale::consume(ctx, doc, &req.ship_id_list, cost);
+        }
         doc.activity_permanent.as_mut().ok_or(())?.boss_rush = Some(run);
         Ok(key)
     })?;

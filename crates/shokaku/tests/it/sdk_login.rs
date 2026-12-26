@@ -90,10 +90,7 @@ fn send(stream: &mut TcpStream, id: u16, index: u16, payload: &[u8]) {
 
 #[test]
 fn sdk_login_runs_through_binary_login_and_join() {
-    let Some(snapshot_path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
+    let snapshot_path = crate::support::snapshot_file();
     let mut child = command("127.0.0.1:0");
     child
         .env("SHOKAKU_SDK_ACCOUNT", "yostarjp:36981240015:190001")
@@ -175,10 +172,7 @@ fn sdk_startup_rejects_invalid_configuration_and_snapshot() {
 
 #[test]
 fn sdk_can_listen_on_unspecified_address_with_advertise() {
-    let Some(snapshot_path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
+    let snapshot_path = crate::support::snapshot_file();
     let mut child = command("0.0.0.0:0");
     child
         .env("SHOKAKU_SDK_ACCOUNT", "yostarjp:36981240015:190001")
@@ -208,15 +202,10 @@ fn sdk_can_listen_on_unspecified_address_with_advertise() {
 }
 
 #[test]
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
 fn sdk_real_gamedata_grant_login_sync() {
-    let Some(gamedata) = std::env::var_os("SHOKAKU_TEST_GAMEDATA") else {
-        eprintln!("skipped: SHOKAKU_TEST_GAMEDATA is not set");
-        return;
-    };
-    let Some(snapshot_path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
+    let gamedata = crate::support::real_gamedata();
+    let snapshot_path = crate::support::snapshot_file();
     let snapshot = shokaku::login::snapshot::Snapshot::load(
         &snapshot_path,
         shokaku::login::Region::Jp,
@@ -684,7 +673,7 @@ fn verify_new_sync(stream: &mut TcpStream, locked: u32) {
     }
 }
 
-fn new_account_sync(gamedata: Option<std::ffi::OsString>) {
+fn new_account_sync(gamedata: Option<std::path::PathBuf>) {
     let dir = crate::support::temp_dir().join(format!(
         "shokaku-new-sync-{}-{}",
         std::process::id(),
@@ -779,10 +768,8 @@ fn fresh_test_directory_preserves_existing_state() {
 }
 
 #[test]
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
 fn sdk_new_account_sync_with_real_gamedata() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_GAMEDATA") else {
-        eprintln!("skipped: SHOKAKU_TEST_GAMEDATA is not set");
-        return;
-    };
+    let path = crate::support::real_gamedata();
     new_account_sync(Some(path));
 }

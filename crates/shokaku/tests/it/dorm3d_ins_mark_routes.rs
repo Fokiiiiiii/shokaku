@@ -7,20 +7,15 @@ use shokaku::{
     },
     protocol::read_frame,
 };
-use std::{fs, path::PathBuf};
+use std::fs;
 
 #[test]
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
 fn dorm3d_ins_jp_post_reply_accepts_configured_choice_and_persists() {
-    let (Some(snapshot), Some(data)) = (
-        std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE"),
-        std::env::var_os("SHOKAKU_TEST_GAMEDATA"),
-    ) else {
-        return;
-    };
+    let snapshot = crate::support::snapshot_file();
+    let data = crate::support::real_gamedata();
     const SHIP: u32 = 10517;
     const POST: u32 = 10517201;
-    let snapshot = PathBuf::from(snapshot);
-    let data = PathBuf::from(data);
     let profile = Snapshot::load(&snapshot, Region::Jp, 190001)
         .unwrap()
         .authenticated_profile(190001)
@@ -93,17 +88,12 @@ fn dorm3d_ins_jp_post_reply_accepts_configured_choice_and_persists() {
 }
 
 #[test]
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
 fn dorm3d_ins_jp_chat_reply_accepts_new_jersey_choice_and_persists() {
-    let (Some(snapshot), Some(data)) = (
-        std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE"),
-        std::env::var_os("SHOKAKU_TEST_GAMEDATA"),
-    ) else {
-        return;
-    };
+    let snapshot = crate::support::snapshot_file();
+    let data = crate::support::real_gamedata();
     const SHIP: u32 = 10517;
     const TOPIC: u32 = 10517101;
-    let snapshot = PathBuf::from(snapshot);
-    let data = PathBuf::from(data);
     let profile = Snapshot::load(&snapshot, Region::Jp, 190001)
         .unwrap()
         .authenticated_profile(190001)
@@ -172,10 +162,7 @@ fn dorm3d_ins_jp_chat_reply_accepts_new_jersey_choice_and_persists() {
 
 #[test]
 fn dorm3d_ins_marks_are_atomic_and_persist() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let profile = snapshot.authenticated_profile(190001).unwrap();
     let root = crate::support::temp_dir().join(format!("shokaku-ins-mark-{}", std::process::id()));

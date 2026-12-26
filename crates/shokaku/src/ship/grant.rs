@@ -2,11 +2,16 @@ use crate::player::gamedata::GameData;
 use prost::Message;
 use serde::{Deserialize, Serialize};
 use shokaku_core::proto::{
-    Idtimeinfo, Sc12001, Sc12010, Sc12201, Shipinfo, Shipskill, StrengthInfo, TransformInfo,
+    EquipskinInfo, Idtimeinfo, Sc12001, Sc12010, Sc12201, Shipinfo, Shipskill, StrengthInfo,
+    TransformInfo,
 };
 use std::collections::BTreeSet;
 
 const LIMIT: usize = 65530;
+
+/// Affection of a ship that has just joined.
+pub(crate) const NEW_SHIP_INTIMACY: u32 = 5_000;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct GrantConfig {
@@ -289,101 +294,17 @@ fn build_selected(
             && !data.is_test_ship(template.id)
             && let Some(trans) = data.ship_trans(group)
         {
-            for (_, node_id) in trans.transform_list.iter().flatten() {
-                let node = data.transform_node(*node_id).ok_or_else(|| {
-                    GrantError::Group(group, format!("missing retrofit node {node_id}"))
-                })?;
-                let max = node.max_level.filter(|n| *n > 0).ok_or_else(|| {
-                    GrantError::Group(group, format!("invalid retrofit level {node_id}"))
-                })?;
-                if !node.edit_trans.is_empty() {
-                    excluded.push(Excluded {
-                        kind: "retrofit".into(),
-                        id: *node_id,
-                        reason: "mutually exclusive retrofit choice".into(),
-                    });
-                    continue;
-                }
-                let level = if node.effect.is_empty() {
-                    max
-                } else {
-                    max.min(node.effect.len() as u32)
-                };
-                transforms.push(TransformInfo {
-                    id: *node_id,
-                    level,
-                });
-                if level == max
-                    && let Some(value) = &node.ship_id
-                {
-                    let pairs: Vec<&serde_json::Value> = match value {
-                        serde_json::Value::Object(v) => v.values().collect(),
-                        serde_json::Value::Array(v) => v.iter().collect(),
-                        _ => vec![],
-                    };
-                    for pair in pairs {
-                        let get = |n: usize| -> Option<u32> {
-                            let value = match pair {
-                                serde_json::Value::Object(v) => v.get(&(n + 1).to_string()),
-                                serde_json::Value::Array(v) => v.get(n),
-                                _ => None,
-                            }?;
-                            u32::try_from(value.as_u64()?).ok()
-                        };
-                        if get(0) == Some(template_id) {
-                            let target = get(1).ok_or_else(|| {
-                                GrantError::Group(group, "invalid retrofit target".into())
-                            })?;
-                            if data.ship_template(target).is_none()
-                                || data.ship_statistics(target).is_none()
-                            {
-                                return Err(GrantError::Group(
-                                    group,
-                                    format!("missing retrofit target {target}"),
-                                ));
-                            }
-                            template_id = target;
-                            break;
-                        }
-                    }
-                }
-            }
+            transforms = collect_transforms(
+                data,
+                group,
+                &trans.transform_list,
+                &mut template_id,
+                &mut excluded,
+            )?;
         }
         let mut strengths = Vec::new();
         if matches!(config.strength, Retrofit::Max) && !is_meta {
-            if is_blueprint {
-                let base = data
-                    .blueprint_max_level(template.id)
-                    .ok_or_else(|| GrantError::Group(group, "missing blueprint level".into()))?;
-                let fate = data.blueprint_max_fate_level(template.id).ok_or_else(|| {
-                    GrantError::Group(group, "missing blueprint fate level".into())
-                })?;
-                strengths.push(StrengthInfo {
-                    id: base.checked_add(fate).ok_or_else(|| {
-                        GrantError::Group(group, "blueprint level overflow".into())
-                    })?,
-                    exp: 0,
-                });
-            } else {
-                let cfg = template
-                    .strengthen_id
-                    .and_then(|id| data.strengthen(id))
-                    .ok_or_else(|| GrantError::Group(group, "missing strengthen table".into()))?;
-                if cfg.durability.len() < 5 || cfg.level_exp.len() < 5 {
-                    return Err(GrantError::Group(
-                        group,
-                        "incomplete strengthen table".into(),
-                    ));
-                }
-                for i in 0..5 {
-                    strengths.push(StrengthInfo {
-                        id: i as u32 + 2,
-                        exp: cfg.durability[i]
-                            .checked_mul(cfg.level_exp[i])
-                            .ok_or_else(|| GrantError::Group(group, "strength overflow".into()))?,
-                    });
-                }
-            }
+            strengths = max_strength(data, template, group)?;
         }
         let template = data.ship_template(template_id).unwrap();
         let mut skills = Vec::new();
@@ -406,7 +327,10 @@ fn build_selected(
             template_id,
             level,
             exp: 0,
-            equip_info_list: vec![],
+            equip_info_list: vec![
+                EquipskinInfo::default();
+                super::equipment_build_quick::MAX_SHIP_EQUIP_POSITIONS as usize
+            ],
             energy: template
                 .energy
                 .ok_or_else(|| GrantError::Template(template.id, "energy missing".into()))?,
@@ -592,6 +516,135 @@ impl GrantPlan {
         );
         Ok(GrantFrames { first, rest, skins })
     }
+}
+
+/// Every retrofit node at its top level. Moves `template_id` to the
+/// retrofitted ship.
+/// The retrofit of a ship once every node is done, and its template then.
+/// Nodes that exclude each other are left out.
+pub(crate) fn max_transforms(
+    data: &GameData,
+    group: u32,
+    nodes: &[Vec<(u32, u32)>],
+    mut template_id: u32,
+) -> Option<(Vec<TransformInfo>, u32)> {
+    let transforms =
+        collect_transforms(data, group, nodes, &mut template_id, &mut Vec::new()).ok()?;
+    Some((transforms, template_id))
+}
+
+fn collect_transforms(
+    data: &GameData,
+    group: u32,
+    nodes: &[Vec<(u32, u32)>],
+    template_id: &mut u32,
+    excluded: &mut Vec<Excluded>,
+) -> Result<Vec<TransformInfo>, GrantError> {
+    let mut transforms = Vec::new();
+    for (_, node_id) in nodes.iter().flatten() {
+        let node = data
+            .transform_node(*node_id)
+            .ok_or_else(|| GrantError::Group(group, format!("missing retrofit node {node_id}")))?;
+        let max = node
+            .max_level
+            .filter(|n| *n > 0)
+            .ok_or_else(|| GrantError::Group(group, format!("invalid retrofit level {node_id}")))?;
+        if !node.edit_trans.is_empty() {
+            excluded.push(Excluded {
+                kind: "retrofit".into(),
+                id: *node_id,
+                reason: "mutually exclusive retrofit choice".into(),
+            });
+            continue;
+        }
+        let level = if node.effect.is_empty() {
+            max
+        } else {
+            max.min(node.effect.len() as u32)
+        };
+        transforms.push(TransformInfo {
+            id: *node_id,
+            level,
+        });
+        if level == max
+            && let Some(value) = &node.ship_id
+        {
+            let pairs: Vec<&serde_json::Value> = match value {
+                serde_json::Value::Object(v) => v.values().collect(),
+                serde_json::Value::Array(v) => v.iter().collect(),
+                _ => vec![],
+            };
+            for pair in pairs {
+                let get = |n: usize| -> Option<u32> {
+                    let value = match pair {
+                        serde_json::Value::Object(v) => v.get(&(n + 1).to_string()),
+                        serde_json::Value::Array(v) => v.get(n),
+                        _ => None,
+                    }?;
+                    u32::try_from(value.as_u64()?).ok()
+                };
+                if get(0) == Some(*template_id) {
+                    let target = get(1).ok_or_else(|| {
+                        GrantError::Group(group, "invalid retrofit target".into())
+                    })?;
+                    if data.ship_template(target).is_none()
+                        || data.ship_statistics(target).is_none()
+                    {
+                        return Err(GrantError::Group(
+                            group,
+                            format!("missing retrofit target {target}"),
+                        ));
+                    }
+                    *template_id = target;
+                    break;
+                }
+            }
+        }
+    }
+    Ok(transforms)
+}
+
+/// The strengthening a ship has once nothing more can be fed to it.
+pub(crate) fn max_strength(
+    data: &GameData,
+    template: &crate::player::gamedata::ShipTemplate,
+    group: u32,
+) -> Result<Vec<StrengthInfo>, GrantError> {
+    let mut strengths = Vec::new();
+    if data.is_blueprint(group) {
+        let base = data
+            .blueprint_max_level(template.id)
+            .ok_or_else(|| GrantError::Group(group, "missing blueprint level".into()))?;
+        let fate = data
+            .blueprint_max_fate_level(template.id)
+            .ok_or_else(|| GrantError::Group(group, "missing blueprint fate level".into()))?;
+        strengths.push(StrengthInfo {
+            id: base
+                .checked_add(fate)
+                .ok_or_else(|| GrantError::Group(group, "blueprint level overflow".into()))?,
+            exp: 0,
+        });
+    } else {
+        let cfg = template
+            .strengthen_id
+            .and_then(|id| data.strengthen(id))
+            .ok_or_else(|| GrantError::Group(group, "missing strengthen table".into()))?;
+        if cfg.durability.len() < 5 || cfg.level_exp.len() < 5 {
+            return Err(GrantError::Group(
+                group,
+                "incomplete strengthen table".into(),
+            ));
+        }
+        for i in 0..5 {
+            strengths.push(StrengthInfo {
+                id: i as u32 + 2,
+                exp: cfg.durability[i]
+                    .checked_mul(cfg.level_exp[i])
+                    .ok_or_else(|| GrantError::Group(group, "strength overflow".into()))?,
+            });
+        }
+    }
+    Ok(strengths)
 }
 
 #[cfg(test)]

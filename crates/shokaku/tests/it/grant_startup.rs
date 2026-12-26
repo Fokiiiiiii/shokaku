@@ -70,10 +70,7 @@ fn grant_startup_errors() {
 
 #[test]
 fn grant_login_sync_uses_granted_ships() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let dir = data();
     let config = dir.join("grant.json");

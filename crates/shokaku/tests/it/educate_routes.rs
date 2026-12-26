@@ -17,12 +17,9 @@ use shokaku::{
 };
 
 #[test]
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
 fn educate_actions_progress_and_persist_a_playthrough() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, _, _) = common::start(&path, &snapshot);
     drop(server);
@@ -34,11 +31,7 @@ fn educate_actions_progress_and_persist_a_playthrough() {
     )
     .unwrap();
     let clock = FixedClock(3_000_000);
-    let gamedata = GameData::load(
-        std::env::var_os("SHOKAKU_TEST_GAMEDATA")
-            .expect("SHOKAKU_TEST_GAMEDATA is required for old educate config"),
-    )
-    .unwrap();
+    let gamedata = GameData::load(crate::support::real_gamedata()).unwrap();
     let ctx = Ctx {
         grant: None,
         player_state: Some(&state),
@@ -289,12 +282,9 @@ fn educate_actions_progress_and_persist_a_playthrough() {
 }
 
 #[test]
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
 fn educate_special_and_home_events_follow_reference_state_rules() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, _, _) = common::start(&path, &snapshot);
     drop(server);
@@ -306,11 +296,7 @@ fn educate_special_and_home_events_follow_reference_state_rules() {
     )
     .unwrap();
     let clock = FixedClock(3_000_000);
-    let gamedata = GameData::load(
-        std::env::var_os("SHOKAKU_TEST_GAMEDATA")
-            .expect("SHOKAKU_TEST_GAMEDATA is required for old educate config"),
-    )
-    .unwrap();
+    let gamedata = GameData::load(crate::support::real_gamedata()).unwrap();
     let ctx = Ctx {
         grant: None,
         player_state: Some(&state),
@@ -451,11 +437,7 @@ fn educate_special_and_home_events_follow_reference_state_rules() {
 
 #[test]
 fn educate_queries_save_schedule_and_consume_home_event() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, _, _) = common::start(&path, &snapshot);
     drop(server);

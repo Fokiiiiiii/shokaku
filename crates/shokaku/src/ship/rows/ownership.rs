@@ -1,4 +1,5 @@
 use super::*;
+use prost::Message as _;
 
 impl PlayerDocument {
     pub(crate) fn take_ship_writes(&mut self) -> std::io::Result<()> {
@@ -175,6 +176,86 @@ impl PlayerDocument {
                 .insert(group, bytes);
         }
         Some(())
+    }
+
+    /// Records a research ship that did not come from the shipyard as
+    /// finished there, so that it can be strengthened and not built again.
+    pub(crate) fn link_blueprint(
+        &mut self,
+        data: &crate::player::gamedata::GameData,
+        ship: &crate::proto::Shipinfo,
+    ) {
+        let Some(group) = data
+            .ship_template(ship.template_id)
+            .map(|template| template.group_type)
+            .filter(|group| data.is_blueprint(*group))
+        else {
+            return;
+        };
+        let separate = self.ship_layout.is_some();
+        let research = self
+            .technology_research
+            .get_or_insert_with(Default::default);
+        if research.unlocked(group) {
+            return;
+        }
+        if separate {
+            research.blueprint_ids.insert(group, ship.id);
+        } else {
+            research
+                .unlocked_blueprint_ships
+                .insert(group, ship.encode_to_vec());
+        }
+        research.blueprint_paused.remove(&group);
+        if research.blueprint_id == group && !research.has_active_ship() {
+            research.blueprint_id = 0;
+            research.blueprint_started_at = 0;
+        }
+    }
+
+    /// Links the research ships of older saves. Groups that the login
+    /// snapshot or a research record already covers stay as they are.
+    pub(crate) fn link_owned_blueprints(
+        &mut self,
+        data: &crate::player::gamedata::GameData,
+        snapshot: &crate::login::snapshot::Snapshot,
+    ) {
+        let known: std::collections::BTreeSet<_> = snapshot
+            .payload(63100)
+            .and_then(|payload| crate::proto::Sc63100::decode(payload).ok())
+            .map(|packet| {
+                packet
+                    .blueprint_list
+                    .into_iter()
+                    .filter(|row| row.ship_id != 0)
+                    .map(|row| row.id)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut ships = self
+            .ship_rows
+            .values()
+            .filter_map(|row| crate::proto::Shipinfo::decode(row.body.as_slice()).ok())
+            .filter(|ship| {
+                data.ship_template(ship.template_id)
+                    .is_some_and(|template| {
+                        data.is_blueprint(template.group_type)
+                            && !known.contains(&template.group_type)
+                    })
+            })
+            .collect::<Vec<_>>();
+        ships.sort_by_key(|ship| {
+            let strength = ship.strength_list.first();
+            std::cmp::Reverse((
+                strength.map_or(0, |row| row.id),
+                strength.map_or(0, |row| row.exp),
+                ship.level,
+                std::cmp::Reverse(ship.id),
+            ))
+        });
+        for ship in &ships {
+            self.link_blueprint(data, ship);
+        }
     }
 
     pub(crate) fn built_ships(&self) -> impl Iterator<Item = (&u32, &Vec<u8>)> {

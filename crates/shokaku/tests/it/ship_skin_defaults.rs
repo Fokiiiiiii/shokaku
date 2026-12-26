@@ -11,10 +11,7 @@ use shokaku::{
 
 #[test]
 fn default_and_remodel_skins_follow_ship_progress() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let dir = crate::support::temp_dir().join(format!("skin-defaults-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

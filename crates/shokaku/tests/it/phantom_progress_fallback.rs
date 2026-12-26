@@ -10,10 +10,7 @@ use shokaku::{
 
 #[test]
 fn phantom_progress_without_gamedata_uses_research_records() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let known = shokaku::ship::count::known_research_ships(snapshot.payload(63100), None);
     let id = snapshot

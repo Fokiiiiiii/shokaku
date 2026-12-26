@@ -205,6 +205,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    #[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
     fn jp_shop_exchanges_persist_costs_rewards_and_activity_counters() {
         use crate::{
             inventory::{item_transform_packets::use_item, ledger::Drop},
@@ -216,9 +217,8 @@ mod tests {
             player::state::PlayerState,
             proto::Cs15002,
         };
-        let Some(data_path) = std::env::var_os("SHOKAKU_TEST_GAMEDATA") else {
-            return;
-        };
+        let data_path =
+            std::env::var_os("SHOKAKU_TEST_GAMEDATA").expect("SHOKAKU_TEST_GAMEDATA is not set");
         let data = GameData::load(data_path).unwrap();
         let account_id = 71;
         let now = 1_795_854_300;

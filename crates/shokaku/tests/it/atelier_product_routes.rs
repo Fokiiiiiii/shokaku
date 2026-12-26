@@ -8,10 +8,7 @@ use shokaku::{
 
 #[test]
 fn atelier_product_persists_after_synthesis() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (initial_server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((initial_server, unauth, auth));

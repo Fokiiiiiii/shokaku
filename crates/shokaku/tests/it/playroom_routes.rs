@@ -9,11 +9,7 @@ use shokaku::{
 
 #[test]
 fn playroom_create_list_refresh_switch_and_join() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, _, _) = common::start(&path, &snapshot);
     drop(server);
@@ -85,11 +81,7 @@ fn playroom_create_list_refresh_switch_and_join() {
 
 #[test]
 fn playroom_lifecycle_routes_switch_ready_kick_and_exit() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, _, _) = common::start(&path, &snapshot);
     drop(server);

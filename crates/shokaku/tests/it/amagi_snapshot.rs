@@ -18,11 +18,10 @@ fn send(stream: &mut TcpStream, id: u16, index: u16, payload: &[u8]) {
 }
 
 #[test]
+#[ignore = "needs SHOKAKU_TEST_AMAGI_SNAPSHOT and a recorded session"]
 fn amagi_session_replay() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_AMAGI_SNAPSHOT") else {
-        eprintln!("skipped: SHOKAKU_TEST_AMAGI_SNAPSHOT is not set");
-        return;
-    };
+    let path =
+        std::env::var_os("SHOKAKU_TEST_AMAGI_SNAPSHOT").expect("SHOKAKU_TEST_AMAGI_SNAPSHOT");
     let path = PathBuf::from(path);
     let data = std::env::var_os("SHOKAKU_TEST_AMAGI_GAMEDATA")
         .map(PathBuf::from)

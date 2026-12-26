@@ -123,7 +123,7 @@ impl Projection<'_> {
         if (doc.commander_stats.is_none() || doc.profile_slots.is_none())
             && let Some(level) = doc.gm.as_ref().and_then(|gm| gm.commander_level)
         {
-            payload = crate::gm::command::project_level(&payload, level)?;
+            payload = crate::gm::command::project_level(&payload, level, 0)?;
         }
         if (doc.commander_stats.is_none() || doc.profile_slots.is_none())
             && let Some(progress) = &doc.exercise_npc

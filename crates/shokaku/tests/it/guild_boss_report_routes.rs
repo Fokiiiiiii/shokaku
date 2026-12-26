@@ -12,9 +12,7 @@ use shokaku::{
 
 #[test]
 fn guild_boss_fleets_reports_and_claims_follow_lua_packet_flow() {
-    let Some(path) = common::rewrite_fixture(100, 0, false) else {
-        return;
-    };
+    let path = common::rewrite_fixture(100, 0, false);
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));

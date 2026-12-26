@@ -11,10 +11,7 @@ use shokaku::{
 
 #[test]
 fn backyard_snapshot_queries_return_owned_state() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, unauth, mut auth) = common::start(&path, &snapshot);
     drop(unauth);
@@ -44,10 +41,7 @@ fn backyard_snapshot_queries_return_owned_state() {
 
 #[test]
 fn backyard_layout_save_failure_sends_a_client_notice() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, unauth, mut auth) = common::start(&path, &snapshot);
     drop(unauth);
@@ -84,10 +78,7 @@ fn backyard_layout_save_failure_sends_a_client_notice() {
 
 #[test]
 fn backyard_add_ship_and_rename_update_saved_snapshot() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, unauth, mut auth) = common::start(&path, &snapshot);
     drop(unauth);

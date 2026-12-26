@@ -28,7 +28,7 @@ struct WeeklyTask {
 
 #[test]
 fn guild_weekly_technology_packets_follow_lua_flow() {
-    let Some(path) = common::rewrite_fixture_custom(100, 0, false, |player| {
+    let path = common::rewrite_fixture_custom(100, 0, false, |player| {
         player
             .resource_list
             .retain(|resource| !matches!(resource.r#type, 4 | 8 | 14 | 1));
@@ -46,9 +46,7 @@ fn guild_weekly_technology_packets_follow_lua_flow() {
                 num: 125,
             },
         ]);
-    }) else {
-        return;
-    };
+    });
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));

@@ -9,11 +9,7 @@ use shokaku::{
 
 #[test]
 fn world_boss_followup_routes_cover_hp_check_claim_and_overtime() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, _, _) = common::start(&path, &snapshot);
     drop(server);
@@ -179,9 +175,7 @@ fn world_boss_followup_routes_cover_hp_check_claim_and_overtime() {
 
 #[test]
 fn world_boss_current_template_follows_configured_period() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, _, _) = common::start(std::path::Path::new(&path), &snapshot);
     drop(server);

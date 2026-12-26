@@ -9,10 +9,7 @@ use shokaku::{
 
 #[test]
 fn exercise_season_is_announced_in_login_activities() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let base = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state, _, auth) = common::start(&path, &base);
     drop(auth);
@@ -41,10 +38,7 @@ fn exercise_season_is_announced_in_login_activities() {
 
 #[test]
 fn initial_island_entry_lists_the_commander_as_a_player() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let base = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let profile = Sc11003::decode(base.payload(11003).unwrap()).unwrap();
     let (_server, _, _, mut auth) = common::start(&path, &base);
@@ -72,6 +66,7 @@ fn initial_island_entry_lists_the_commander_as_a_player() {
 }
 
 #[test]
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
 fn daily_s_rank_grants_rewards_records_attempt_and_completes_challenge_task() {
     use shokaku::{
         network::router::{Ctx, FixedClock},
@@ -82,13 +77,8 @@ fn daily_s_rank_grants_rewards_records_attempt_and_completes_challenge_task() {
         proto::{Cs40003, Sc20003, Sc40004},
         protocol::Frame,
     };
-    let (Some(path), Some(data)) = (
-        std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE"),
-        std::env::var_os("SHOKAKU_TEST_GAMEDATA"),
-    ) else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
+    let data = crate::support::real_gamedata();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, path, _, _) = common::start(&path, &snapshot);
     drop(server);

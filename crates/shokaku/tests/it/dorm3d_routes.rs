@@ -8,23 +8,16 @@ use shokaku::{
     },
     protocol::read_frame,
 };
-use std::{fs, path::PathBuf};
+use std::fs;
 
 #[test]
 fn tcp_dorm3d_room_unlock_persists_through_restart_and_login_sync() {
-    let Some(snapshot_path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let snapshot_path = PathBuf::from(snapshot_path);
+    let snapshot_path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&snapshot_path, Region::Jp, 190001).unwrap();
-    let Some(base) = snapshot
+    let base = snapshot
         .frame(28000)
         .and_then(|f| Sc28000::decode(f.payload.as_slice()).ok())
-    else {
-        eprintln!("skipped: Dorm3d snapshot is absent");
-        return;
-    };
+        .unwrap();
     assert!(!base.rooms.iter().any(|room| room.id == 1));
     let temp = crate::support::temp_dir().join(format!("shokaku-dorm3d-{}", std::process::id()));
     let state_path = temp.with_extension("json");
@@ -133,11 +126,7 @@ fn tcp_dorm3d_room_unlock_persists_through_restart_and_login_sync() {
 
 #[test]
 fn tcp_dorm3d_room_unlock_retries_return_the_unlocked_room() {
-    let Some(snapshot_path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let snapshot_path = PathBuf::from(snapshot_path);
+    let snapshot_path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&snapshot_path, Region::Jp, 190001).unwrap();
     let profile = snapshot.authenticated_profile(190001).unwrap();
     let temp =

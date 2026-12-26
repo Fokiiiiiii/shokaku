@@ -115,8 +115,14 @@ impl Handlers {
                 .player_state
                 .as_ref()
                 .as_ref()?
-                .read(authenticated, |doc| doc.gm.as_ref()?.commander_level)??;
-            let mut cached = self.level_snapshot.0.lock().unwrap();
+                .read(authenticated, |doc| {
+                    doc.commander_level(self.gamedata.as_ref().as_ref())
+                })??;
+            let mut cached = self
+                .level_snapshot
+                .0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             if let Some((previous, projected)) = &*cached
                 && *previous == level
             {
@@ -181,7 +187,19 @@ impl Handlers {
     ) -> Option<Vec<u8>> {
         let snapshot = ctx.snapshot;
         if self.router.has_handler(frame.packet_id) {
-            let responses = self.router.dispatch_all(ctx, session, frame)?;
+            let mut responses = self.router.dispatch_all(ctx, session, frame)?;
+            if let Some(id) = session.authenticated
+                && let Some(response) = responses.first()
+                && let Some(push) =
+                    shokaku::activity::tasks::story::after_request(ctx, id, frame, response)
+            {
+                responses.push(Frame {
+                    marker: 0,
+                    packet_id: push.packet_id,
+                    packet_index: 0,
+                    payload: push.payload,
+                });
+            }
             if responses.iter().any(|response| response.packet_id == 10999) {
                 session.authenticated = None;
             }
@@ -281,6 +299,9 @@ impl Handlers {
                 shokaku::shop::charge::deliver_month_rewards(ctx, id);
                 let _ = shokaku::operations::commission_run::refresh_for_login(ctx, id);
                 let _ = shokaku::backyard::pop::seed_for_login(ctx, id);
+                let _ = shokaku::ship::rows::repair_for_login(ctx, id);
+                let _ = shokaku::ship::morale::recover_for_login(ctx, id);
+                let _ = shokaku::activity::tasks::story::refresh_for_login(ctx, id);
                 state
                     .read(Some(id), |doc| {
                         shokaku::login::projection::sync(
@@ -318,7 +339,7 @@ impl Handlers {
                     .authenticated_profile(id)?;
                 if let Some(level) = ctx
                     .player_state
-                    .and_then(|state| state.read(Some(id), |doc| doc.gm.as_ref()?.commander_level))
+                    .and_then(|state| state.read(Some(id), |doc| doc.commander_level(ctx.gamedata)))
                     .flatten()
                 {
                     profile.level = level;

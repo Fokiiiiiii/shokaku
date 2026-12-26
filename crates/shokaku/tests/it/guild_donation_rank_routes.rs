@@ -9,15 +9,13 @@ use shokaku::{
 
 #[test]
 fn donation_rank_survives_relogin() {
-    let Some(path) = common::rewrite_fixture_custom(100, 0, false, |player| {
+    let path = common::rewrite_fixture_custom(100, 0, false, |player| {
         player.resource_list.retain(|r| r.r#type != 1);
         player.resource_list.push(shokaku::proto::Resource {
             r#type: 1,
             num: 100_000,
         });
-    }) else {
-        return;
-    };
+    });
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));

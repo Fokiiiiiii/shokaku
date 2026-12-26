@@ -16,6 +16,7 @@ use crate::{
     protocol::{Frame, encode_frame},
     ship::grant::GrantPlan,
 };
+use prost::Message;
 use ships::DockPackets;
 use shokaku_core::wire::WireMessage;
 
@@ -278,6 +279,15 @@ impl Projection<'_> {
             11200 => self.activities(payload),
             11213 => self.rerun_progress(payload),
             12024 => self.builds(payload),
+            12031 => match self.doc.ship_energy_at {
+                Some(energy_auto_increase_time) => Some(
+                    crate::proto::Sc12031 {
+                        energy_auto_increase_time,
+                    }
+                    .encode_to_vec(),
+                ),
+                None => Some(payload),
+            },
             12101 => self.formation(payload),
             12201 => self.skins(payload, grant_skins),
             13000 => self.chapter_session(payload),

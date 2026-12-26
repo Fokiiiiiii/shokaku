@@ -41,10 +41,12 @@ impl PlayerDocument {
             if !crate::fleet::naval_academy::apply_ship_update(&mut ship, academy) {
                 continue;
             }
-            let energy = WireMessage::parse(&academy.ship_updates[&id])
-                .and_then(|s| s.last_varint(6))
-                .and_then(|e| e.try_into().ok());
-            row.combat_energy = energy.filter(|n| Some(u64::from(*n)) != ship.last_varint(6));
+            let energy =
+                WireMessage::parse(&academy.ship_updates[&id]).and_then(|s| s.last_varint(6));
+            if let Some(energy) = energy {
+                ship.set_varint(6, energy);
+            }
+            row.combat_energy = None;
             row.trained = true;
             row.body = ship.encode();
             academy.ship_updates.remove(&id);

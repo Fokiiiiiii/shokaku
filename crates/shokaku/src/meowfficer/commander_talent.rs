@@ -104,14 +104,14 @@ mod tests {
     };
 
     #[test]
+    #[ignore = "needs SHOKAKU_TEST_SHOP_STATE, SHOKAKU_TEST_SHOP_SNAPSHOT and SHOKAKU_TEST_GAMEDATA"]
     fn talent_offers_and_learning_against_state_copy() {
-        let (Some(state_path), Some(snapshot_path), Some(data_path)) = (
-            std::env::var_os("SHOKAKU_TEST_SHOP_STATE"),
-            std::env::var_os("SHOKAKU_TEST_SHOP_SNAPSHOT"),
-            std::env::var_os("SHOKAKU_TEST_GAMEDATA"),
-        ) else {
-            return;
-        };
+        let state_path = std::env::var_os("SHOKAKU_TEST_SHOP_STATE")
+            .expect("SHOKAKU_TEST_SHOP_STATE is not set");
+        let snapshot_path = std::env::var_os("SHOKAKU_TEST_SHOP_SNAPSHOT")
+            .expect("SHOKAKU_TEST_SHOP_SNAPSHOT is not set");
+        let data_path =
+            std::env::var_os("SHOKAKU_TEST_GAMEDATA").expect("SHOKAKU_TEST_GAMEDATA is not set");
         let raw = std::fs::read(&state_path).unwrap();
         let baseline: PlayerDocument = serde_json::from_slice(&raw).unwrap();
         let snapshot = Snapshot::load(snapshot_path, Region::Jp, baseline.account_id).unwrap();

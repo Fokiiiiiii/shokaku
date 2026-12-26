@@ -10,9 +10,7 @@ use std::{fs, net::TcpStream};
 
 #[test]
 fn limit_challenge_keeps_best_time_and_awards_frame_once() {
-    let Some(path) = common::rewrite_fixture(100, 10, false) else {
-        return;
-    };
+    let path = common::rewrite_fixture(100, 10, false);
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let ship_id = *snapshot.owned_ship_ids().iter().next().unwrap();
     let (server, state_path, _, _) = common::start(&path, &snapshot);
@@ -123,7 +121,7 @@ fn limit_challenge_keeps_best_time_and_awards_frame_once() {
 
 #[test]
 fn fuel_commission_can_be_cancelled_and_stays_cancelled_after_refresh() {
-    let Some(path) = common::rewrite_fixture_custom(100, 10, false, |player| {
+    let path = common::rewrite_fixture_custom(100, 10, false, |player| {
         player
             .resource_list
             .retain(|row| !matches!(row.r#type, 2 | 4));
@@ -131,9 +129,7 @@ fn fuel_commission_can_be_cancelled_and_stays_cancelled_after_refresh() {
             Resource { r#type: 2, num: 50 },
             Resource { r#type: 4, num: 1 },
         ]);
-    }) else {
-        return;
-    };
+    });
     let bytes = fs::read(&path).unwrap();
     let mut input = bytes.as_slice();
     let mut rewritten = Vec::new();
@@ -228,10 +224,7 @@ fn request<T: Message + Default>(client: &mut TcpStream, packet: u16, body: impl
 fn world_port_uses_template_and_refreshes_at_jp_midnight() {
     use shokaku::network::router::{Commander, Ctx, FixedClock};
     use shokaku::player::{gamedata::GameData, state::PlayerState};
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE").map(std::path::PathBuf::from)
-    else {
-        return;
-    };
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, _, _) = common::start(&path, &snapshot);
     drop(server);
@@ -386,9 +379,7 @@ fn map_op(
 
 #[test]
 fn world_sector_and_port_state_survive_relogin() {
-    let Some(path) = common::rewrite_fixture(100, 10, false) else {
-        return;
-    };
+    let path = common::rewrite_fixture(100, 10, false);
     use shokaku_core::wire::{WireField, WireMessage, WireValue};
     let submarine = 2_000_002_u32;
     let source = fs::read(&path).unwrap();
@@ -730,9 +721,7 @@ fn world_sector_and_port_state_survive_relogin() {
 
 #[test]
 fn world_sector_event_and_treasure_survive_relogin() {
-    let Some(path) = common::rewrite_fixture(100, 10, false) else {
-        return;
-    };
+    let path = common::rewrite_fixture(100, 10, false);
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let ship = *snapshot.owned_ship_ids().iter().next().unwrap();
     let (server, state_path, _, _) = common::start(&path, &snapshot);

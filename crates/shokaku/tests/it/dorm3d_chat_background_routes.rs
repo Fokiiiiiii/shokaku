@@ -5,14 +5,11 @@ use shokaku::{
     proto::{ApartmentIns, Cs28030, Sc28000, Sc28031},
     protocol::read_frame,
 };
-use std::{fs, path::PathBuf};
+use std::fs;
 
 #[test]
 fn dorm3d_background_validates_and_survives_restart() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (data, grant) = common::grant_fixture(&[20220]);
     let profile = snapshot.authenticated_profile(190001).unwrap();

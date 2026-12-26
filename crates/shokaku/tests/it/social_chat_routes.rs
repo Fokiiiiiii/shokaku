@@ -9,11 +9,7 @@ use shokaku::{
 
 #[test]
 fn public_chat_pushes_and_social_requests_validate() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (_server, state_path, mut unauth, mut auth) = common::start(&path, &snapshot);
     common::rejection_or_silence(

@@ -22,18 +22,18 @@ fn receive<T: Message + Default>(stream: &mut TcpStream, id: u16, index: u16) ->
     T::decode(frame.payload.as_slice()).unwrap()
 }
 
-fn start() -> Option<(PathBuf, PathBuf, crate::support::Server, TcpStream)> {
-    let path = PathBuf::from(std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE")?);
+fn start() -> (PathBuf, PathBuf, crate::support::Server, TcpStream) {
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state, _, mut auth) = common::start(&path, &snapshot);
     common::login(&mut auth);
-    Some((path, state, server, auth))
+    (path, state, server, auth)
 }
 
 #[test]
 fn boss_rush_trace_checks_fleet_and_starts_configured_stage() {
     use shokaku::inventory::ledger::{DropKind, Inventory, Ledger};
-    let Some(path) = common::rewrite_fixture_custom(30, 0, false, |profile| {
+    let path = common::rewrite_fixture_custom(30, 0, false, |profile| {
         profile
             .resource_list
             .retain(|resource| resource.r#type != 2);
@@ -41,9 +41,7 @@ fn boss_rush_trace_checks_fleet_and_starts_configured_stage() {
             r#type: 2,
             num: 100,
         });
-    }) else {
-        return;
-    };
+    });
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, _, _) = common::start(&path, &snapshot);
     drop(server);
@@ -138,9 +136,7 @@ fn boss_rush_trace_checks_fleet_and_starts_configured_stage() {
 
 #[test]
 fn playroom_pushes_preparing_and_loading_and_restores_play_flag() {
-    let Some(path) = common::rewrite_fixture(30, 0, false) else {
-        return;
-    };
+    let path = common::rewrite_fixture(30, 0, false);
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state, _, mut auth) = common::start(&path, &snapshot);
     common::login(&mut auth);
@@ -198,9 +194,7 @@ fn playroom_pushes_preparing_and_loading_and_restores_play_flag() {
 
 #[test]
 fn solo_tavern_loads_requested_bots_and_player_hand() {
-    let Some((_, state, server, mut auth)) = start() else {
-        return;
-    };
+    let (_, state, server, mut auth) = start();
     send(&mut auth, 23109, Cs23109 { bot_num: 4 });
     assert_ne!(receive::<Sc23110>(&mut auth, 23110, 88).result, 0);
     send(&mut auth, 23109, Cs23109 { bot_num: 2 });
@@ -222,9 +216,7 @@ fn solo_tavern_loads_requested_bots_and_player_hand() {
 
 #[test]
 fn auction_load_starts_rounds_and_final_bid_settles() {
-    let Some((path, state, server, mut auth)) = start() else {
-        return;
-    };
+    let (path, state, server, mut auth) = start();
     send(&mut auth, 23418, Cs23418 { r#type: 105 });
     assert_ne!(receive::<Sc23419>(&mut auth, 23419, 88).result, 0);
     send(&mut auth, 23426, Cs23426 { arg: 1 });
@@ -337,9 +329,7 @@ fn auction_load_starts_rounds_and_final_bid_settles() {
 
 #[test]
 fn ultimate_reward_resolves_pack_and_grants_equipment_once() {
-    let Some((path, state, server, auth)) = start() else {
-        return;
-    };
+    let (path, state, server, auth) = start();
     drop((server, auth));
     let mut doc: serde_json::Value =
         serde_json::from_slice(&crate::support::state::read(&state).unwrap()).unwrap();

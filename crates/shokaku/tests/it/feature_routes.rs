@@ -14,10 +14,7 @@ fn audit_challenge_uses_second_lap_and_monthly_fleet() {
         player::{gamedata::GameData, state::PlayerState},
         wire::{WireField, WireMessage, WireValue},
     };
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, _, _) = common::start(&path, &snapshot);
     drop(server);
@@ -116,14 +113,12 @@ fn audit_challenge_uses_second_lap_and_monthly_fleet() {
 
 #[test]
 fn audit_activity_ranking_supplies_saved_numbers_and_rank_display() {
-    let Some(path) = common::rewrite_fixture_custom(30, 1, false, |profile| {
+    let path = common::rewrite_fixture_custom(30, 1, false, |profile| {
         profile.display = Some(Displayinfo {
             icon: 106011,
             ..Default::default()
         });
-    }) else {
-        return;
-    };
+    });
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, _, _) = common::start(&path, &snapshot);
     drop(server);
@@ -180,11 +175,7 @@ fn audit_activity_ranking_supplies_saved_numbers_and_rank_display() {
 
 #[test]
 fn tcp_feature_routes() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (_server, state_path, mut unauth, mut auth) = common::start(&path, &snapshot);
     let id = *snapshot.owned_ship_ids().iter().next().unwrap();
@@ -300,11 +291,7 @@ fn tcp_feature_routes() {
 
 #[test]
 fn tcp_minigame_shop_flush_and_feast_data_reply() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (_server, state_path, mut unauth, mut auth) = common::start(&path, &snapshot);
     common::rejection_or_silence(&mut unauth, 26154, &Cs26154 { r#type: 0 }.encode_to_vec());
@@ -328,11 +315,7 @@ fn tcp_minigame_shop_flush_and_feast_data_reply() {
 
 #[test]
 fn tcp_minigame_routes_and_batch_responses() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (_server, state_path, mut unauth, mut auth) = common::start(&path, &snapshot);
     common::rejection_or_silence(&mut unauth, 26101, &Cs26101 { r#type: 1 }.encode_to_vec());
@@ -399,11 +382,7 @@ fn tcp_minigame_routes_and_batch_responses() {
 
 #[test]
 fn tcp_auction_status_and_challenge2_routes() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (_server, state_path, _unauth, mut auth) = common::start(&path, &snapshot);
     common::login(&mut auth);
@@ -566,11 +545,7 @@ fn tcp_auction_status_and_challenge2_routes() {
 
 #[test]
 fn tcp_challenge_reset_limit_challenge_and_educate_routes() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (_server, state_path, _, mut auth) = common::start(&path, &snapshot);
     common::login(&mut auth);
@@ -639,11 +614,7 @@ fn tcp_challenge_reset_limit_challenge_and_educate_routes() {
 
 #[test]
 fn tcp_world_boss_read_rank_and_support_routes() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let commander_id = snapshot.authenticated_profile(190001).unwrap().commander_id;
     let (server, state_path, _, _) = common::start(&path, &snapshot);
@@ -744,11 +715,7 @@ fn tcp_world_boss_read_rank_and_support_routes() {
 
 #[test]
 fn tcp_minigame_progress_persists_and_room_push_projects() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let profile = snapshot.authenticated_profile(190001).unwrap();
     let state_path = crate::support::temp_dir().join(format!(
@@ -852,11 +819,7 @@ fn tcp_minigame_progress_persists_and_room_push_projects() {
 
 #[test]
 fn tcp_minigame_friend_rank_is_empty_for_single_player() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (_server, state_path, mut unauth, mut auth) = common::start(&path, &snapshot);
     let request = Cs26111 { gameid: 7 }.encode_to_vec();
@@ -877,11 +840,7 @@ fn tcp_minigame_friend_rank_is_empty_for_single_player() {
 
 #[test]
 fn tcp_minigame_play_tracking_validates_request() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let profile = snapshot.authenticated_profile(190001).unwrap();
     let state_path =
@@ -932,11 +891,7 @@ fn tcp_minigame_play_tracking_validates_request() {
 
 #[test]
 fn tcp_minigame_success_response_and_self_rank() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let profile = snapshot.authenticated_profile(190001).unwrap();
     let state_path = crate::support::temp_dir().join(format!(
@@ -1053,11 +1008,7 @@ fn tcp_minigame_success_response_and_self_rank() {
 
 #[test]
 fn tcp_minigame_shop_refresh_returns_client_next_time() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (_server, state_path, _unauth, mut auth) = common::start(&path, &snapshot);
     common::login(&mut auth);

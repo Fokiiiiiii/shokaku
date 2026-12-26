@@ -8,10 +8,7 @@ use shokaku::{
 
 #[test]
 fn tcp_remaster_daily_claim() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (_server, state_path, _unauth, mut auth) = common::start(&path, &snapshot);
     common::login(&mut auth);
@@ -33,15 +30,10 @@ fn tcp_remaster_daily_claim() {
 }
 
 #[test]
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
 fn tcp_remaster_ship_reward_claims_when_instance_id_is_below_group_id() {
-    let (Some(path), Some(gamedata)) = (
-        std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE"),
-        std::env::var_os("SHOKAKU_TEST_GAMEDATA"),
-    ) else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
-    let gamedata = std::path::PathBuf::from(gamedata);
+    let path = crate::support::snapshot_file();
+    let gamedata = crate::support::real_gamedata();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let id = snapshot.owned_ship_ids().iter().copied().max().unwrap() + 1;
     assert!(id < 30706);

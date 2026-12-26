@@ -9,9 +9,7 @@ use shokaku::{
 
 #[test]
 fn supply_claim_time_is_restored_in_user_info_after_relogin() {
-    let Some(path) = common::rewrite_fixture_custom(100, 0, false, |_| {}) else {
-        return;
-    };
+    let path = common::rewrite_fixture_custom(100, 0, false, |_| {});
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));

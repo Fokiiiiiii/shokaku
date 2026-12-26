@@ -677,7 +677,7 @@ pub(crate) fn grant_ships(
         } else {
             GrantConfig {
                 level: Maximum::Value(1),
-                intimacy: Maximum::Value(5000),
+                intimacy: Maximum::Value(crate::ship::grant::NEW_SHIP_INTIMACY),
                 oath: false,
                 retrofit: Retrofit::None,
                 strength: Retrofit::None,
@@ -706,6 +706,7 @@ pub(crate) fn grant_ships(
             }
         }
         doc.insert_gm_ship(ship.id, ship.encode_to_vec());
+        doc.link_blueprint(data, ship);
     }
     let label = if let [ship] = ships.as_slice() {
         let stats = data
@@ -804,9 +805,7 @@ fn set_level(
         .and_then(|payload| crate::operations::commission_run::projected_events(payload, doc))
         .and_then(|bytes| crate::proto::Sc13002::decode(bytes.as_slice()).ok())
         .map(|state| state.max_team);
-    doc.gm
-        .get_or_insert_with(GmProgress::default)
-        .commander_level = Some(level);
+    doc.set_commander_level(level);
     let now = ctx.clock.unix_seconds();
     let commission_update = crate::operations::commission_run::refresh(snapshot, data, doc, now)
         .filter(|state| Some(state.max_team) != old_slots);
@@ -864,10 +863,10 @@ fn with_payload(mut reply: Reply<Sc11101>, packet_id: u16, payload: Vec<u8>) -> 
     reply
 }
 
-pub(crate) fn project_level(payload: &[u8], level: u32) -> Option<Vec<u8>> {
+pub(crate) fn project_level(payload: &[u8], level: u32, exp: u32) -> Option<Vec<u8>> {
     let mut message = WireMessage::parse(payload)?;
     message.set_varint(3, u64::from(level));
-    message.set_varint(4, 0);
+    message.set_varint(4, u64::from(exp));
     Some(message.encode())
 }
 
@@ -944,6 +943,70 @@ mod tests {
         assert_eq!(counts[&1], 3005);
         assert_eq!(counts[&2], 500);
         assert_eq!(counts[&8], 4000);
+    }
+
+    #[test]
+    fn gm_ship_is_sent_and_stored_with_five_empty_equipment_slots() {
+        let now = 1_700_000_000;
+        let snapshot = new_account::generate_created_without_data(
+            new_account::NewAccount {
+                account_id: 1,
+                name: "Commander".into(),
+                ship_id: 301051,
+                now,
+            },
+            Region::Jp,
+        )
+        .unwrap();
+        let dir = std::env::temp_dir().join(format!("gm-ship-slots-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, value) in [
+            ("gameset", "{}"),
+            ("item_data_statistics", "{}"),
+            ("skill_data_template", "{}"),
+            ("ship_skin_template", "{}"),
+            (
+                "ship_data_statistics",
+                r#"{"805041":{"name":"Normandie","nationality":8}}"#,
+            ),
+            (
+                "ship_data_template",
+                r#"{"805041":{"group_type":80504,"star":1,"energy":150,"strengthen_id":1}}"#,
+            ),
+            ("ship_data_group", r#"{"80504":{"group_type":80504}}"#),
+            (
+                "ship_data_strengthen",
+                r#"{"1":{"durability":[0,0,0,0,0],"level_exp":[0,0,0,0,0]}}"#,
+            ),
+            ("ship_level", r#"{"125":{"level":125}}"#),
+            ("intimacy_template", r#"{"7":{"upper_bound":20000}}"#),
+        ] {
+            std::fs::write(dir.join(format!("{name}.json")), value).unwrap();
+        }
+        let data = GameData::load(&dir).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        let ctx = Ctx {
+            snapshot: Some(&snapshot),
+            player_state: None,
+            grant: None,
+            gamedata: Some(&data),
+            clock: &FixedClock(now),
+        };
+        let empty = vec![crate::proto::EquipskinInfo { id: 0, skin_id: 0 }; 5];
+        for perfect in [false, true] {
+            let mut doc = PlayerDocument::default();
+            let reply = grant_ships(&ctx, &mut doc, Some(805041), perfect).unwrap();
+            assert_eq!(reply.pushes[0].packet_id, 12042);
+            let sent = Sc12042::decode(reply.pushes[0].payload.as_slice())
+                .unwrap()
+                .ship_list;
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0].template_id, 805041);
+            assert_eq!(sent[0].equip_info_list, empty);
+            let (_, bytes) = doc.gm_ships().next().unwrap();
+            let stored = Shipinfo::decode(bytes.as_slice()).unwrap();
+            assert_eq!(stored.equip_info_list, empty);
+        }
     }
 
     #[test]

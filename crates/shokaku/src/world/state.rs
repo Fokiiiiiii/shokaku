@@ -814,11 +814,7 @@ pub fn route(
                 }
             }
             Ok::<_, ()>((
-                document
-                    .gm
-                    .as_ref()
-                    .and_then(|gm| gm.commander_level)
-                    .unwrap_or(base_level),
+                document.commander_level(ctx.gamedata).unwrap_or(base_level),
                 document.world.clone(),
                 document
                     .chapter_auto_ops
@@ -854,11 +850,7 @@ pub fn activate(
     let snapshot = ctx.snapshot?;
     let base_level = snapshot.authenticated_profile(commander.0)?.level;
     let count = ctx.player_state?.write(Some(commander.0), |document| {
-        let level = document
-            .gm
-            .as_ref()
-            .and_then(|gm| gm.commander_level)
-            .unwrap_or(base_level);
+        let level = document.commander_level(ctx.gamedata).unwrap_or(base_level);
         let roster = crate::login::roster::Roster::new(snapshot, ctx.grant, document);
         let ship_ids = request
             .elite_fleet_list

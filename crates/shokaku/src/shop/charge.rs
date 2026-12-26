@@ -506,11 +506,7 @@ fn free_charge(
         let resources = snapshot.payload(11003).ok_or(PAYMENT_DISABLED)?;
         let items = snapshot.payload(15001).ok_or(PAYMENT_DISABLED)?;
         let profile = Sc11003::decode(resources).map_err(|_| PAYMENT_DISABLED)?;
-        let level = doc
-            .gm
-            .as_ref()
-            .and_then(|gm| gm.commander_level)
-            .unwrap_or(profile.level);
+        let level = doc.commander_level(ctx.gamedata).unwrap_or(profile.level);
         if !in_time(row, &doc.region, now)
             || row["limit_args"]
                 .as_array()
@@ -777,9 +773,9 @@ fn free_charge(
         if styles_changed || month {
             let mut payload = crate::inventory::ledger::project_resources(resources, &effective)
                 .ok_or(PAYMENT_DISABLED)?;
-            if let Some(level) = doc.gm.as_ref().and_then(|gm| gm.commander_level) {
-                payload =
-                    crate::gm::command::project_level(&payload, level).ok_or(PAYMENT_DISABLED)?;
+            if let Some((level, exp)) = doc.commander_progress(ctx.gamedata) {
+                payload = crate::gm::command::project_level(&payload, level, exp)
+                    .ok_or(PAYMENT_DISABLED)?;
             }
             if let Some(attire) = &doc.attire {
                 payload = crate::player::attire_packets::project(&payload, attire)
@@ -941,17 +937,6 @@ pub fn refund_charge(ctx: &Ctx<'_>, commander: Commander, req: Cs11513) -> Optio
     })
 }
 
-pub fn router(router: crate::network::router::Router) -> crate::network::router::Router {
-    router
-        .authed_with_pushes::<Charge, _>(charge)
-        .authed::<Confirm, _>(confirm)
-        .authed::<ClickMingShi, _>(click_ming_shi)
-        .authed_with_pushes::<ExchangeCode, _>(exchange_code)
-        .authed_silent::<ChargeFailed, _>(charge_failed)
-        .authed_with_pushes::<RefundCharge, _>(refund_charge)
-        .authed::<ChangeCgPainting, _>(change_cg_painting)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1057,15 +1042,11 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
     fn charge_replay_grants_first_double_and_never_starts_payment() {
-        let (Some(snapshot), Some(data)) = (
-            std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE"),
-            std::env::var_os("SHOKAKU_TEST_GAMEDATA"),
-        ) else {
-            return;
-        };
-        let snapshot =
-            crate::login::snapshot::Snapshot::load(snapshot, Region::Jp, 190001).unwrap();
+        let data =
+            std::env::var_os("SHOKAKU_TEST_GAMEDATA").expect("SHOKAKU_TEST_GAMEDATA is not set");
+        let snapshot = crate::login::snapshot::Snapshot::for_tests();
         let data = crate::player::gamedata::GameData::load(data).unwrap();
         let (_temp, player) = player();
         let ctx = Ctx {

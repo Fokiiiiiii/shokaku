@@ -158,15 +158,10 @@ fn finish_nodes(
 }
 
 #[test]
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
 fn jp_new_educate_playthroughs_persist_through_endings() {
-    let (Some(path), Some(root)) = (
-        std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE"),
-        std::env::var_os("SHOKAKU_TEST_GAMEDATA"),
-    ) else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
-    let root = std::path::PathBuf::from(root);
+    let path = crate::support::snapshot_file();
+    let root = crate::support::real_gamedata();
     let data = GameData::load(&root).unwrap();
     let rounds = table(&root, "round");
     let targets = table(&root, "target");

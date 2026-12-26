@@ -13,10 +13,7 @@ use shokaku::{
 
 #[test]
 fn chapter_auto_time_rejects_empty_selection_and_missing_fields() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (_server, state_path, mut unauth, mut auth) = common::start(&path, &snapshot);
     let request = Cs13016 {
@@ -38,15 +35,10 @@ fn chapter_auto_time_rejects_empty_selection_and_missing_fields() {
 }
 
 #[test]
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
 fn world_chapter_auto_spends_reserve_first_and_caps_refunded_normal_power() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let data = GameData::load(std::path::PathBuf::from(
-        std::env::var_os("SHOKAKU_TEST_GAMEDATA").unwrap(),
-    ))
-    .unwrap();
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
+    let data = GameData::load(crate::support::real_gamedata()).unwrap();
     let commander = Commander(190001);
     let snapshot = Snapshot::load(&path, Region::Jp, commander.0).unwrap();
     let (server, state_path, _, _) = common::start(&path, &snapshot);

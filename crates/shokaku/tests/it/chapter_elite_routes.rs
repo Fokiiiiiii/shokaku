@@ -8,10 +8,7 @@ use shokaku::{
 
 #[test]
 fn tcp_elite_removal_returns_and_persists_fleets() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (_server, state_path, mut unauth, mut auth) = common::start(&path, &snapshot);
     let id = *snapshot.owned_ship_ids().iter().next().unwrap();

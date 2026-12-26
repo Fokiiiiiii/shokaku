@@ -43,3 +43,38 @@ pub fn router_with_gm(gm_enabled: bool) -> Router {
     let router = crate::educate::routes::register(router);
     crate::world::routes::register(router, gm_enabled)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    fn request_ids(dir: &Path, ids: &mut Vec<u16>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                request_ids(&path, ids);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                let source = std::fs::read_to_string(&path).unwrap();
+                let source = source.split("#[cfg(test)]").next().unwrap();
+                ids.extend(
+                    source
+                        .split("const REQUEST: u16 = ")
+                        .skip(1)
+                        .filter_map(|rest| {
+                            rest.split(';').next()?.replace('_', "").parse::<u16>().ok()
+                        }),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_declared_request_is_registered() {
+        let router = crate::operations::exercise_npc::router(super::router());
+        let mut ids = Vec::new();
+        request_ids(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut ids);
+        assert!(ids.len() > 300, "found only {} requests", ids.len());
+        ids.retain(|id| !router.has_handler(*id));
+        assert!(ids.is_empty(), "requests without a handler: {ids:?}");
+    }
+}

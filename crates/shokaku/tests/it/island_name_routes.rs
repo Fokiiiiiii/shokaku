@@ -9,10 +9,7 @@ use shokaku::{
 
 #[test]
 fn island_name_persists_and_rejects_invalid_requests() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let base = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let id = base.authenticated_profile(190001).unwrap().commander_id;
     let (server, state_path, _, mut auth) = common::start(&path, &base);

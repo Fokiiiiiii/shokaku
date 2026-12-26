@@ -9,12 +9,11 @@ use shokaku::{
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[test]
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
 fn public_shop_ship_purchase_is_pushed_and_persisted_for_nonmembers() {
     use shokaku::proto::{Cs60033, Cs60035, GuildShopInfo, Resource, Sc12042, Sc60034, Sc60036};
-    let Some(data) = std::env::var_os("SHOKAKU_TEST_GAMEDATA").map(std::path::PathBuf::from) else {
-        return;
-    };
-    let Some(path) = common::rewrite_fixture_custom(100, 0, false, |profile| {
+    let data = crate::support::real_gamedata();
+    let path = common::rewrite_fixture_custom(100, 0, false, |profile| {
         profile
             .resource_list
             .retain(|resource| resource.r#type != 8);
@@ -22,9 +21,7 @@ fn public_shop_ship_purchase_is_pushed_and_persisted_for_nonmembers() {
             r#type: 8,
             num: 400,
         });
-    }) else {
-        return;
-    };
+    });
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));
@@ -71,10 +68,7 @@ fn public_shop_ship_purchase_is_pushed_and_persisted_for_nonmembers() {
 
 #[test]
 fn guild_user_info_returns_persisted_daily_donations() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let profile = snapshot.authenticated_profile(190001).unwrap();
     let state_path =

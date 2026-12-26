@@ -216,7 +216,7 @@ impl PlayerState {
         if commander_id != self.account_id || commander_id == peer_id {
             return Some(Err(()));
         }
-        let _operations = self.operations.lock().ok()?;
+        let _operations = self.operations.lock().unwrap_or_else(|e| e.into_inner());
         Some((|| {
             let path = self.peer_state_path(peer_id).ok_or(())?;
             let _peer_lock = load::lock_state(path).map_err(|_| ())?;
@@ -266,7 +266,7 @@ impl PlayerState {
         if authenticated != Some(self.account_id) {
             return None;
         }
-        let _guard = self.operations.lock().ok()?;
+        let _guard = self.operations.lock().unwrap_or_else(|e| e.into_inner());
         Some(self.store.apply_with_login(
             |doc| {
                 let before = doc.counters();
@@ -294,7 +294,7 @@ impl PlayerState {
         if commander != self.account_id {
             return None;
         }
-        let _guard = self.operations.lock().ok()?;
+        let _guard = self.operations.lock().unwrap_or_else(|e| e.into_inner());
         Some(self.store.write_with_login(|doc| {
             let snapshot = f(doc)?;
             crate::login::tables::seed_document(doc, &snapshot);
@@ -310,7 +310,10 @@ impl PlayerState {
         timestamp: Option<u32>,
         update: impl FnOnce(&mut PlayerDocument) -> Result<R, E>,
     ) -> Option<Result<R, StoreError<E>>> {
-        let mut heartbeat = self.island_heartbeat.lock().ok()?;
+        let mut heartbeat = self
+            .island_heartbeat
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let result = self.write(Some(commander), update)?;
         if result.is_ok() {
             *heartbeat = timestamp;
@@ -331,14 +334,17 @@ impl PlayerState {
         if commander != self.account_id {
             return None;
         }
-        *self.island_heartbeat.lock().ok()?
+        *self
+            .island_heartbeat
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn replace_rivals(&self, frame: &Frame, authenticated: Option<u32>) -> Option<Vec<Frame>> {
         if authenticated != Some(self.account_id) {
             return None;
         }
-        let _guard = self.operations.lock().ok()?;
+        let _guard = self.operations.lock().unwrap_or_else(|e| e.into_inner());
         let progress = self.store.read(Clone::clone);
         let candidates = progress.exercise_rivals.as_deref().unwrap_or_default();
         exercise::replace_rivals(frame, &progress.exercise, candidates, |selected| {
@@ -375,7 +381,7 @@ impl PlayerState {
         if authenticated != Some(self.account_id) {
             return None;
         }
-        let _guard = self.operations.lock().ok()?;
+        let _guard = self.operations.lock().unwrap_or_else(|e| e.into_inner());
         match frame.packet_id {
             18001 | 18_104 => {
                 let progress = self.store.read(Clone::clone);
@@ -498,7 +504,7 @@ impl PlayerState {
         if authenticated != Some(self.account_id) {
             return None;
         }
-        let _guard = self.operations.lock().ok()?;
+        let _guard = self.operations.lock().unwrap_or_else(|e| e.into_inner());
         let (groups, owned) = self.store.read(|p| {
             let groups = p
                 .fleet_groups

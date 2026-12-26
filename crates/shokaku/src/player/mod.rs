@@ -20,6 +20,8 @@ pub mod harvest;
 pub mod power_rank;
 pub mod profile;
 pub mod profile_routes;
+#[cfg(test)]
+mod progress_tests;
 pub mod rename;
 pub mod routes;
 pub mod tutorial;

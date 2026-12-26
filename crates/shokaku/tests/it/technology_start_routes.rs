@@ -9,9 +9,7 @@ use shokaku::{
 
 #[test]
 fn research_start_returns_and_persists_completion_time() {
-    let Some(path) = common::rewrite_fixture(100, 0, false) else {
-        return;
-    };
+    let path = common::rewrite_fixture(100, 0, false);
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, unauth, mut auth) = common::start(&path, &snapshot);
     drop(unauth);
@@ -44,9 +42,7 @@ fn research_start_returns_and_persists_completion_time() {
 
 #[test]
 fn research_start_charges_configured_cost_and_uses_configured_time() {
-    let Some(path) = common::rewrite_fixture(100, 1, false) else {
-        return;
-    };
+    let path = common::rewrite_fixture(100, 1, false);
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));

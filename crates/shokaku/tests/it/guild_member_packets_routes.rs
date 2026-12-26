@@ -82,11 +82,7 @@ fn member(id: u32, duty: u32, online: u32, pre_online_time: u32) -> MemberInfo {
 
 #[test]
 fn guild_application_saves_message_and_replies_successfully() {
-    let Some(snapshot_path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let snapshot_path = std::path::PathBuf::from(snapshot_path);
+    let snapshot_path = crate::support::snapshot_file();
     Snapshot::load(&snapshot_path, Region::Jp, 190001).unwrap();
     let path = state_path("apply", None);
     let (_server, unauth, mut auth) = common::launch(&snapshot_path, &path, None);
@@ -121,11 +117,7 @@ fn guild_application_saves_message_and_replies_successfully() {
 
 #[test]
 fn guild_member_duty_and_fire_update_persisted_members() {
-    let Some(snapshot_path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let snapshot_path = std::path::PathBuf::from(snapshot_path);
+    let snapshot_path = crate::support::snapshot_file();
     Snapshot::load(&snapshot_path, Region::Jp, 190001).unwrap();
     let path = state_path(
         "members",
@@ -187,11 +179,7 @@ fn guild_member_duty_and_fire_update_persisted_members() {
 
 #[test]
 fn guild_impeachment_starts_one_day_window_for_long_offline_commander() {
-    let Some(snapshot_path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let snapshot_path = std::path::PathBuf::from(snapshot_path);
+    let snapshot_path = crate::support::snapshot_file();
     Snapshot::load(&snapshot_path, Region::Jp, 190001).unwrap();
     let path = state_path(
         "impeach",

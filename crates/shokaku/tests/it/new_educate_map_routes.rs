@@ -98,15 +98,14 @@ fn reward_test_resource(tb: &proto::Tbinfo, id: u32) -> u32 {
 }
 
 #[test]
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
 fn plan_skip_and_favor_rewards_respect_jp_resource_limit() {
     use shokaku::{
         educate::{new_flow, new_lifecycle},
         player::gamedata::GameData,
     };
 
-    let Some(data_path) = std::env::var_os("SHOKAKU_TEST_GAMEDATA") else {
-        return;
-    };
+    let data_path = crate::support::real_gamedata();
     let data = GameData::load(data_path).unwrap();
     let temp = TempDir::new();
     let path = reward_test_save(&temp);
@@ -182,14 +181,13 @@ fn plan_skip_and_favor_rewards_respect_jp_resource_limit() {
 }
 
 #[test]
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
 fn new_educate_audit_plan_upgrade_excludes_personality() {
     use shokaku::{
         educate::{new_flow, new_lifecycle},
         player::gamedata::GameData,
     };
-    let Some(data_path) = std::env::var_os("SHOKAKU_TEST_GAMEDATA") else {
-        return;
-    };
+    let data_path = crate::support::real_gamedata();
     let data = GameData::load(data_path).unwrap();
     let temp = TempDir::new();
     let path = reward_test_save(&temp);
@@ -239,14 +237,13 @@ fn new_educate_audit_plan_upgrade_excludes_personality() {
 }
 
 #[test]
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
 fn new_educate_audit_benefits_are_applied_and_archived() {
     use shokaku::{
         educate::{new_choices, new_final, new_flow, new_lifecycle},
         player::gamedata::GameData,
     };
-    let Some(data_path) = std::env::var_os("SHOKAKU_TEST_GAMEDATA") else {
-        return;
-    };
+    let data_path = crate::support::real_gamedata();
     let data = GameData::load(data_path).unwrap();
     let temp = TempDir::new();
     let path = reward_test_save(&temp);
@@ -416,14 +413,13 @@ fn new_educate_audit_benefits_are_applied_and_archived() {
 }
 
 #[test]
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
 fn new_educate_audit_shop_choices_and_exhaustion_persist() {
     use shokaku::{
         educate::{new_choices, new_lifecycle, new_map_and_interactions},
         player::gamedata::GameData,
     };
-    let Some(data_path) = std::env::var_os("SHOKAKU_TEST_GAMEDATA") else {
-        return;
-    };
+    let data_path = crate::support::real_gamedata();
     let data = GameData::load(data_path).unwrap();
     let temp = TempDir::new();
     let path = reward_test_save(&temp);
@@ -547,15 +543,14 @@ fn new_educate_audit_shop_choices_and_exhaustion_persist() {
 }
 
 #[test]
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
 fn lucky_coupon_grants_and_persists_the_rolled_shop_reward() {
     use shokaku::{
         educate::{new_lifecycle, new_map_and_interactions},
         player::gamedata::GameData,
     };
 
-    let Some(data_path) = std::env::var_os("SHOKAKU_TEST_GAMEDATA") else {
-        return;
-    };
+    let data_path = crate::support::real_gamedata();
     let data = GameData::load(data_path).unwrap();
     let temp = TempDir::new();
     let path = reward_test_save(&temp);
@@ -914,15 +909,14 @@ fn finished_map_nodes_allow_another_visit_and_relogin_repairs_old_saves() {
 }
 
 #[test]
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
 fn configured_map_rewards_and_shop_counters_survive_reopening_the_save() {
     use shokaku::{
         educate::{new_flow, new_lifecycle, new_map_and_interactions},
         player::gamedata::GameData,
     };
 
-    let Some(data_path) = std::env::var_os("SHOKAKU_TEST_GAMEDATA") else {
-        return;
-    };
+    let data_path = crate::support::real_gamedata();
     let data = GameData::load(data_path).unwrap();
     let temp = TempDir::new();
     let path = temp.0.join("state.json");
@@ -1171,14 +1165,11 @@ fn cached_map_accepts_normal_sites_after_a_finished_topic() {
 }
 
 #[test]
+#[ignore = "needs SHOKAKU_TB_REPLAY_STATE and SHOKAKU_TEST_GAMEDATA"]
 fn captured_save_reopens_and_allows_both_followup_visits() {
     use shokaku::educate::{new_flow, new_lifecycle, new_map_and_interactions};
-    let (Some(copy), Some(data)) = (
-        std::env::var_os("SHOKAKU_TB_REPLAY_STATE"),
-        std::env::var_os("SHOKAKU_TEST_GAMEDATA"),
-    ) else {
-        return;
-    };
+    let copy = std::env::var_os("SHOKAKU_TB_REPLAY_STATE").expect("SHOKAKU_TB_REPLAY_STATE");
+    let data = crate::support::real_gamedata();
     let data = shokaku::player::gamedata::GameData::load(data).unwrap();
     let temp = TempDir::new();
     let path = temp.0.join("state.json");

@@ -5,14 +5,11 @@ use shokaku::{
     proto::{ApaEventInfo, ApartmentShip, Cs28023, Sc28000, Sc28024, Sc28025},
     protocol::read_frame,
 };
-use std::{fs, path::PathBuf};
+use std::fs;
 
 #[test]
 fn dorm3d_events_unlock_once_and_survive_reconnect() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let profile = snapshot.authenticated_profile(190001).unwrap();
     let root = crate::support::temp_dir().join(format!("shokaku-events-{}", std::process::id()));

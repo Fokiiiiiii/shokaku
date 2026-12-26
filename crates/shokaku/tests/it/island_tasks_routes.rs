@@ -9,10 +9,7 @@ use shokaku::{
 
 #[test]
 fn island_tasks_routes_persist_and_reject_repeated_submission() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot_path = common::snapshot_with_activity(&path, 990031, true);
     let base = Snapshot::load(&snapshot_path, Region::Jp, 190001).unwrap();
     let id = base.authenticated_profile(190001).unwrap().commander_id;
@@ -159,10 +156,7 @@ fn island_tasks_routes_persist_and_reject_repeated_submission() {
 
 #[test]
 fn island_weekly_task_refresh_uses_pair_count_from_setting() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let base = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, _, auth) = common::start(&path, &base);
     drop(auth);

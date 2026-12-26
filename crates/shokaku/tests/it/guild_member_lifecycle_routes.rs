@@ -84,10 +84,7 @@ fn info(member: Vec<MemberInfo>) -> Vec<u8> {
 
 #[test]
 fn expired_impeachment_promotes_the_requesting_deputy_and_persists() {
-    let Some(snapshot_path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let snapshot_path = std::path::PathBuf::from(snapshot_path);
+    let snapshot_path = crate::support::snapshot_file();
     let bytes = info(vec![
         member(190002, 1),
         member(190003, 2),
@@ -152,11 +149,7 @@ fn member(id: u32, duty: u32) -> MemberInfo {
 
 #[test]
 fn guild_accept_and_reject_follow_lua_responses_and_member_push() {
-    let Some(snapshot_path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let snapshot_path = std::path::PathBuf::from(snapshot_path);
+    let snapshot_path = crate::support::snapshot_file();
     Snapshot::load(&snapshot_path, Region::Jp, 190001).unwrap();
     let path = state_path("accept", info(vec![member(190001, 1), member(190002, 5)]));
     let (_server, unauth, mut auth) = common::launch(&snapshot_path, &path, None);
@@ -284,11 +277,7 @@ fn guild_accept_and_reject_follow_lua_responses_and_member_push() {
 
 #[test]
 fn guild_quit_clears_membership_and_sets_one_day_wait() {
-    let Some(snapshot_path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let snapshot_path = std::path::PathBuf::from(snapshot_path);
+    let snapshot_path = crate::support::snapshot_file();
     Snapshot::load(&snapshot_path, Region::Jp, 190001).unwrap();
     let path = state_path("quit", info(vec![member(190001, 5), member(190002, 1)]));
     let (_server, unauth, mut auth) = common::launch(&snapshot_path, &path, None);

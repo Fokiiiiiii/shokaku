@@ -7,9 +7,7 @@ use std::{fs, io::Cursor};
 
 #[test]
 fn duplicate_ship_ids_are_rejected_before_counts_can_diverge() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
+    let path = crate::support::snapshot_file();
     let mut input = Cursor::new(fs::read(path).unwrap());
     let mut output = Vec::new();
     let mut changed = false;

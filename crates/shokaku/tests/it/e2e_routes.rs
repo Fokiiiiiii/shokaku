@@ -50,10 +50,7 @@ fn frame(frames: &[Frame], id: u16) -> &[u8] {
 
 #[test]
 fn commander_rename_roundtrip() {
-    let Some(path) = common::rewrite_fixture(30, 1, true) else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
+    let path = common::rewrite_fixture(30, 1, true);
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state, _, mut client) = common::start(&path, &snapshot);
     common::login(&mut client);
@@ -125,15 +122,13 @@ fn snapshot_cooldown_is_enforced_without_document_timestamp() {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs() as u32;
-    let Some(path) = common::rewrite_fixture_custom(30, 1, true, |commander| {
+    let path = common::rewrite_fixture_custom(30, 1, true, |commander| {
         commander.cd_list.retain(|cd| cd.key != 1);
         commander.cd_list.push(Cooldown {
             key: 1,
             timestamp: now + 3600,
         });
-    }) else {
-        return;
-    };
+    });
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (_server, state, _, mut client) = common::start(&path, &snapshot);
     common::login(&mut client);
@@ -159,15 +154,13 @@ fn saved_rename_cooldown_overrides_snapshot_on_reconnect() {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs() as u32;
-    let Some(path) = common::rewrite_fixture_custom(30, 1, true, |commander| {
+    let path = common::rewrite_fixture_custom(30, 1, true, |commander| {
         commander.cd_list.retain(|cd| cd.key != 1);
         commander.cd_list.push(Cooldown {
             key: 1,
             timestamp: now + 3600,
         });
-    }) else {
-        return;
-    };
+    });
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state, _, client) = common::start(&path, &snapshot);
     drop(client);
@@ -205,15 +198,13 @@ fn expired_snapshot_cooldown_allows_normal_rename() {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs() as u32;
-    let Some(path) = common::rewrite_fixture_custom(30, 1, true, |commander| {
+    let path = common::rewrite_fixture_custom(30, 1, true, |commander| {
         commander.cd_list.retain(|cd| cd.key != 1);
         commander.cd_list.push(Cooldown {
             key: 1,
             timestamp: now.saturating_sub(3600),
         });
-    }) else {
-        return;
-    };
+    });
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (_server, state, _, mut client) = common::start(&path, &snapshot);
     common::login(&mut client);
@@ -233,11 +224,9 @@ fn expired_snapshot_cooldown_allows_normal_rename() {
 
 #[test]
 fn forced_rename_clears_snapshot_flag_on_reconnect() {
-    let Some(path) = common::rewrite_fixture_custom(30, 1, true, |commander| {
+    let path = common::rewrite_fixture_custom(30, 1, true, |commander| {
         commander.flag_list.push(1_000_010);
-    }) else {
-        return;
-    };
+    });
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (_server, state, _, mut client) = common::start(&path, &snapshot);
     common::login(&mut client);
@@ -281,11 +270,9 @@ fn forced_rename_clears_snapshot_flag_on_reconnect() {
 
 #[test]
 fn paid_rename_preserves_cleared_forced_rename_flag() {
-    let Some(path) = common::rewrite_fixture_custom(30, 1, true, |commander| {
+    let path = common::rewrite_fixture_custom(30, 1, true, |commander| {
         commander.flag_list.push(1_000_010);
-    }) else {
-        return;
-    };
+    });
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (_server, state, _, mut client) = common::start(&path, &snapshot);
     common::login(&mut client);
@@ -321,10 +308,7 @@ fn paid_rename_preserves_cleared_forced_rename_flag() {
 }
 
 fn reject_rename(level: u32, items: u32, kind: u32, name: &str) {
-    let Some(path) = common::rewrite_fixture(level, items, true) else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
+    let path = common::rewrite_fixture(level, items, true);
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (_server, state, _, mut client) = common::start(&path, &snapshot);
     let before = crate::support::state::read(&state).unwrap();
@@ -363,10 +347,7 @@ fn commander_type_rejected() {
 
 #[test]
 fn ship_rename_roundtrip() {
-    let Some(path) = common::rewrite_fixture(30, 1, true) else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
+    let path = common::rewrite_fixture(30, 1, true);
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let id = *snapshot.owned_ship_ids().iter().next().unwrap();
     let (_server, state, _, mut client) = common::start(&path, &snapshot);
@@ -425,10 +406,7 @@ fn ship_rename_roundtrip() {
 
 #[test]
 fn unmarried_ship_is_rejected() {
-    let Some(path) = common::rewrite_fixture(30, 1, false) else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
+    let path = common::rewrite_fixture(30, 1, false);
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let id = *snapshot.owned_ship_ids().iter().next().unwrap();
     let (_server, state, _, mut client) = common::start(&path, &snapshot);
@@ -449,9 +427,7 @@ fn unmarried_ship_is_rejected() {
 
 #[test]
 fn idol_link_ship_rename_is_rejected_only_when_gamedata_identifies_nationality_107() {
-    let Some(path) = common::rewrite_fixture(30, 1, true) else {
-        return;
-    };
+    let path = common::rewrite_fixture(30, 1, true);
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let id = *snapshot.owned_ship_ids().iter().next().unwrap();
     let data = common::gamedata_dir_with_ship_nationality(107);
@@ -488,10 +464,7 @@ fn idol_link_ship_rename_is_rejected_only_when_gamedata_identifies_nationality_1
 #[test]
 fn ship_settings_and_counts_roundtrip() {
     use shokaku_core::wire::WireMessage;
-    let Some(path) = common::rewrite_fixture(30, 1, true) else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
+    let path = common::rewrite_fixture(30, 1, true);
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let id = *snapshot.owned_ship_ids().iter().next().unwrap();
     let (_server, state, _, mut client) = common::start(&path, &snapshot);
@@ -605,9 +578,7 @@ fn ship_settings_and_counts_roundtrip() {
 
 #[test]
 fn empty_ship_lock_request_succeeds_without_creating_lock_state() {
-    let Some(path) = common::rewrite_fixture(30, 1, true) else {
-        return;
-    };
+    let path = common::rewrite_fixture(30, 1, true);
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (_server, state, _, mut client) = common::start(&path, &snapshot);
     common::login(&mut client);
@@ -648,10 +619,7 @@ fn empty_ship_lock_request_succeeds_without_creating_lock_state() {
 
 #[test]
 fn skins_require_ownership_and_matching_group() {
-    let Some(path) = common::rewrite_fixture(30, 1, true) else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
+    let path = common::rewrite_fixture(30, 1, true);
     let data = common::gamedata_dir();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let id = *snapshot.owned_ship_ids().iter().next().unwrap();
@@ -722,10 +690,7 @@ fn skins_require_ownership_and_matching_group() {
 #[test]
 fn random_flagship_and_like_are_saved() {
     use shokaku_core::wire::WireMessage;
-    let Some(path) = common::rewrite_fixture(30, 1, true) else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
+    let path = common::rewrite_fixture(30, 1, true);
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let id = *snapshot.owned_ship_ids().iter().next().unwrap();
     let (_server, state, _, mut client) = common::start(&path, &snapshot);
@@ -814,9 +779,7 @@ fn random_flagship_and_like_are_saved() {
 
 #[test]
 fn random_flagship_remove_repairs_stale_entries_and_unowned_add_is_rejected() {
-    let Some(path) = common::rewrite_fixture(30, 1, true) else {
-        return;
-    };
+    let path = common::rewrite_fixture(30, 1, true);
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (_server, state, _, mut client) = common::start(&path, &snapshot);
     let mut doc: serde_json::Value =
@@ -876,9 +839,7 @@ fn random_flagship_remove_repairs_stale_entries_and_unowned_add_is_rejected() {
 
 #[test]
 fn audit_s60_trophy_unlocks_next_rank_and_survives_restart() {
-    let Some(path) = common::rewrite_fixture(30, 1, false) else {
-        return;
-    };
+    let path = common::rewrite_fixture(30, 1, false);
     let bytes = std::fs::read(&path).unwrap();
     let mut input = bytes.as_slice();
     let mut output = Vec::new();
@@ -964,10 +925,7 @@ fn audit_s60_trophy_unlocks_next_rank_and_survives_restart() {
 
 #[test]
 fn like_push_reconnect_and_unknown_group() {
-    let Some(path) = common::rewrite_fixture(30, 1, true) else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
+    let path = common::rewrite_fixture(30, 1, true);
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let initial = Sc17001::decode(snapshot.payload(17001).unwrap()).unwrap();
     let original = initial

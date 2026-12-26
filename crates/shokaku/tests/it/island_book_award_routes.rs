@@ -8,10 +8,7 @@ use shokaku::{
 
 #[test]
 fn island_book_award_route_persists() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let base = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, _, auth) = common::start(&path, &base);
     drop(auth);

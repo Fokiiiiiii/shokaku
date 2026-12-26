@@ -9,7 +9,7 @@ use shokaku::{
 
 #[test]
 fn guild_user_restores_upgraded_technology_after_restart() {
-    let Some(path) = common::rewrite_fixture_custom(100, 0, false, |profile| {
+    let path = common::rewrite_fixture_custom(100, 0, false, |profile| {
         profile
             .resource_list
             .retain(|resource| !matches!(resource.r#type, 1 | 8));
@@ -20,9 +20,7 @@ fn guild_user_restores_upgraded_technology_after_restart() {
             },
             shokaku::proto::Resource { r#type: 8, num: 75 },
         ]);
-    }) else {
-        return;
-    };
+    });
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));

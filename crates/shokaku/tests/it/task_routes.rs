@@ -8,9 +8,7 @@ use shokaku::{
 
 #[test]
 fn tcp_cruise_tasks_fill_missing_login_rows_and_keep_quick_completion() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(path, Region::Jp, 190001).unwrap();
     let data = common::gamedata_dir();
     let path = data.join("cruise.frames");
@@ -316,10 +314,7 @@ fn tcp_cruise_tasks_fill_missing_login_rows_and_keep_quick_completion() {
 
 #[test]
 fn tcp_tasks_trigger_progress_submit_and_quick() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));

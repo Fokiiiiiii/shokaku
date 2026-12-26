@@ -9,11 +9,7 @@ use shokaku::{
 
 #[test]
 fn guild_modify_updates_persisted_base_info_and_pushes_update() {
-    let Some(snapshot_path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let snapshot_path = std::path::PathBuf::from(snapshot_path);
+    let snapshot_path = crate::support::snapshot_file();
     Snapshot::load(&snapshot_path, Region::Jp, 190001).unwrap();
     let state_path = crate::support::temp_dir()
         .join(format!("shokaku-guild-modify-{}.json", std::process::id()));

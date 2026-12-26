@@ -9,10 +9,7 @@ use shokaku::{
 
 #[test]
 fn world_port_repair_spends_currency_and_persists() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let ship = *snapshot.owned_ship_ids().iter().next().unwrap();
     let (server, state_path, _, _) = common::start(&path, &snapshot);

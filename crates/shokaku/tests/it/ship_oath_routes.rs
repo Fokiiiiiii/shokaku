@@ -14,10 +14,7 @@ use std::fs;
 
 #[test]
 fn oath_phantom_and_shared_skin_ownership_survive_reload() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let dir = crate::support::temp_dir().join(format!("oath-data-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
@@ -303,10 +300,7 @@ fn oath_phantom_and_shared_skin_ownership_survive_reload() {
 
 #[test]
 fn phantom_victories_progress_and_unlock_survive_reload() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let dir =
         crate::support::temp_dir().join(format!("phantom-victory-data-{}", std::process::id()));

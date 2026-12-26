@@ -37,9 +37,8 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new() -> Option<Self> {
-        let data =
-            GameData::load(PathBuf::from(std::env::var_os("SHOKAKU_TEST_GAMEDATA")?)).unwrap();
+    fn new() -> Self {
+        let data = GameData::load(crate::support::real_gamedata()).unwrap();
         let snapshot = generate_created(
             NewAccount {
                 name: "Player".into(),
@@ -51,12 +50,12 @@ impl Fixture {
             Region::Jp,
         )
         .unwrap();
-        Some(Self {
+        Self {
             data,
             path: crate::support::temp_dir().join("audit-state.json"),
             router: router(),
             snapshot,
-        })
+        }
     }
 
     fn init(&self, mut doc: PlayerDocument) -> PlayerState {
@@ -164,10 +163,9 @@ fn balance(profile: &Sc11003, id: u32) -> u32 {
 }
 
 #[test]
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
 fn audit_s14_tracking_records_authenticated_payloads_and_preview_toggles() {
-    let Some(fixture) = Fixture::new() else {
-        return;
-    };
+    let fixture = Fixture::new();
     let state = fixture.init(PlayerDocument::default());
     let action = Cs10993 {
         action_system: 2,
@@ -279,10 +277,9 @@ fn audit_s14_tracking_records_authenticated_payloads_and_preview_toggles() {
 }
 
 #[test]
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
 fn audit_s15_shop_spends_configured_currencies_and_projects_minigame_rewards() {
-    let Some(fixture) = Fixture::new() else {
-        return;
-    };
+    let fixture = Fixture::new();
     let mut value = serde_json::to_value(PlayerDocument::default()).unwrap();
     value["gm_event"] = serde_json::json!({"past": {"51141": {
         "starts": MIDNIGHT, "ends": MIDNIGHT + DAY, "points": 300
@@ -371,10 +368,9 @@ fn audit_s15_shop_spends_configured_currencies_and_projects_minigame_rewards() {
 }
 
 #[test]
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
 fn captured_commission_keeps_its_running_ship_and_does_not_seed_offers() {
-    let Some(fixture) = Fixture::new() else {
-        return;
-    };
+    let fixture = Fixture::new();
     let doc = PlayerDocument {
         gm: Some(GmProgress {
             commander_level: Some(20),
@@ -403,10 +399,9 @@ fn captured_commission_keeps_its_running_ship_and_does_not_seed_offers() {
 }
 
 #[test]
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
 fn audit_s16_commissions_unlock_refresh_and_keep_claimed_rewards_on_login() {
-    let Some(fixture) = Fixture::new() else {
-        return;
-    };
+    let fixture = Fixture::new();
     let mut doc = PlayerDocument::default();
     let mut ship = Sc12001::decode(fixture.snapshot.payload(12001).unwrap())
         .unwrap()

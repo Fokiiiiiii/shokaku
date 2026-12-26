@@ -7,15 +7,11 @@ impl Projection<'_> {
         let doc = self.doc;
         let snapshot = self.snapshot;
         let id = snapshot.id;
-        let level = doc
-            .gm
-            .as_ref()
-            .and_then(|gm| gm.commander_level)
-            .or_else(|| {
-                snapshot
-                    .authenticated_profile(id)
-                    .map(|profile| profile.level)
-            })?;
+        let level = doc.commander_level(self.data).or_else(|| {
+            snapshot
+                .authenticated_profile(id)
+                .map(|profile| profile.level)
+        })?;
         Some(crate::world::state::login_state(level, doc.world.as_ref()).encode_to_vec())
     }
 

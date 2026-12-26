@@ -12,10 +12,7 @@ use shokaku::{
 
 #[test]
 fn island_roles_read_and_follow_survive_restart() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let base = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let id = base.authenticated_profile(190001).unwrap().commander_id;
     let (server, state_path, _, mut auth) = common::start(&path, &base);

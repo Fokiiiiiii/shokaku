@@ -80,10 +80,7 @@ struct Join {
 }
 #[test]
 fn kr_tw_load_snapshot_anchor_from_fixture() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let input = fs::read(&path).unwrap();
     let mut source = input.as_slice();
     let mut frames = Vec::new();
@@ -152,9 +149,7 @@ fn kr_tw_load_snapshot_anchor_from_fixture() {
 
 #[test]
 fn kr_tw_reject_snapshot_with_other_zone_anchor() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
+    let path = crate::support::snapshot_file();
     let input = fs::read(path).unwrap();
     let mut source = input.as_slice();
     let mut frames = Vec::new();
@@ -181,12 +176,20 @@ fn kr_tw_reject_snapshot_with_other_zone_anchor() {
     fs::remove_file(file).unwrap();
 }
 
+fn shop_of_month(payload: &[u8], now: u32) -> shokaku::proto::Sc16200 {
+    let month = shokaku::minigame::game_room_settlement::month(now, "JP") % 12 + 1;
+    let mut shop = shokaku::proto::Sc16200::decode(payload).unwrap();
+    if shop.month != month {
+        shop.month = month;
+        shop.core_shop_list.clear();
+        shop.blue_shop_list.clear();
+    }
+    shop
+}
+
 #[test]
 fn real_snapshot_over_tcp() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     assert!(snapshot.owned_ship_ids().contains(&1));
     let commander_bytes = fs::read(&path).unwrap();
@@ -224,8 +227,8 @@ fn real_snapshot_over_tcp() {
         payload: Vec::new(),
     };
     assert!(snapshot.respond(190001, &request).is_none());
-    let en = path.with_file_name("go-loginsync-648bcfcc-EN-secretary.frames");
-    let cn = path.with_file_name("go-loginsync-648bcfcc-CN-secretary.frames");
+    let en = crate::support::created_snapshot(Region::En);
+    let cn = crate::support::created_snapshot(Region::Cn);
     assert!(Snapshot::load(&en, Region::En, 190001).is_ok());
     assert!(Snapshot::load(&cn, Region::Cn, 190001).is_ok());
     assert!(Snapshot::load(&en, Region::Jp, 190001).is_err());
@@ -258,7 +261,12 @@ fn real_snapshot_over_tcp() {
     while let Some(expected) = read_frame(&mut original).unwrap() {
         let replay = read_frame(&mut at_capture).unwrap().unwrap();
         assert_eq!(replay.packet_id, expected.packet_id);
-        if !matches!(expected.packet_id, 11000 | 11002) {
+        if expected.packet_id == 16200 {
+            assert_eq!(
+                shokaku::proto::Sc16200::decode(replay.payload.as_slice()).unwrap(),
+                shop_of_month(&expected.payload, captured.try_into().unwrap())
+            );
+        } else if !matches!(expected.packet_id, 11000 | 11002) {
             assert_eq!(replay.payload, expected.payload);
         }
         let actual = read_frame(&mut response).unwrap().unwrap();
@@ -273,20 +281,14 @@ fn real_snapshot_over_tcp() {
                 .as_secs();
             assert!(now.abs_diff(timestamp) < 10);
         } else if expected.packet_id == 16200 {
-            let current = shokaku::proto::Sc16200::decode(actual.payload.as_slice()).unwrap();
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_secs() as u32;
-            let month = shokaku::minigame::game_room_settlement::month(now, "JP") % 12 + 1;
-            let mut expected =
-                shokaku::proto::Sc16200::decode(expected.payload.as_slice()).unwrap();
-            if expected.month != month {
-                expected.month = month;
-                expected.core_shop_list.clear();
-                expected.blue_shop_list.clear();
-            }
-            assert_eq!(current, expected);
+            assert_eq!(
+                shokaku::proto::Sc16200::decode(actual.payload.as_slice()).unwrap(),
+                shop_of_month(&expected.payload, now)
+            );
         } else {
             assert_eq!(actual.payload, expected.payload);
         }

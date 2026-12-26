@@ -28,14 +28,35 @@ pub struct BattlePacketState {
     pub(crate) world_player_exp: u32,
 }
 
+pub(crate) const SYSTEM_SCENARIO: u32 = 1;
 const SYSTEM_DAILY: u32 = 2;
+const EXTRA_CHAPTER: u64 = 5;
 const SYSTEM_DAILY_SUBMARINE: u32 = 11;
 const SERVER_DAY_OFFSET_SECONDS: u32 = 9 * 60 * 60;
 const DAILY_UNSPECIFIED_GOLD: u32 = 9;
 const DAILY_UNSPECIFIED_ITEM_COUNT: u32 = 1;
 const SCENARIO_GOLD: u32 = 9;
 const SCENARIO_BOSS_GOLD: u32 = 44;
+/// Commander experience for an S rank. The lower ranks are in the client's
+/// `gameset` as `exp_admiral_a`, `exp_admiral_b` and `exp_admiral_c`.
+pub(super) const COMMANDER_EXP_S: u32 = 65;
 const SCENARIO_RANK_PERCENT: [u32; 5] = [10, 10, 80, 100, 120];
+
+/// Commander experience for a battle of a kind that gives any.
+fn commander_exp(data: &crate::player::gamedata::GameData, system: u32, score: u32) -> u32 {
+    let gives_exp = data
+        .world_config("battle_cost_template", system)
+        .map_or(system != 0, |row| row["user_exp_award"].as_u64() != Some(0));
+    let (key, default) = match score {
+        _ if !gives_exp => return 0,
+        0 => return 0,
+        1 => ("exp_admiral_c", 5),
+        2 => ("exp_admiral_b", 25),
+        3 => ("exp_admiral_a", 50),
+        _ => return COMMANDER_EXP_S,
+    };
+    data.gameset_number(key).unwrap_or(default)
+}
 
 pub(super) fn scenario_ship_exp(
     base: u32,
@@ -110,7 +131,7 @@ fn grant_scenario_ship(
     config.ships.mode = ShipMode::Groups;
     config.ships.groups = vec![group];
     config.level = Maximum::Value(1);
-    config.intimacy = Maximum::Value(0);
+    config.intimacy = Maximum::Value(crate::ship::grant::NEW_SHIP_INTIMACY);
     config.oath = false;
     config.retrofit = Retrofit::None;
     config.strength = Retrofit::None;
@@ -228,12 +249,29 @@ pub fn battle_begin(
                                 Some(spend_oil(&inventory, &ledger, start).map_err(|_| ())?);
                         }
                         state.scenario_started = Some(battle);
+                        if let Some(data) = ctx.gamedata
+                            && !crate::chapter::campaign::session::active_chapter_id(doc)
+                                .and_then(|id| data.chapter_templates.get(&id))
+                                .is_some_and(|row| row["model"].as_u64() == Some(EXTRA_CHAPTER))
+                        {
+                            let cost = crate::ship::morale::battle_cost(data, SYSTEM_SCENARIO);
+                            crate::ship::morale::consume(ctx, doc, &request.ship_id_list, cost);
+                        }
                     }
                     Ok::<_, ()>(())
                 })
             })
             .and_then(Result::ok)
             .is_some();
+    if request.system != SYSTEM_SCENARIO
+        && let (Some(state), Some(data)) = (ctx.player_state, ctx.gamedata)
+        && let cost @ 1.. = crate::ship::morale::battle_cost(data, request.system)
+    {
+        let _ = state.write(Some(commander.0), |doc| {
+            crate::ship::morale::consume(ctx, doc, &request.ship_id_list, cost);
+            Ok::<_, ()>(())
+        });
+    }
     Some(Sc40002 {
         result: u32::from(!valid),
         key: Some(ctx.clock.unix_seconds() % 10_000),
@@ -443,7 +481,7 @@ fn world_battle_exp(
         }
     }
     if score > 1 && !reply.ship_exp_list.is_empty() {
-        reply.player_exp = 65;
+        reply.player_exp = COMMANDER_EXP_S;
         let state = doc.battle_packets.get_or_insert_with(Default::default);
         state.world_player_exp = state.world_player_exp.saturating_add(reply.player_exp);
     }
@@ -539,6 +577,7 @@ pub(crate) fn battle_finish_with_tasks(
     let mut drops = Vec::new();
     let mut ship_exps = Vec::new();
     let mut mvp = 0;
+    let mut player_exp = 0;
     let mut daily_task = None;
     let mut weekly_task = None;
     let mut event_update = None;
@@ -687,8 +726,14 @@ pub(crate) fn battle_finish_with_tasks(
                     .collect::<Vec<_>>();
                 crate::ship::phantom::record_victories(doc, ids);
             }
-            if request.system == 1 {
+            if request.system == SYSTEM_SCENARIO {
                 battle.scenario_started = None;
+            }
+            if (request.system == SYSTEM_SCENARIO || settles_daily)
+                && let Some(data) = ctx.gamedata
+            {
+                player_exp = commander_exp(data, request.system, request.score.unwrap_or_default());
+                battle.world_player_exp = battle.world_player_exp.saturating_add(player_exp);
             }
             unlock_quick_stage(
                 &mut battle,
@@ -735,6 +780,7 @@ pub(crate) fn battle_finish_with_tasks(
                 drops.clear();
                 ship_exps.clear();
                 mvp = 0;
+                player_exp = 0;
                 event_update = None;
                 dropped_ship = None;
             }
@@ -748,7 +794,7 @@ pub(crate) fn battle_finish_with_tasks(
         result: u32::from(!valid),
         drop_info: drops,
         extra_drop_info: Vec::new(),
-        player_exp: 0,
+        player_exp,
         ship_exp_list: ship_exps,
         mvp,
         commander_exp: Vec::new(),
@@ -1220,6 +1266,35 @@ mod tests {
 
     fn daily_rewards(row: &serde_json::Value, random: u32) -> Vec<crate::proto::Dropinfo> {
         daily_rewards_from_awards(row.get("award_display"), random)
+    }
+
+    #[test]
+    fn commander_experience_follows_the_rank_and_the_kind_of_battle() {
+        let dir = std::env::temp_dir().join(format!("shokaku-admiral-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, value) in [
+            (
+                "gameset",
+                r#"{"exp_admiral_a":{"key_value":50,"description":""},"exp_admiral_b":{"key_value":25,"description":""},"exp_admiral_c":{"key_value":6,"description":""}}"#,
+            ),
+            (
+                "battle_cost_template",
+                r#"{"1":{"user_exp_award":1},"3":{"user_exp_award":0}}"#,
+            ),
+            ("item_data_statistics", "{}"),
+            ("skill_data_template", "{}"),
+            ("ship_skin_template", "{}"),
+            ("ship_data_statistics", "{}"),
+            ("ship_data_template", "{}"),
+            ("ship_data_group", "{}"),
+        ] {
+            std::fs::write(dir.join(format!("{name}.json")), value).unwrap();
+        }
+        let data = crate::player::gamedata::GameData::load(&dir).unwrap();
+        let exp = |system| [0, 1, 2, 3, 4].map(|score| commander_exp(&data, system, score));
+        assert_eq!(exp(1), [0, 6, 25, 50, 65]);
+        assert_eq!(exp(3), [0; 5]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

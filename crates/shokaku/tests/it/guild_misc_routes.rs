@@ -9,11 +9,7 @@ use shokaku::{
 
 #[test]
 fn guild_capital_reads_and_dissolve_persists_membership_cooldown() {
-    let Some(snapshot_path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let snapshot_path = std::path::PathBuf::from(snapshot_path);
+    let snapshot_path = crate::support::snapshot_file();
     Snapshot::load(&snapshot_path, Region::Jp, 190001).unwrap();
     let state_path =
         crate::support::temp_dir().join(format!("shokaku-guild-misc-{}.json", std::process::id()));

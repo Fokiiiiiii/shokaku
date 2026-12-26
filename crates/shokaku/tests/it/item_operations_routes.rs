@@ -13,10 +13,7 @@ use std::fs;
 
 #[test]
 fn item_compose_sell_ring_exchange_and_blueprint_exchange_work() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let original = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let fixture =
         crate::support::temp_dir().join(format!("shokaku-items-fixture-{}", std::process::id()));

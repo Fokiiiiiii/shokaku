@@ -220,10 +220,15 @@ fn projects_inventory_and_commander_with_unknown_fields() {
 
 #[test]
 fn empty_document_matches_fixture_bytes() {
-    let Ok(path) = std::env::var("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
+    let mut snapshot = Snapshot::for_tests();
+    let month = crate::minigame::game_room_settlement::month(timestamp(&snapshot), "JP") % 12 + 1;
+    for frame in &mut snapshot.frames {
+        if frame.packet_id == 16200 {
+            let mut shop = WireMessage::parse(&frame.payload).unwrap();
+            shop.set_varint(4, u64::from(month));
+            frame.payload = shop.encode();
+        }
+    }
     let request = Frame {
         marker: 0,
         packet_id: 11001,

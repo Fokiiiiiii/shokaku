@@ -65,6 +65,7 @@ public final class ServerService extends Service {
                     updateChecked = true;
                     GameDataUpdater.run(data, files.resolve("gamedata-update"), () -> cancelled);
                     if (cancelled) break;
+                    data = prepareData(files);
                 }
                 ProcessBuilder command = command(files, data);
                 synchronized (this) {
@@ -167,10 +168,10 @@ public final class ServerService extends Service {
             version = new String(bytes, 0, n, StandardCharsets.US_ASCII).trim();
         }
         Path data = files.resolve("gamedata");
-        Path marker = data.resolve(".version");
+        Path marker = data.resolve(GameDataFiles.VERSION);
         if (Files.isRegularFile(marker)
             && version.equals(new String(Files.readAllBytes(marker), StandardCharsets.US_ASCII))) {
-            Path commit = data.resolve(GameDataUpdater.COMMIT);
+            Path commit = data.resolve(GameDataFiles.COMMIT);
             if (!Files.exists(commit)) {
                 try (InputStream in = getAssets().open("gamedata.commit")) {
                     Files.copy(in, commit);
@@ -200,9 +201,9 @@ public final class ServerService extends Service {
                 }
             }
         }
-        Files.write(staging.resolve(".version"), version.getBytes(StandardCharsets.US_ASCII));
+        Files.write(staging.resolve(GameDataFiles.VERSION), version.getBytes(StandardCharsets.US_ASCII));
         try (InputStream in = getAssets().open("gamedata.commit")) {
-            Files.copy(in, staging.resolve(GameDataUpdater.COMMIT));
+            Files.copy(in, staging.resolve(GameDataFiles.COMMIT));
         } catch (IOException ignored) {
         }
         deleteTree(data);

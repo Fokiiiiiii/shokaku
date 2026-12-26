@@ -142,11 +142,10 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
     fn real_gamedata_shokaku_new_account() {
-        let Ok(path) = std::env::var("SHOKAKU_TEST_GAMEDATA") else {
-            eprintln!("skipped: SHOKAKU_TEST_GAMEDATA is not set");
-            return;
-        };
+        let path =
+            std::env::var_os("SHOKAKU_TEST_GAMEDATA").expect("SHOKAKU_TEST_GAMEDATA is not set");
         let data = GameData::load(path).unwrap();
         assert_eq!(data.ship_statistics(TEMPLATE).unwrap().name, "翔鶴");
         assert_eq!(data.ship_template(TEMPLATE).unwrap().group_type, GROUP);

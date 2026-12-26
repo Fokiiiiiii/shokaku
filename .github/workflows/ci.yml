@@ -26,7 +26,9 @@ jobs:
           javac --release 17 -d "$RUNNER_TEMP/checks" \
             android/app/src/test/java/UpdateCheckerChecks.java android/app/src/main/java/sh/foki/shokaku/UpdateChecker.java \
             android/app/src/test/java/PaletteContrast.java android/app/src/main/java/sh/foki/shokaku/Palette.java \
-            android/app/src/test/java/LogRedactionChecks.java android/app/src/main/java/sh/foki/shokaku/LogRedaction.java
+            android/app/src/test/java/LogRedactionChecks.java android/app/src/main/java/sh/foki/shokaku/LogRedaction.java \
+            android/app/src/test/java/GameDataFilesChecks.java android/app/src/main/java/sh/foki/shokaku/GameDataFiles.java
           java -cp "$RUNNER_TEMP/checks" sh.foki.shokaku.UpdateCheckerChecks
           java -cp "$RUNNER_TEMP/checks" sh.foki.shokaku.PaletteContrast
           java -cp "$RUNNER_TEMP/checks" sh.foki.shokaku.LogRedactionChecks
+          java -cp "$RUNNER_TEMP/checks" sh.foki.shokaku.GameDataFilesChecks

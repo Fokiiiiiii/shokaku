@@ -12,9 +12,7 @@ use shokaku::{
 
 #[test]
 fn login_restores_love_letter_groups_when_item_count_is_unchanged() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
+    let path = crate::support::snapshot_file();
     let source = std::fs::read(path).unwrap();
     let mut input = source.as_slice();
     let mut output = Vec::new();
@@ -95,11 +93,7 @@ fn login_restores_love_letter_groups_when_item_count_is_unchanged() {
 
 #[test]
 fn social_screen_data_routes_require_auth_and_return_empty_lists() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (_server, state_path, mut unauthenticated, mut authenticated) =
         common::start(&path, &snapshot);
@@ -181,16 +175,10 @@ fn social_screen_data_routes_require_auth_and_return_empty_lists() {
 }
 
 #[test]
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
 fn missing_repaired_love_letter_body_fails_without_consuming_legacy_item() {
-    let Some(source) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let Some(gamedata) = std::env::var_os("SHOKAKU_TEST_GAMEDATA") else {
-        eprintln!("skipped: SHOKAKU_TEST_GAMEDATA is not set");
-        return;
-    };
-    let source = std::path::PathBuf::from(source);
+    let source = crate::support::snapshot_file();
+    let gamedata = crate::support::real_gamedata();
     let bytes = std::fs::read(&source).unwrap();
     let mut input = bytes.as_slice();
     let mut output = Vec::new();
@@ -290,11 +278,7 @@ fn missing_repaired_love_letter_body_fails_without_consuming_legacy_item() {
 
 #[test]
 fn love_letter_saved_snapshot_is_restored_after_restart() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, _, _) = common::start(&path, &snapshot);
     drop(server);

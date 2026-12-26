@@ -59,11 +59,7 @@ fn read_doc(path: &Path) -> serde_json::Value {
 
 #[test]
 fn grant_end_to_end_persists_and_extends_granted_roster() {
-    let Some(snapshot_path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let snapshot_path = std::path::PathBuf::from(snapshot_path);
+    let snapshot_path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&snapshot_path, Region::Jp, 190001).unwrap();
     let (dir, config) = common::grant_fixture(&[12001, 12010]);
     let state = dir.join("player-state.json");
@@ -409,16 +405,13 @@ fn grant_end_to_end_persists_and_extends_granted_roster() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
 fn grant_real_gamedata_full_login_sync_metrics() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let gamedata =
-        std::env::var_os("SHOKAKU_TEST_GAMEDATA").expect("SHOKAKU_TEST_GAMEDATA required");
-    let snapshot_path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
+    let gamedata = crate::support::real_gamedata();
+    let snapshot_path = path;
     let snapshot = Snapshot::load(&snapshot_path, Region::Jp, 190001).unwrap();
-    let dir = std::path::PathBuf::from(gamedata);
+    let dir = gamedata;
     let grant =
         crate::support::temp_dir().join(format!("grant-all-groups-{}.json", std::process::id()));
     fs::write(
@@ -536,10 +529,7 @@ fn grant_real_gamedata_full_login_sync_metrics() {
 
 #[test]
 fn granted_ship_group_like_sends_push() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (dir, config) = common::grant_fixture(&[12001]);
     let state = dir.join("player-state.json");

@@ -9,11 +9,7 @@ use shokaku::{
 
 #[test]
 fn tcp_refund_info_matches_login_snapshot() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let expected = Sc11003::decode(snapshot.payload(11003).unwrap())
         .unwrap()

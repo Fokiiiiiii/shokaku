@@ -170,9 +170,7 @@ fn retired_ship_in_extra_frame_and_weekly_tasks_survive_restart() {
 }
 
 fn restart_case(split: bool) {
-    let Some(input) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
+    let input = crate::support::snapshot_file();
     let path = support::temp_dir().join("captured.frames");
     let captured = fs::read(input).unwrap();
     let mut reader = captured.as_slice();
@@ -282,6 +280,7 @@ fn restart_case(split: bool) {
         let ship = shokaku::proto::Shipinfo {
             id: 999979,
             template_id: 101011,
+            intimacy: 5000,
             ..Default::default()
         };
         legacy["regular_build_exchange_ships"] =
@@ -329,6 +328,7 @@ fn restart_case(split: bool) {
         .unwrap()
         .last_varint(1)
         .unwrap() as u32;
+    old_doc.ship_energy_at = Some(now);
     let expected =
         shokaku::login::projection::project(&snapshot, 190001, &request, &old_doc, now).unwrap();
     let mut expected = expected.as_slice();
@@ -616,9 +616,7 @@ fn chapter_rows_restore_progress_and_wire_order_after_an_update() {
         proto::Chapterinfo,
         wire::{WireMessage, WireValue},
     };
-    let Some(input) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
+    let input = crate::support::snapshot_file();
     let baseline = Snapshot::load(input, Region::Jp, 190001).unwrap();
     let mut expected = WireMessage::parse(baseline.payload(13001).unwrap()).unwrap();
     let mut chapter = Chapterinfo {
@@ -687,9 +685,7 @@ fn previous_redb_upgrades_its_stored_activity_tasks_without_import_files() {
         player::{database, state::PlayerState},
         proto::{ActTask, ActTaskInitList, Sc20201},
     };
-    let Some(input) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
+    let input = crate::support::snapshot_file();
     let snapshot = Snapshot::load(input, Region::Jp, 190001).unwrap();
     let path = support::temp_dir().join("existing.redb");
     let open = |seed| {
@@ -765,9 +761,7 @@ fn opaque_friend_frame_releases_its_payload_when_the_friend_list_is_saved() {
         login::tables,
         player::{database, state::PlayerState},
     };
-    let Some(input) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
+    let input = crate::support::snapshot_file();
     let source = fs::read(input).unwrap();
     let mut reader = source.as_slice();
     let mut captured = Vec::new();

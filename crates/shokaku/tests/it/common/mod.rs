@@ -307,7 +307,7 @@ pub fn login(authenticated: &mut TcpStream) {
     authenticated.set_read_timeout(previous_timeout).unwrap();
 }
 
-pub fn rewrite_fixture(level: u32, items: u32, proposed: bool) -> Option<PathBuf> {
+pub fn rewrite_fixture(level: u32, items: u32, proposed: bool) -> PathBuf {
     rewrite_fixture_custom(level, items, proposed, |_| {})
 }
 
@@ -316,11 +316,11 @@ pub fn rewrite_fixture_custom(
     items: u32,
     proposed: bool,
     mut change_commander: impl FnMut(&mut shokaku::proto::Sc11003),
-) -> Option<PathBuf> {
+) -> PathBuf {
     use shokaku::proto::{
         Idtimeinfo, Iteminfo, Sc11003, Sc12201, Sc15001, Sc17001, ShipStatisticsInfo,
     };
-    let path = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE")?;
+    let path = crate::support::snapshot_file();
     let bytes = fs::read(path).unwrap();
     let mut input = bytes.as_slice();
     let mut output = Vec::new();
@@ -388,7 +388,7 @@ pub fn rewrite_fixture_custom(
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     fs::write(&path, output).unwrap();
-    Some(path)
+    path
 }
 
 pub fn gamedata_dir() -> PathBuf {

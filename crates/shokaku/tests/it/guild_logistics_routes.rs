@@ -9,7 +9,7 @@ use shokaku::{
 
 #[test]
 fn guild_donation_supply_purchase_award_and_capital_logs_follow_lua_flow() {
-    let Some(path) = common::rewrite_fixture_custom(100, 0, false, |commander| {
+    let path = common::rewrite_fixture_custom(100, 0, false, |commander| {
         commander
             .resource_list
             .retain(|resource| resource.r#type != 1);
@@ -17,9 +17,7 @@ fn guild_donation_supply_purchase_award_and_capital_logs_follow_lua_flow() {
             r#type: 1,
             num: 100_000,
         });
-    }) else {
-        return;
-    };
+    });
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));

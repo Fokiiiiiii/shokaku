@@ -8,10 +8,7 @@ use shokaku::{
 
 #[test]
 fn tcp_commander_manual_accepts_tasks_and_claims_page_reward() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, unauth, auth) = common::start(&path, &snapshot);
     drop((server, unauth, auth));
@@ -99,9 +96,7 @@ fn tcp_commander_manual_accepts_tasks_and_claims_page_reward() {
 
 #[test]
 fn tcp_commander_manual_claims_imported_progress_once() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(path, Region::Jp, 190001).unwrap();
     let data = common::gamedata_dir();
     let snapshot_path = data.join("login.frames");

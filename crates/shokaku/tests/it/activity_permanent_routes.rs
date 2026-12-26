@@ -22,9 +22,9 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new(now: u32) -> Option<Self> {
-        let snapshot = PathBuf::from(std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE")?);
-        let data = PathBuf::from(std::env::var_os("SHOKAKU_TEST_GAMEDATA")?);
+    fn new(now: u32) -> Self {
+        let snapshot = crate::support::snapshot_file();
+        let data = crate::support::real_gamedata();
         let snapshot = Snapshot::load(&snapshot, Region::Jp, ACCOUNT.0).unwrap();
         let data = GameData::load(data).unwrap();
         let profile = snapshot.authenticated_profile(ACCOUNT.0).unwrap();
@@ -47,12 +47,12 @@ impl Fixture {
             .unwrap(),
         )
         .unwrap();
-        Some(Self {
+        Self {
             snapshot,
             data,
             path,
             clock: FixedClock(now),
-        })
+        }
     }
 
     fn load(&self) -> PlayerState {
@@ -124,10 +124,9 @@ fn enroll(state: &PlayerState, info: Activityinfo) {
 }
 
 #[test]
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
 fn summary_projects_persisted_guild_world_furniture_and_collection_data() {
-    let Some(fixture) = Fixture::new(1_795_900_000) else {
-        return;
-    };
+    let fixture = Fixture::new(1_795_900_000);
     let state = fixture.load();
     let activity_id = fixture
         .data
@@ -290,10 +289,9 @@ fn summary_projects_persisted_guild_world_furniture_and_collection_data() {
 }
 
 #[test]
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
 fn limited_build_charges_and_persists_queue_and_activity_count() {
-    let Some(fixture) = Fixture::new(1_795_900_000) else {
-        return;
-    };
+    let fixture = Fixture::new(1_795_900_000);
     let state = fixture.load();
     let id = 51401;
     enroll(
@@ -388,10 +386,9 @@ fn limited_build_charges_and_persists_queue_and_activity_count() {
 }
 
 #[test]
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
 fn limited_build_exchange_grants_the_configured_ship_once_at_the_limit() {
-    let Some(fixture) = Fixture::new(1_795_900_001) else {
-        return;
-    };
+    let fixture = Fixture::new(1_795_900_001);
     let state = fixture.load();
     let id = 51147;
     enroll(
@@ -438,10 +435,9 @@ fn limited_build_exchange_grants_the_configured_ship_once_at_the_limit() {
 }
 
 #[test]
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
 fn vote_spends_tickets_and_feeds_rank_and_login_after_reload() {
-    let Some(fixture) = Fixture::new(1_765_000_000) else {
-        return;
-    };
+    let fixture = Fixture::new(1_765_000_000);
     let state = fixture.load();
     enroll(
         &state,
@@ -499,10 +495,9 @@ fn vote_spends_tickets_and_feeds_rank_and_login_after_reload() {
 }
 
 #[test]
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
 fn manual_sign_grants_configured_item_and_projects_claim_after_reload() {
-    let Some(fixture) = Fixture::new(1_740_000_000) else {
-        return;
-    };
+    let fixture = Fixture::new(1_740_000_000);
     let state = fixture.load();
     enroll(
         &state,
@@ -553,10 +548,9 @@ fn manual_sign_grants_configured_item_and_projects_claim_after_reload() {
 }
 
 #[test]
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
 fn coloring_awards_completed_picture_once_and_restores_exact_drops() {
-    let Some(fixture) = Fixture::new(1_771_000_000) else {
-        return;
-    };
+    let fixture = Fixture::new(1_771_000_000);
     let state = fixture.load();
     let ctx = fixture.context(&state);
     let request = Cs26002 {
@@ -681,10 +675,9 @@ fn paint_picture(ctx: &Ctx<'_>, id: u32) {
 }
 
 #[test]
+#[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
 fn feast_fetch_restores_the_party_and_refresh_time_after_reload() {
-    let Some(fixture) = Fixture::new(1_771_000_001) else {
-        return;
-    };
+    let fixture = Fixture::new(1_771_000_001);
     let state = fixture.load();
     let ctx = fixture.context(&state);
     let initial = feast_data::get_feast_data(&ctx, ACCOUNT, Cs26156 { act_id: 4963 }).unwrap();

@@ -231,10 +231,10 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
     fn refunds_only_the_unfinished_sortie_tickets() {
-        let Ok(path) = std::env::var("SHOKAKU_TEST_GAMEDATA") else {
-            return;
-        };
+        let path =
+            std::env::var_os("SHOKAKU_TEST_GAMEDATA").expect("SHOKAKU_TEST_GAMEDATA is not set");
         let data = crate::player::gamedata::GameData::load(path).unwrap();
         let mut doc = crate::player::document::PlayerDocument::default();
         let packet = Sc13001 {

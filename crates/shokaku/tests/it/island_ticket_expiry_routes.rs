@@ -9,10 +9,7 @@ use shokaku::{
 
 #[test]
 fn expired_ticket_removal_persists_and_rejects_invalid_requests() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, _, mut auth) = common::start(&path, &snapshot);
     common::login(&mut auth);

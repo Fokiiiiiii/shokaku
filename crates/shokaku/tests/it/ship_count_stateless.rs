@@ -9,9 +9,7 @@ use shokaku::{
 
 #[test]
 fn stateless_ship_count_matches_login_snapshot() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(path, Region::Jp, 190001).unwrap();
     let ctx = Ctx {
         player_state: None,

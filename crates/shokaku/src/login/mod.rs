@@ -554,7 +554,7 @@ impl Lobby {
         request.platform?;
         request.check_key?;
         request.device_id?;
-        let mut pending = self.ticket.lock().ok()?;
+        let mut pending = self.ticket.lock().unwrap_or_else(|e| e.into_inner());
         let Some(issued) = pending.as_mut() else {
             return Some(None);
         };

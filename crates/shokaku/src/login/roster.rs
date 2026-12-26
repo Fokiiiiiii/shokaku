@@ -199,6 +199,17 @@ impl<'a> Roster<'a> {
             .or_else(|| self.advancement_bytes(id))
     }
     pub fn ship_bytes(&self, id: u32) -> Option<Vec<u8>> {
+        let bytes = self.stored_ship_bytes(id)?;
+        if let Some(mut ship) = WireMessage::parse(&bytes)
+            && crate::ship::equipment_build_quick::fill_empty_wire_slots(&mut ship)
+        {
+            return Some(ship.encode());
+        }
+        Some(bytes)
+    }
+
+    /// The ship as saved. Saves can hold fewer equipment entries than slots.
+    fn stored_ship_bytes(&self, id: u32) -> Option<Vec<u8>> {
         if !self.owned.contains(&id) {
             return None;
         }

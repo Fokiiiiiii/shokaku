@@ -10,9 +10,7 @@ use std::fs;
 
 #[test]
 fn equipment_revert_restores_gear_and_costs_atomically() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
+    let path = crate::support::snapshot_file();
     let data = fs::read(path).unwrap();
     let mut input = data.as_slice();
     let mut output = Vec::new();

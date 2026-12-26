@@ -39,9 +39,7 @@ fn assert_unlock(frames: &[Frame], id: u32, kind: u32) {
 
 #[test]
 fn dorm3d_progress_claim_and_unlocks_survive_reload_and_rotate_at_jp_midnight() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
+    let path = crate::support::snapshot_file();
     const ACCOUNT: u32 = 190001;
     const DAY: u32 = 86_400;
     const MONDAY: u32 = 1_606_057_200 + 400 * 7 * DAY;

@@ -115,10 +115,7 @@ fn equip_code_clear_repeats_normal_removal_before_clearing_special_weapon() {
 
 #[test]
 fn ship_equipment_and_quick_build_finish_persist() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
+    let path = crate::support::snapshot_file();
     let input = fs::read(path).unwrap();
     let mut frames = input.as_slice();
     let mut output = Vec::new();
@@ -491,7 +488,7 @@ fn new_account_build_consumes_items_and_collects_after_reload() {
     .unwrap();
     assert_eq!(collected.result, 0);
     assert_eq!(collected.ship_list[0].template_id, 101);
-    assert_eq!(collected.ship_list[0].intimacy, 0);
+    assert_eq!(collected.ship_list[0].intimacy, 5000);
     let ship_id = collected.ship_list[0].id;
     state
         .write(Some(190001), |doc| {

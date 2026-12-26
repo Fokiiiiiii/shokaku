@@ -40,9 +40,7 @@ fn state_file(
 #[test]
 fn fleet_technology_accepts_value_above_one_hundred_from_jp_table() {
     use shokaku::proto::{Cs64009, Sc64010, Techset};
-    let Some(path) = common::rewrite_fixture(100, 0, false) else {
-        return;
-    };
+    let path = common::rewrite_fixture(100, 0, false);
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let state = state_file(
         snapshot.authenticated_profile(190001).unwrap(),
@@ -99,7 +97,7 @@ fn fleet_technology_accepts_value_above_one_hundred_from_jp_table() {
 }
 #[test]
 fn research_start_spends_gold_and_projects_study_state() {
-    let Some(path) = common::rewrite_fixture_custom(100, 0, false, |player| {
+    let path = common::rewrite_fixture_custom(100, 0, false, |player| {
         if let Some(gold) = player
             .resource_list
             .iter_mut()
@@ -112,9 +110,7 @@ fn research_start_spends_gold_and_projects_study_state() {
                 num: 100_000,
             });
         }
-    }) else {
-        return;
-    };
+    });
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let profile = snapshot.authenticated_profile(190001).unwrap();
     let state_path = state_file(profile, serde_json::json!({}));
@@ -155,9 +151,7 @@ fn research_start_spends_gold_and_projects_study_state() {
 
 #[test]
 fn completed_research_and_claims_round_trip_for_both_award_packets() {
-    let Some(path) = common::rewrite_fixture(100, 0, false) else {
-        return;
-    };
+    let path = common::rewrite_fixture(100, 0, false);
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let profile = snapshot.authenticated_profile(190001).unwrap();
     let state_path = state_file(

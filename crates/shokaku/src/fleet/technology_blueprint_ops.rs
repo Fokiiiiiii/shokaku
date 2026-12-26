@@ -68,7 +68,7 @@ pub(super) fn create_ship(
     config.ships.mode = crate::ship::grant::ShipMode::Groups;
     config.ships.groups = vec![group];
     config.level = crate::ship::grant::Maximum::Value(1);
-    config.intimacy = crate::ship::grant::Maximum::Value(0);
+    config.intimacy = crate::ship::grant::Maximum::Value(crate::ship::grant::NEW_SHIP_INTIMACY);
     config.oath = false;
     config.retrofit = crate::ship::grant::Retrofit::None;
     config.strength = crate::ship::grant::Retrofit::None;

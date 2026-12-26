@@ -12,10 +12,7 @@ fn read<T: Message + Default>(stream: &mut std::net::TcpStream) -> T {
 
 #[test]
 fn island_use_item_consumes_only_owned_gifts_and_saves_the_remaining_count() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let base = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let id = base.authenticated_profile(190001).unwrap().commander_id;
     let (server, state_path, _, mut auth) = common::start(&path, &base);
@@ -77,10 +74,7 @@ fn island_use_item_consumes_only_owned_gifts_and_saves_the_remaining_count() {
 
 #[test]
 fn island_ship_care_routes_persist() {
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(path);
+    let path = crate::support::snapshot_file();
     let base = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let id = base.authenticated_profile(190001).unwrap().commander_id;
     let (server, state_path, _, mut auth) = common::start(&path, &base);

@@ -1,5 +1,12 @@
 pub mod state;
 
+use shokaku::{
+    login::{
+        Region,
+        new_account::{NewAccount, generate_created_without_data, starter_ships},
+    },
+    protocol::encode_frame,
+};
 use std::{
     fs,
     io::{self, BufRead, BufReader},
@@ -7,6 +14,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command},
     sync::{
+        Mutex,
         atomic::{AtomicUsize, Ordering},
         mpsc::{self, Receiver, SyncSender, TryRecvError},
     },
@@ -21,6 +29,47 @@ pub fn server_command() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_shokaku"));
     command.env("SHOKAKU_DATA_UPDATE", "0");
     command
+}
+
+/// The login snapshot that the tests start from: the file in
+/// `SHOKAKU_TEST_SNAPSHOT_FILE`, or else one of a newly created account.
+pub fn snapshot_file() -> PathBuf {
+    std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE")
+        .map_or_else(|| created_snapshot(Region::Jp), PathBuf::from)
+}
+
+/// The login snapshot of a newly created account.
+pub fn created_snapshot(region: Region) -> PathBuf {
+    static WRITING: Mutex<()> = Mutex::new(());
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let account = NewAccount {
+        name: "Tester".into(),
+        ship_id: starter_ships(region)[0],
+        account_id: 190_001,
+        now: 1_700_000_000,
+    };
+    let bytes: Vec<u8> = generate_created_without_data(account, region)
+        .unwrap()
+        .frames()
+        .flat_map(|frame| {
+            encode_frame(frame.packet_id, frame.packet_index, &frame.payload).unwrap()
+        })
+        .collect();
+    let directory = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let written = directory.join(format!("snapshot-{}", std::process::id()));
+    let path = directory.join(format!("snapshot-{}.bin", region as u8));
+    fs::create_dir_all(directory).unwrap();
+    fs::write(&written, bytes).unwrap();
+    fs::rename(written, &path).unwrap();
+    path
+}
+
+/// The game data that a test cannot do without. Such tests are ignored unless
+/// they are asked for, so that a run shows that they were left out.
+pub fn real_gamedata() -> PathBuf {
+    std::env::var_os("SHOKAKU_TEST_GAMEDATA")
+        .expect("SHOKAKU_TEST_GAMEDATA must name the game data directory")
+        .into()
 }
 
 pub fn fresh_dir(path: &Path) -> io::Result<PathBuf> {

@@ -279,6 +279,8 @@ pub(super) const OPTIONAL_WORLD_TABLES: &[&str] = &[
     "activity_task_permanent",
     "strategy_data_template",
     "box_data_template",
+    "battle_cost_template",
+    "energy_template",
     "player_assists",
     "map_event_list",
     "map_event_template",

@@ -13,9 +13,6 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -25,12 +22,15 @@ import java.util.function.BooleanSupplier;
 import java.util.stream.Stream;
 
 final class GameDataUpdater {
-    static final String COMMIT = ".commit";
     private static final String REPOSITORY = "Fokiiiiiii/amagi-data";
     private static final String REGION = "JP/";
     private static final int MAX_FILE = 64 << 20;
 
     private GameDataUpdater() { }
+
+    private static final class MissingException extends IOException {
+        MissingException(String message) { super(message); }
+    }
 
     static void run(Path data, Path staging, BooleanSupplier cancelled) {
         try {
@@ -53,15 +53,20 @@ final class GameDataUpdater {
 
     private static String update(Path data, Path staging, BooleanSupplier cancelled)
         throws IOException, org.json.JSONException, URISyntaxException {
-        Path marker = data.resolve(COMMIT);
+        Path marker = data.resolve(GameDataFiles.COMMIT);
         if (!Files.isRegularFile(marker)) return null;
         String current = new String(Files.readAllBytes(marker), StandardCharsets.US_ASCII).trim();
         String latest = new String(get("https://api.github.com/repos/" + REPOSITORY + "/commits/main",
             "application/vnd.github.sha", 256), StandardCharsets.US_ASCII).trim();
-        if (latest.length() != 40 || latest.equals(current)) return null;
+        if (!latest.matches("[0-9a-f]{40}") || latest.equals(current)) return null;
 
-        Map<String, String> before = tree(current);
         Map<String, String> after = tree(latest);
+        Map<String, String> before;
+        try {
+            before = tree(current);
+        } catch (MissingException ex) {
+            before = GameDataFiles.hashes(data);
+        }
         List<String> removed = new ArrayList<>();
         List<String> changed = new ArrayList<>();
         for (Map.Entry<String, String> entry : after.entrySet()) {
@@ -75,25 +80,16 @@ final class GameDataUpdater {
         Files.createDirectories(staging);
         for (String relative : changed) {
             if (cancelled.getAsBoolean()) throw new IOException("Stopped");
-            Path target = staging.resolve(relative).normalize();
-            if (!target.startsWith(staging)) throw new IOException("Invalid path");
+            Path target = GameDataFiles.inside(staging, relative);
             Files.createDirectories(target.getParent());
             byte[] body = get(new URI("https", "raw.githubusercontent.com", "/" + REPOSITORY + "/" + latest + "/" + REGION + relative, null)
                 .toASCIIString(), "application/octet-stream", MAX_FILE);
-            if (!blobSha(body).equals(after.get(relative))) throw new IOException("Hash mismatch: " + relative);
+            if (!GameDataFiles.blobSha(body).equals(after.get(relative))) throw new IOException("Hash mismatch: " + relative);
             Files.write(target, body);
         }
-        for (String relative : removed) {
-            Path target = data.resolve(relative).normalize();
-            if (target.startsWith(data) && !target.equals(marker)) Files.deleteIfExists(target);
-        }
-        for (String relative : changed) {
-            Path target = data.resolve(relative).normalize();
-            Files.createDirectories(target.getParent());
-            Files.move(staging.resolve(relative), target, StandardCopyOption.REPLACE_EXISTING);
-        }
-        Files.write(marker, latest.getBytes(StandardCharsets.US_ASCII));
-        return current.substring(0, 7) + " -> " + latest.substring(0, 7) + " (" + changed.size() + " files)";
+        if (cancelled.getAsBoolean()) throw new IOException("Stopped");
+        GameDataFiles.replace(data, staging, changed, removed, latest);
+        return current.substring(0, Math.min(7, current.length())) + " -> " + latest.substring(0, 7) + " (" + changed.size() + " files)";
     }
 
     private static Map<String, String> tree(String commit) throws IOException, org.json.JSONException {
@@ -142,6 +138,7 @@ final class GameDataUpdater {
                 url = new URL(parsed, location).toString();
                 continue;
             }
+            if (code == HttpURLConnection.HTTP_NOT_FOUND || code == 422) throw new MissingException("HTTP " + code);
             throw new IOException("HTTP " + code);
         }
         throw new IOException("Too many redirects");
@@ -159,19 +156,6 @@ final class GameDataUpdater {
             return out.toByteArray();
         } finally {
             connection.disconnect();
-        }
-    }
-
-    private static String blobSha(byte[] body) throws IOException {
-        try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-1");
-            digest.update(("blob " + body.length + "\0").getBytes(StandardCharsets.US_ASCII));
-            digest.update(body);
-            StringBuilder hex = new StringBuilder();
-            for (byte b : digest.digest()) hex.append(String.format("%02x", b));
-            return hex.toString();
-        } catch (NoSuchAlgorithmException ex) {
-            throw new IOException(ex);
         }
     }
 

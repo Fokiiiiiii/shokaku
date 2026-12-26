@@ -572,7 +572,7 @@ fn add_ship(ctx: &Ctx<'_>, doc: &mut PlayerDocument, template: u32) -> Option<pr
     config.ships.mode = ShipMode::Groups;
     config.ships.groups = vec![group];
     config.level = Maximum::Value(1);
-    config.intimacy = Maximum::Value(0);
+    config.intimacy = Maximum::Value(crate::ship::grant::NEW_SHIP_INTIMACY);
     config.oath = false;
     config.retrofit = Retrofit::None;
     config.strength = Retrofit::None;

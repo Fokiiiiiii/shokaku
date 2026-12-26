@@ -136,11 +136,7 @@ fn transact(
     let mut shop = doc.normal_shop.clone().unwrap_or_default();
     let effect = goods["effect_args"].as_str().unwrap_or("");
     let genre = goods["genre"].as_str().unwrap_or("");
-    let level = doc
-        .gm
-        .as_ref()
-        .and_then(|gm| gm.commander_level)
-        .unwrap_or(player.level);
+    let level = doc.commander_level(ctx.gamedata).unwrap_or(player.level);
     let day = period(1, &doc.region, now);
     let group = amount(&goods["group"]);
     let group_limit = amount(&goods["group_limit"]);
@@ -1008,15 +1004,15 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs SHOKAKU_TEST_SHOP_STATE, SHOKAKU_TEST_SHOP_SNAPSHOT and SHOKAKU_TEST_GAMEDATA"]
     fn jp_shop_catalog_against_state_copy() {
-        let (Some(state_path), Some(snapshot_path), Some(data_path)) = (
-            std::env::var_os("SHOKAKU_TEST_SHOP_STATE"),
-            std::env::var_os("SHOKAKU_TEST_SHOP_SNAPSHOT")
-                .or_else(|| std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE")),
-            std::env::var_os("SHOKAKU_TEST_GAMEDATA"),
-        ) else {
-            return;
-        };
+        let state_path = std::env::var_os("SHOKAKU_TEST_SHOP_STATE")
+            .expect("SHOKAKU_TEST_SHOP_STATE is not set");
+        let snapshot_path = std::env::var_os("SHOKAKU_TEST_SHOP_SNAPSHOT")
+            .or_else(|| std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE"))
+            .expect("SHOKAKU_TEST_SHOP_SNAPSHOT is not set");
+        let data_path =
+            std::env::var_os("SHOKAKU_TEST_GAMEDATA").expect("SHOKAKU_TEST_GAMEDATA is not set");
         let baseline: PlayerDocument =
             serde_json::from_slice(&std::fs::read(state_path).unwrap()).unwrap();
         let snapshot = Snapshot::load(snapshot_path, Region::Jp, baseline.account_id).unwrap();
@@ -1110,19 +1106,16 @@ mod regular_shop_purchase_tests {
     use super::*;
 
     #[test]
+    #[ignore = "needs SHOKAKU_TEST_GAMEDATA"]
     fn regular_shop_expands_food_storage_and_grants_weekly_pack_once() {
         use crate::login::{Region, snapshot::Snapshot};
         use crate::player::{
             commander_lookup::AuthenticatedProfile, gamedata::GameData, state::PlayerState,
         };
         use prost::Message;
-        let (Some(snapshot_path), Some(data_path)) = (
-            std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE"),
-            std::env::var_os("SHOKAKU_TEST_GAMEDATA"),
-        ) else {
-            return;
-        };
-        let snapshot = Snapshot::load(snapshot_path, Region::Jp, 190001).unwrap();
+        let data_path =
+            std::env::var_os("SHOKAKU_TEST_GAMEDATA").expect("SHOKAKU_TEST_GAMEDATA is not set");
+        let snapshot = Snapshot::for_tests();
         let data = GameData::load(std::path::PathBuf::from(data_path)).unwrap();
         let root = std::env::temp_dir().join(format!("normal-shop-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();

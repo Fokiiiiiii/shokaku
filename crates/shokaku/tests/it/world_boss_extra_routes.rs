@@ -11,10 +11,7 @@ use shokaku::{
 fn world_boss_current_template_is_only_accepted_during_its_jp_period() {
     use shokaku::network::router::{Commander, Ctx, FixedClock};
     use shokaku::player::{gamedata::GameData, state::PlayerState};
-    let Some(path) = std::env::var_os("SHOKAKU_TEST_SNAPSHOT_FILE").map(std::path::PathBuf::from)
-    else {
-        return;
-    };
+    let path = crate::support::snapshot_file();
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, _, _) = common::start(&path, &snapshot);
     drop(server);
@@ -78,17 +75,14 @@ fn world_boss_current_template_is_only_accepted_during_its_jp_period() {
 
 #[test]
 fn world_boss_extra_routes_complete_formation_activation_and_auto_battle() {
-    let Some(path) = common::rewrite_fixture_custom(100, 0, false, |commander| {
+    let path = common::rewrite_fixture_custom(100, 0, false, |commander| {
         commander
             .resource_list
             .retain(|resource| resource.r#type != 2);
         commander
             .resource_list
             .push(Resource { r#type: 2, num: 50 });
-    }) else {
-        eprintln!("skipped: SHOKAKU_TEST_SNAPSHOT_FILE is not set");
-        return;
-    };
+    });
     let snapshot = Snapshot::load(&path, Region::Jp, 190001).unwrap();
     let (server, state_path, _, mut auth) = common::start(&path, &snapshot);
     common::login(&mut auth);
