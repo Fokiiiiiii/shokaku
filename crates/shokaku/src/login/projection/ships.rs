@@ -361,6 +361,7 @@ pub(super) fn ships(
             continue;
         };
         if roster.current_row(id) {
+            crate::ship::equipment_build_quick::fill_empty_wire_slots(&mut ship);
             if let Some(selected) = roster.current_selections(id) {
                 ship.fields.retain(|f| f.tag != 25);
                 ship.fields.extend(selected.map(|shadow| WireField {
@@ -378,6 +379,7 @@ pub(super) fn ships(
         if let Some(bytes) = roster.ship_update(id) {
             ship = WireMessage::parse(bytes)?;
         }
+        crate::ship::equipment_build_quick::fill_empty_wire_slots(&mut ship);
         if let Some(progress) = roster
             .development_ship(id)
             .and_then(|bytes| crate::proto::Shipinfo::decode(bytes).ok())

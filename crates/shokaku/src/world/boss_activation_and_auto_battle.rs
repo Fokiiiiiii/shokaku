@@ -125,6 +125,12 @@ pub fn other_formation(
                                 .repeated(1)
                                 .filter_map(|value| value.as_bytes())
                                 .filter_map(|bytes| proto::Shipinfo::decode(bytes).ok())
+                                .map(|mut ship| {
+                                    crate::ship::equipment_build_quick::fill_empty_slots(
+                                        &mut ship.equip_info_list,
+                                    );
+                                    ship
+                                })
                                 .collect::<Vec<_>>()
                         })
                 })

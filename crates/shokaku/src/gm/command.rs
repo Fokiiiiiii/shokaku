@@ -947,6 +947,70 @@ mod tests {
     }
 
     #[test]
+    fn gm_ship_is_sent_and_stored_with_five_empty_equipment_slots() {
+        let now = 1_700_000_000;
+        let snapshot = new_account::generate_created_without_data(
+            new_account::NewAccount {
+                account_id: 1,
+                name: "Commander".into(),
+                ship_id: 301051,
+                now,
+            },
+            Region::Jp,
+        )
+        .unwrap();
+        let dir = std::env::temp_dir().join(format!("gm-ship-slots-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, value) in [
+            ("gameset", "{}"),
+            ("item_data_statistics", "{}"),
+            ("skill_data_template", "{}"),
+            ("ship_skin_template", "{}"),
+            (
+                "ship_data_statistics",
+                r#"{"805041":{"name":"Normandie","nationality":8}}"#,
+            ),
+            (
+                "ship_data_template",
+                r#"{"805041":{"group_type":80504,"star":1,"energy":150,"strengthen_id":1}}"#,
+            ),
+            ("ship_data_group", r#"{"80504":{"group_type":80504}}"#),
+            (
+                "ship_data_strengthen",
+                r#"{"1":{"durability":[0,0,0,0,0],"level_exp":[0,0,0,0,0]}}"#,
+            ),
+            ("ship_level", r#"{"125":{"level":125}}"#),
+            ("intimacy_template", r#"{"7":{"upper_bound":20000}}"#),
+        ] {
+            std::fs::write(dir.join(format!("{name}.json")), value).unwrap();
+        }
+        let data = GameData::load(&dir).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        let ctx = Ctx {
+            snapshot: Some(&snapshot),
+            player_state: None,
+            grant: None,
+            gamedata: Some(&data),
+            clock: &FixedClock(now),
+        };
+        let empty = vec![crate::proto::EquipskinInfo { id: 0, skin_id: 0 }; 5];
+        for perfect in [false, true] {
+            let mut doc = PlayerDocument::default();
+            let reply = grant_ships(&ctx, &mut doc, Some(805041), perfect).unwrap();
+            assert_eq!(reply.pushes[0].packet_id, 12042);
+            let sent = Sc12042::decode(reply.pushes[0].payload.as_slice())
+                .unwrap()
+                .ship_list;
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0].template_id, 805041);
+            assert_eq!(sent[0].equip_info_list, empty);
+            let (_, bytes) = doc.gm_ships().next().unwrap();
+            let stored = Shipinfo::decode(bytes.as_slice()).unwrap();
+            assert_eq!(stored.equip_info_list, empty);
+        }
+    }
+
+    #[test]
     fn gm_help_replies_and_pushes_world_chat_only_when_enabled() {
         let now = 1_700_000_000;
         let snapshot = new_account::generate_created_without_data(

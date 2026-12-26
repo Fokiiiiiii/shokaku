@@ -476,6 +476,98 @@ fn imported_ship_state_allows_sync_after_receiving_a_built_ship() {
 }
 
 #[test]
+fn stored_ships_with_short_equipment_lists_are_sent_with_every_slot() {
+    use super::super::new_account::{NewAccount, generate_created_without_data};
+    use crate::proto::{EquipskinInfo, Sc12001, Shipinfo};
+    use crate::ship::equipment_build_quick::EquippedItem;
+
+    let snapshot = generate_created_without_data(
+        NewAccount {
+            name: "Commander".into(),
+            ship_id: 301051,
+            account_id: 1,
+            now: 1_700_000_000,
+        },
+        Region::Jp,
+    )
+    .unwrap();
+    let stored = |id, equipment: &[(u32, u32)]| {
+        Shipinfo {
+            id,
+            template_id: 805041,
+            equip_info_list: equipment
+                .iter()
+                .map(|&(id, skin_id)| EquipskinInfo { id, skin_id })
+                .collect(),
+            ..Default::default()
+        }
+        .encode_to_vec()
+    };
+    let mut doc = PlayerDocument::default();
+    let gm = doc.gm.get_or_insert_with(Default::default);
+    gm.ships.insert(101, stored(101, &[]));
+    gm.ships
+        .insert(102, stored(102, &[(11100, 7), (0, 0), (300, 0)]));
+    gm.ships.insert(103, stored(103, &[]));
+    gm.ships.insert(104, stored(104, &[]));
+    doc.regular_build_exchange_ships
+        .insert(105, stored(105, &[]));
+    doc.support_shop
+        .get_or_insert_with(Default::default)
+        .ships
+        .insert(106, stored(106, &[(11100, 0)]));
+    let worn = |id| EquippedItem { id, skin_id: 9 };
+    doc.set_ship_slot(103, 2, worn(500)).unwrap();
+    doc.set_ship_slot(104, 1, worn(0)).unwrap();
+    let mut imported = doc.clone();
+    crate::ship::rows::import(&mut imported, &snapshot).unwrap();
+    imported.take_ship_writes().unwrap();
+    assert!(imported.ship_rows.contains_key(&101));
+
+    let expected: [(u32, [(u32, u32); 5]); 6] = [
+        (101, [(0, 0); 5]),
+        (102, [(11100, 7), (0, 0), (300, 0), (0, 0), (0, 0)]),
+        (103, [(0, 0), (500, 9), (0, 0), (0, 0), (0, 0)]),
+        (104, [(0, 9), (0, 0), (0, 0), (0, 0), (0, 0)]),
+        (105, [(0, 0); 5]),
+        (106, [(11100, 0), (0, 0), (0, 0), (0, 0), (0, 0)]),
+    ];
+    let slots = |ship: &Shipinfo| {
+        ship.equip_info_list
+            .iter()
+            .map(|slot| (slot.id, slot.skin_id))
+            .collect::<Vec<_>>()
+    };
+    let request = Frame {
+        marker: 0,
+        packet_id: 11001,
+        packet_index: 0,
+        payload: vec![8, 0],
+    };
+    for doc in [&doc, &imported] {
+        let output = project(&snapshot, 1, &request, doc, 1_700_000_000).unwrap();
+        let mut input = output.as_slice();
+        let mut ships = Vec::new();
+        while let Some(frame) = crate::protocol::read_frame(&mut input).unwrap() {
+            if matches!(frame.packet_id, 12001 | 12010) {
+                ships.extend(Sc12001::decode(frame.payload.as_slice()).unwrap().shiplist);
+            }
+        }
+        assert!(ships.iter().any(|ship| ship.id < 100));
+        for ship in &ships {
+            assert_eq!(ship.equip_info_list.len(), 5, "ship {}", ship.id);
+        }
+        let roster = Roster::new(&snapshot, None, doc);
+        for (id, equipment) in expected {
+            let sent = ships.iter().find(|ship| ship.id == id).unwrap();
+            assert_eq!(slots(sent), equipment, "ship {id} at login");
+            let read = roster.effective_ship(id).unwrap();
+            assert_eq!(slots(&read), equipment, "ship {id} in the roster");
+        }
+    }
+}
+
+#[test]
 fn login_splits_oversized_ship_lists_without_losing_records() {
     let payload = WireMessage {
         fields: (0..4)

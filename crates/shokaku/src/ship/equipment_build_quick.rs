@@ -10,7 +10,7 @@ use crate::{
 };
 
 const QUICK_FINISH_ITEM_ID: u32 = 15003;
-const MAX_SHIP_EQUIP_POSITIONS: u32 = 5;
+pub(crate) const MAX_SHIP_EQUIP_POSITIONS: u32 = 5;
 const ACTIVE_BUILD_SLOTS: usize = 2;
 
 #[derive(Clone, Copy, Default, Serialize, Deserialize)]
@@ -37,6 +37,29 @@ impl ShipEquipmentState {
                         .all(|pos| (1..=MAX_SHIP_EQUIP_POSITIONS).contains(pos))
             })
     }
+}
+
+/// The client draws one equipment slot per list entry, so an empty slot has to
+/// be sent as an entry with id 0. A missing entry removes the slot itself.
+pub(crate) fn fill_empty_slots(list: &mut Vec<crate::proto::EquipskinInfo>) {
+    if list.len() < MAX_SHIP_EQUIP_POSITIONS as usize {
+        list.resize_with(MAX_SHIP_EQUIP_POSITIONS as usize, Default::default);
+    }
+}
+
+/// [`fill_empty_slots`] for a ship kept in wire form. Returns whether any slot
+/// was added.
+pub(crate) fn fill_empty_wire_slots(ship: &mut crate::wire::WireMessage) -> bool {
+    use prost::Message;
+    let missing = (MAX_SHIP_EQUIP_POSITIONS as usize).saturating_sub(ship.repeated(5).count());
+    let empty = crate::wire::WireField {
+        tag: 5,
+        value: crate::wire::WireValue::LengthDelimited(
+            crate::proto::EquipskinInfo::default().encode_to_vec(),
+        ),
+    };
+    ship.fields.extend(std::iter::repeat_n(empty, missing));
+    missing != 0
 }
 
 fn base_equipment(ctx: &Ctx<'_>) -> Option<Inventory> {

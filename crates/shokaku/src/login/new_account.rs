@@ -130,10 +130,11 @@ fn generate_base(
             };
             (vec![first, second, 0], 150, 70, vec![skill])
         };
-        let equipment = equipment
+        let mut equipment = equipment
             .into_iter()
             .map(|id| EquipskinInfo { id, skin_id: 0 })
             .collect();
+        crate::ship::equipment_build_quick::fill_empty_slots(&mut equipment);
         Some(Shipinfo {
             id: instance_id,
             template_id,
@@ -527,7 +528,7 @@ mod tests {
                         .iter()
                         .map(|e| e.id)
                         .collect::<Vec<_>>(),
-                    [17000, 19000, 0]
+                    [17000, 19000, 0, 0, 0]
                 );
                 assert_eq!(
                     Sc11002::decode(snapshot.frame(11002).unwrap().payload.as_slice())
@@ -808,7 +809,7 @@ mod real_data_tests {
                 .iter()
                 .map(|e| e.id)
                 .collect::<Vec<_>>(),
-            [17000, 19000, 0]
+            [17000, 19000, 0, 0, 0]
         );
         assert_eq!(
             Sc11002::decode(snapshot.payload(11002).unwrap())

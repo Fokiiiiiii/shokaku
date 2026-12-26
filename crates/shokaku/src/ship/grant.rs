@@ -2,7 +2,8 @@ use crate::player::gamedata::GameData;
 use prost::Message;
 use serde::{Deserialize, Serialize};
 use shokaku_core::proto::{
-    Idtimeinfo, Sc12001, Sc12010, Sc12201, Shipinfo, Shipskill, StrengthInfo, TransformInfo,
+    EquipskinInfo, Idtimeinfo, Sc12001, Sc12010, Sc12201, Shipinfo, Shipskill, StrengthInfo,
+    TransformInfo,
 };
 use std::collections::BTreeSet;
 
@@ -406,7 +407,10 @@ fn build_selected(
             template_id,
             level,
             exp: 0,
-            equip_info_list: vec![],
+            equip_info_list: vec![
+                EquipskinInfo::default();
+                super::equipment_build_quick::MAX_SHIP_EQUIP_POSITIONS as usize
+            ],
             energy: template
                 .energy
                 .ok_or_else(|| GrantError::Template(template.id, "energy missing".into()))?,
