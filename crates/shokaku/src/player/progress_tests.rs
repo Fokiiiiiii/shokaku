@@ -10,7 +10,7 @@ use crate::{
     player::state::PlayerState,
     proto::*,
     protocol::Frame,
-    ship::morale,
+    ship::{affection, morale},
 };
 use prost::Message;
 use std::{
@@ -67,8 +67,9 @@ fn world(name: &str) -> World {
         ),
         (
             "energy_template",
-            r#"{"3":{"upper_bound":120},"4":{"upper_bound":150}}"#,
+            r#"{"3":{"lower_bound":31,"upper_bound":120},"4":{"lower_bound":121,"upper_bound":150}}"#,
         ),
+        ("intimacy_template", r#"{"7":{"upper_bound":20000}}"#),
         (
             "chapter_template",
             r#"{"101":{"id":101,"map":1,"type":1,"boss_expedition_id":[101010],"num_1":1,"num_2":5,"num_3":1}}"#,
@@ -404,4 +405,81 @@ fn the_commander_level_follows_battle_experience_and_the_console() {
     assert_eq!(progress(), Some((3, 0)));
     gain(10);
     assert_eq!(progress(), Some((3, 10)));
+}
+
+#[test]
+fn battles_raise_affection_by_what_the_client_is_told() {
+    let world = world("battle-affection");
+    let state = world.player(|doc| {
+        for (id, intimacy, propose, energy) in [
+            (100, 5_000, 0, 100),
+            (101, 5_000, 0, 100),
+            (102, 9_990, 0, 100),
+            (103, 19_998, 1, 100),
+            (104, 5_000, 0, 29),
+            (105, 5_000, 0, 28),
+            (106, 5_000, 0, 0),
+        ] {
+            let ship = Shipinfo {
+                id,
+                template_id: 301051,
+                level: 1,
+                energy,
+                intimacy,
+                propose,
+                ..Default::default()
+            };
+            doc.insert_built_ship(id, ship.encode_to_vec());
+        }
+    });
+    let clock = FixedClock(NOW);
+    let ctx = world.at(&state, &clock);
+    let mut shown: Vec<u32> = (100..107).map(|id| ship(&state, id).intimacy).collect();
+    let mut fight = |system, score, mvp| {
+        let request = Cs40003 {
+            statistics: (100..107)
+                .chain([100, 999])
+                .map(|ship_id| Statisticsinfo {
+                    ship_id,
+                    damage_cause: u32::from(ship_id == mvp),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        assert_eq!(affection::mvp(&request), mvp);
+        let results = state
+            .write(Some(ID), |doc| {
+                let mut results = affection::result_rows(doc, &request);
+                let cost = morale::battle_cost(&world.data, system);
+                affection::award(&ctx, doc, cost, score, mvp, &mut results);
+                Ok::<_, ()>(results)
+            })
+            .unwrap()
+            .ok()
+            .unwrap();
+        assert_eq!(results.len(), 7);
+        for (value, result) in shown.iter_mut().zip(&results) {
+            *value += result.intimacy - 10_000;
+            assert_eq!(ship(&state, result.ship_id).intimacy, *value);
+        }
+        shown.clone()
+    };
+    let before = fight(1, 1, 100);
+    assert_eq!(before, [5_000, 5_000, 9_990, 19_998, 5_000, 5_000, 5_000]);
+    assert_eq!(fight(3, 4, 100), before);
+    assert_eq!(
+        fight(1, 4, 100),
+        [5_012, 5_006, 9_996, 20_000, 5_006, 5_000, 5_000]
+    );
+    assert_eq!(
+        fight(1, 2, 100),
+        [5_025, 5_012, 10_000, 20_000, 5_012, 5_000, 5_000]
+    );
+    // Sixteen battles make one point on the ship's page.
+    for _ in 0..14 {
+        fight(1, 4, 100);
+    }
+    let after = fight(1, 1, 100);
+    assert_eq!(after, [5_200, 5_100, 10_000, 20_000, 5_100, 5_000, 5_000]);
 }

@@ -536,6 +536,14 @@ pub(super) fn finish(ctx: &Ctx<'_>, commander: Commander, request: Cs40003) -> S
                         .or_default()
                         .insert(request.data);
                 }
+                crate::ship::affection::award(
+                    ctx,
+                    doc,
+                    crate::ship::morale::battle_cost(data, SYSTEM),
+                    score,
+                    mvp,
+                    &mut ship_exp_list,
+                );
                 if won {
                     crate::ship::phantom::record_victories(doc, seen);
                 }

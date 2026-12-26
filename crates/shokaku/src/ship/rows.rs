@@ -25,6 +25,10 @@ pub struct Row {
     selected_shadow: u32,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     intimacy_changed: bool,
+    /// Quarters of an affection point that battles gave and that do not make
+    /// up a whole one yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    intimacy_quarters: Option<u32>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) canonical: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -100,6 +104,7 @@ pub(crate) fn import(doc: &mut PlayerDocument, snapshot: &Snapshot) -> Option<()
                         skin_changed: false,
                         selected_shadow: 0,
                         intimacy_changed: false,
+                        intimacy_quarters: None,
                         changed_slots: Default::default(),
                         quota_slots: Default::default(),
                         advanced: false,
@@ -223,6 +228,35 @@ impl Row {
         self.body = new.encode();
         Some(())
     }
+    pub(crate) fn energy(&self) -> Option<u32> {
+        WireMessage::parse(&self.body)?
+            .last_varint(6)?
+            .try_into()
+            .ok()
+    }
+
+    /// Adds affection up to the limit that the client also keeps to, and
+    /// returns how many whole points were added.
+    pub(crate) fn add_intimacy(&mut self, quarters: u32, max: u32) -> Option<u32> {
+        let mut ship = WireMessage::parse(&self.body)?;
+        let current = u32::try_from(ship.last_varint(11).unwrap_or_default()).ok()?;
+        let limit = if ship.last_varint(16).is_some_and(|oath| oath != 0) {
+            max
+        } else {
+            max.min(crate::ship::oath::REQUIRED_INTIMACY)
+        };
+        let room = limit.saturating_sub(current);
+        let total = self.intimacy_quarters.unwrap_or_default() + quarters;
+        let gained = (total / 4).min(room);
+        self.intimacy_quarters = Some(total % 4).filter(|rest| *rest != 0 && gained < room);
+        if gained != 0 {
+            ship.set_varint(11, u64::from(current + gained));
+            self.body = ship.encode();
+            self.intimacy_changed = true;
+        }
+        Some(gained)
+    }
+
     pub(crate) fn drop_combat_energy(&mut self) {
         self.combat_energy = None;
     }

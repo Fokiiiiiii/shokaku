@@ -298,6 +298,7 @@ impl PlayerDocument {
                     skin_changed: false,
                     selected_shadow: 0,
                     intimacy_changed: false,
+                    intimacy_quarters: None,
                     changed_slots: Default::default(),
                     quota_slots: Default::default(),
                     advanced: false,

@@ -1,4 +1,5 @@
 pub mod advancement;
+pub mod affection;
 pub mod build;
 pub mod build_exchange;
 pub mod build_queue;
