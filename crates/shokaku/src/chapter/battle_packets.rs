@@ -42,6 +42,21 @@ const SCENARIO_BOSS_GOLD: u32 = 44;
 pub(super) const COMMANDER_EXP_S: u32 = 65;
 const SCENARIO_RANK_PERCENT: [u32; 5] = [10, 10, 80, 100, 120];
 
+/// Energy that a battle in the chapter under way takes from each ship.
+fn scenario_morale_cost(
+    data: &crate::player::gamedata::GameData,
+    doc: &crate::player::document::PlayerDocument,
+) -> u32 {
+    let extra = crate::chapter::campaign::session::active_chapter_id(doc)
+        .and_then(|id| data.chapter_templates.get(&id))
+        .is_some_and(|row| row["model"].as_u64() == Some(EXTRA_CHAPTER));
+    if extra {
+        0
+    } else {
+        crate::ship::morale::battle_cost(data, SYSTEM_SCENARIO)
+    }
+}
+
 /// Commander experience for a battle of a kind that gives any.
 fn commander_exp(data: &crate::player::gamedata::GameData, system: u32, score: u32) -> u32 {
     let gives_exp = data
@@ -249,12 +264,8 @@ pub fn battle_begin(
                                 Some(spend_oil(&inventory, &ledger, start).map_err(|_| ())?);
                         }
                         state.scenario_started = Some(battle);
-                        if let Some(data) = ctx.gamedata
-                            && !crate::chapter::campaign::session::active_chapter_id(doc)
-                                .and_then(|id| data.chapter_templates.get(&id))
-                                .is_some_and(|row| row["model"].as_u64() == Some(EXTRA_CHAPTER))
-                        {
-                            let cost = crate::ship::morale::battle_cost(data, SYSTEM_SCENARIO);
+                        if let Some(data) = ctx.gamedata {
+                            let cost = scenario_morale_cost(data, doc);
                             crate::ship::morale::consume(ctx, doc, &request.ship_id_list, cost);
                         }
                     }
@@ -659,6 +670,14 @@ pub(crate) fn battle_finish_with_tasks(
                     .grant(&doc.inventory.clone().unwrap_or_default(), &grants)
                     .map_err(|_| ())?;
                 let ledger = spend_oil(&inventory, &ledger, oil).map_err(|_| ())?;
+                crate::ship::affection::award(
+                    ctx,
+                    doc,
+                    scenario_morale_cost(config, doc),
+                    request.score.unwrap_or_default(),
+                    mvp,
+                    &mut ship_exps,
+                );
                 valid = crate::chapter::campaign::engagement::settle_battle(
                     doc,
                     request.data,
@@ -714,6 +733,22 @@ pub(crate) fn battle_finish_with_tasks(
                     .unwrap_or(0);
                 meta_update = crate::ship::meta_character::record_battle_training(
                     ctx, doc, &request, false, level,
+                );
+            }
+            if won
+                && request.system != SYSTEM_SCENARIO
+                && let Some(data) = ctx.gamedata
+                && let cost @ 1.. = crate::ship::morale::battle_cost(data, request.system)
+            {
+                mvp = crate::ship::affection::mvp(&request);
+                ship_exps = crate::ship::affection::result_rows(doc, &request);
+                crate::ship::affection::award(
+                    ctx,
+                    doc,
+                    cost,
+                    request.score.unwrap_or_default(),
+                    mvp,
+                    &mut ship_exps,
                 );
             }
             if won && let Some(snapshot) = ctx.snapshot {
@@ -788,6 +823,9 @@ pub(crate) fn battle_finish_with_tasks(
         if let Some(Ok((daily, weekly))) = outcome {
             daily_task = daily;
             weekly_task = weekly;
+        } else {
+            ship_exps.clear();
+            mvp = 0;
         }
     }
     let mut reply = crate::network::router::Reply::from(Sc40004 {

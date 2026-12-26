@@ -10,7 +10,7 @@ use prost::Message;
 const RING: u32 = 15006;
 const TIARA: u32 = 15011;
 const IDOL_LINK: u32 = 107;
-const REQUIRED_INTIMACY: u32 = 10000;
+pub(crate) const REQUIRED_INTIMACY: u32 = 10000;
 
 pub struct Oath;
 impl Packet for Oath {

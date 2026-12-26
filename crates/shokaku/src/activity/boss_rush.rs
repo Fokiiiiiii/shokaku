@@ -386,10 +386,33 @@ pub(crate) fn finish(ctx: &Ctx<'_>, commander: Commander, req: Cs40003) -> Optio
             run.index += 1;
         }
         doc.activity_permanent.as_mut().ok_or(())?.boss_rush = Some(run);
-        Ok::<_, ()>(())
+        let cost = ctx
+            .gamedata
+            .map_or(0, |data| crate::ship::morale::battle_cost(data, req.system));
+        if cost == 0 {
+            return Ok((0, Vec::new()));
+        }
+        let mvp = crate::ship::affection::mvp(&req);
+        let mut ship_exp_list = crate::ship::affection::result_rows(doc, &req);
+        crate::ship::affection::award(
+            ctx,
+            doc,
+            cost,
+            req.score.unwrap_or_default(),
+            mvp,
+            &mut ship_exp_list,
+        );
+        Ok::<_, ()>((mvp, ship_exp_list))
     })?;
-    Some(Sc40004 {
-        result: u32::from(result.is_err()),
-        ..Default::default()
+    Some(match result {
+        Ok((mvp, ship_exp_list)) => Sc40004 {
+            mvp,
+            ship_exp_list,
+            ..Default::default()
+        },
+        Err(_) => Sc40004 {
+            result: 1,
+            ..Default::default()
+        },
     })
 }
